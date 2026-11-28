@@ -363,11 +363,10 @@ Select the electromagnetic field solver mode for FLEKS:
   to the tolerance of the linear solver, if no smoothing or upwinding is used.
   The electric energy in the log file
   is the sum of V times E squared / (8 pi) over the unknown nodes, where V is
-  the volume of the node. Non-periodic field boundaries are treated on the
-  base level as in the level by level solver; the energy then changes by the
-  flux through the boundaries. At present implicit1 requires
-  refined levels that do not touch a non-periodic boundary,
-  and does not work with #EFIELDSOLVER with solverType amrex.
+  the volume of the node. Non-periodic field boundaries are treated as in the
+  level by level solver, also when a refined level touches the boundary; the
+  energy then changes by the flux through the boundaries. At present
+  implicit1 does not work with #EFIELDSOLVER with solverType amrex.
   It is not available on GPUs yet.
 - explicit: Explicit full PIC solver. Advances E and B explicitly with speed-of-light
   wave propagation and discrete dual staggering. Requires setting #FIELDINTEGRATOR

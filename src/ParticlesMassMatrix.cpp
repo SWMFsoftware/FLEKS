@@ -703,6 +703,71 @@ void Particles<NStructReal, NStructInt>::apply_jhat_mirror(MultiFab& jHat,
 }
 
 //==========================================================
+// The same mirror condition for the mass matrix, which gives the implicit
+// part of the current: J = jHat + M.E. The rows of a node on the wall are the
+// components of its current, so they are treated as the current is in
+// apply_jhat_mirror: at a reflect face the row of the normal component is
+// zero and the rows of the tangential components are doubled, at an inflow
+// face all rows are doubled.
+
+template <int NStructReal, int NStructInt>
+void Particles<NStructReal, NStructInt>::apply_mass_matrix_mirror(
+    NodeMMFab& nodeMM, int iLev) {
+  if (Geom(iLev).isAllPeriodic() || nodeMM.nGrow() == 0)
+    return;
+
+  const Box& dom = Geom(iLev).Domain();
+  const int nBlock = nMMComponents / 9;
+  for (MFIter mfi(nodeMM); mfi.isValid(); ++mfi) {
+    const Box& bx = mfi.validbox();
+    Array4<RealMM> const& mmArr = nodeMM[mfi].array();
+
+    for (int iDim = 0; iDim < nDim; ++iDim) {
+      if (Geom(iLev).isPeriodic(iDim))
+        continue;
+
+      for (int side = 0; side < 2; ++side) {
+        const bool isLo = (side == 0);
+        const int faceBc = isLo ? bc.lo[iDim] : bc.hi[iDim];
+        if (faceBc != ParticleBC::reflect && faceBc != ParticleBC::inflow)
+          continue;
+
+        // Upper boundary node is dom.bigEnd + 1 due to node-centering.
+        const int domEdge = isLo ? dom.smallEnd(iDim) : dom.bigEnd(iDim) + 1;
+        if ((isLo ? bx.smallEnd(iDim) : bx.bigEnd(iDim)) != domEdge)
+          continue;
+
+        const Box& fbx = mfi.fabbox();
+        IntVect gs = fbx.smallEnd();
+        IntVect ge = fbx.bigEnd();
+        gs[iDim] = domEdge + (isLo ? -1 : 1);
+        ge[iDim] = gs[iDim];
+        const Box strip(gs, ge);
+
+        const bool isReflect = (faceBc == ParticleBC::reflect);
+        const int di = (iDim == 0) ? (isLo ? 1 : -1) : 0;
+        const int dj = (iDim == 1) ? (isLo ? 1 : -1) : 0;
+        const int dk = (iDim == 2) ? (isLo ? 1 : -1) : 0;
+
+        parallel_for_omp(strip, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          auto& edge = mmArr(i + di, j + dj, k + dk);
+          auto& ghost = mmArr(i, j, k);
+          for (int iBlock = 0; iBlock < nBlock; ++iBlock) {
+            for (int iRow = 0; iRow < 3; ++iRow) {
+              const Real coef = (isReflect && iRow == iDim) ? 0.0 : 2.0;
+              for (int iCol = 0; iCol < 3; ++iCol) {
+                edge[iBlock * 9 + iRow * 3 + iCol] *= coef;
+                ghost[iBlock * 9 + iRow * 3 + iCol] = 0.0;
+              }
+            }
+          }
+        });
+      }
+    }
+  }
+}
+
+//==========================================================
 
 #define INSTANTIATE_PARTICLES_MASS_MATRIX(T)                                   \
   template void T::accumulate_mass_matrix_contribution(                        \
@@ -715,7 +780,8 @@ void Particles<NStructReal, NStructInt>::apply_jhat_mirror(MultiFab& jHat,
       Vector<Vector<MultiFab> >&, Vector<MultiFab>&, MultiFab&,                \
       MultiFab const*, MultiFab&, Real, int, bool, const Vector<iMultiFab>&);  \
   template void T::calc_jhat(MultiFab&, MultiFab&, MultiFab const*, Real);     \
-  template void T::apply_jhat_mirror(MultiFab&, int);
+  template void T::apply_jhat_mirror(MultiFab&, int);                          \
+  template void T::apply_mass_matrix_mirror(NodeMMFab&, int);
 
 INSTANTIATE_PARTICLES_MASS_MATRIX(PicParticles)
 #undef INSTANTIATE_PARTICLES_MASS_MATRIX

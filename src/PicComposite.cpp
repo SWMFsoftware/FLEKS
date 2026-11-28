@@ -45,6 +45,25 @@ AMREX_FORCE_INLINE void coarse_parent(int i, int r, int& ic, Real& w1) {
 // 8 cells in 3D, and 4 cells with a 2D AMReX library, where k is always 0.
 constexpr int kLoCell = nDim > 2 ? -1 : 0;
 constexpr int nCellPerNode = nDim > 2 ? 8 : 4;
+
+// True for a fine node on the edge of its level that borders the coarser
+// level: one of the cells around it is a ghost cell of the level inside the
+// domain. bit::is_lev_edge of the node is also set for the nodes on a
+// non-periodic boundary of the domain, which have no coarse neighbour: they
+// are unknowns of the fine level and obey the boundary condition. The cell
+// status is used because it tells the cells outside the domain apart.
+template <class StatusArray>
+AMREX_FORCE_INLINE bool is_coarse_fine_edge(const StatusArray& cellStatus,
+                                            int i, int j, int k) {
+  for (int dk = kLoCell; dk <= 0; dk++)
+    for (int dj = -1; dj <= 0; dj++)
+      for (int di = -1; di <= 0; di++) {
+        const int st = cellStatus(i + di, j + dj, k + dk);
+        if (bit::is_lev_boundary(st) && !bit::is_domain_boundary(st))
+          return true;
+      }
+  return false;
+}
 } // namespace
 
 //==========================================================
@@ -65,8 +84,9 @@ void Pic::composite_prolong(Vector<MultiFab>& mf, int nComp) {
       const Array4<Real>& fine = mf[iLev][mfi].array();
       const Array4<Real const>& crse = ctmp[mfi].array();
       const auto& status = node_status(iLev)[mfi].array();
+      const auto& cellStatus = cell_status(iLev)[mfi].array();
       amrex::Loop(box, [&](int i, int j, int k) {
-        if (!bit::is_lev_edge(status(i, j, k)))
+        if (!is_coarse_fine_edge(cellStatus, i, j, k))
           return;
         int ic, jc, kc;
         Real wx, wy, wz;
@@ -103,9 +123,30 @@ void Pic::composite_prolong(Vector<MultiFab>& mf, int nComp) {
 // The transpose of composite_prolong: the values on the fine edge nodes are
 // added to the coarse nodes with the interpolation weights (finest level
 // first). Every physical node is taken once (from its owner box).
-void Pic::composite_fold(Vector<MultiFab>& mf, int nComp) {
+void Pic::composite_fold(Vector<MultiFab>& mf, int nComp,
+                         const bool doWallImage) {
   for (int iLev = finestLevel(); iLev > 0; iLev--) {
     const IntVect ratio = refRatio(iLev - 1);
+
+    // A node on a non-periodic boundary of the domain has the stencil and the
+    // volume of the cells on both sides, the cells and nodes outside being set
+    // by the boundary condition (the mirror image for a conducting wall). A
+    // fine edge node hanging next to the boundary has an image outside too,
+    // which belongs to the same coarse boundary node, so the weight of that
+    // parent is doubled. Without this the operator is not symmetric where a
+    // level edge runs into a conducting wall (the energy grows), and it is
+    // unstable where it runs into an outflow face.
+    int iWallLo[3] = { INT_MIN, INT_MIN, INT_MIN };
+    int iWallHi[3] = { INT_MIN, INT_MIN, INT_MIN };
+    if (isCompositeBounded && doWallImage) {
+      const Box& cdom = Geom(iLev - 1).Domain();
+      for (int iDim = 0; iDim < nDim; iDim++) {
+        if (Geom(iLev - 1).isPeriodic(iDim))
+          continue;
+        iWallLo[iDim] = cdom.smallEnd(iDim);
+        iWallHi[iDim] = cdom.bigEnd(iDim) + 1;
+      }
+    }
     BoxArray bac = mf[iLev].boxArray();
     bac.coarsen(ratio);
     MultiFab ctmp(bac, mf[iLev].DistributionMap(), nComp, 0);
@@ -116,8 +157,9 @@ void Pic::composite_fold(Vector<MultiFab>& mf, int nComp) {
       const Array4<Real const>& fine = mf[iLev][mfi].array();
       const Array4<Real>& crse = ctmp[mfi].array();
       const auto& status = node_status(iLev)[mfi].array();
+      const auto& cellStatus = cell_status(iLev)[mfi].array();
       amrex::Loop(box, [&](int i, int j, int k) {
-        if (!bit::is_lev_edge(status(i, j, k)) ||
+        if (!is_coarse_fine_edge(cellStatus, i, j, k) ||
             !bit::is_owner(status(i, j, k)))
           return;
         int ic, jc, kc;
@@ -128,17 +170,23 @@ void Pic::composite_fold(Vector<MultiFab>& mf, int nComp) {
         for (int iVar = 0; iVar < nComp; iVar++) {
           const Real val = fine(i, j, k, iVar);
           for (int dk = 0; dk <= 1; dk++) {
-            const Real wk = dk == 0 ? 1 - wz : wz;
+            Real wk = dk == 0 ? 1 - wz : wz;
             if (wk == 0)
               continue;
+            if (wk < 1 && (kc + dk == iWallLo[2] || kc + dk == iWallHi[2]))
+              wk *= 2;
             for (int dj = 0; dj <= 1; dj++) {
-              const Real wj = dj == 0 ? 1 - wy : wy;
+              Real wj = dj == 0 ? 1 - wy : wy;
               if (wj == 0)
                 continue;
+              if (wj < 1 && (jc + dj == iWallLo[1] || jc + dj == iWallHi[1]))
+                wj *= 2;
               for (int di = 0; di <= 1; di++) {
-                const Real wi = di == 0 ? 1 - wx : wx;
+                Real wi = di == 0 ? 1 - wx : wx;
                 if (wi == 0)
                   continue;
+                if (wi < 1 && (ic + di == iWallLo[0] || ic + di == iWallHi[0]))
+                  wi *= 2;
                 crse(ic + di, jc + dj, kc + dk, iVar) += wi * wj * wk * val;
               }
             }
@@ -229,7 +277,6 @@ void Pic::composite_setup() {
       // next to it is, so that the boundary nodes get the full stencil and
       // volume.
       const Box& domain = Geom(iLev).Domain();
-      int nTouch = 0;
       for (MFIter mfi(compLeaf[iLev]); mfi.isValid(); ++mfi) {
         const Box box = amrex::grow(mfi.validbox(), 1);
         const Array4<Real>& leaf = compLeaf[iLev][mfi].array();
@@ -241,18 +288,9 @@ void Pic::composite_setup() {
               iv[iDim] = std::min(std::max(iv[iDim], domain.smallEnd(iDim)),
                                   domain.bigEnd(iDim));
             leaf(i, j, k) = leaf(iv);
-            if (iLev > 0)
-              nTouch++;
           }
         });
       }
-      // The boundary conditions are applied on all levels below, but a
-      // refined level at a non-periodic boundary could not be tested: the
-      // initial magnetic field is not a number there with any field solver.
-      ParallelDescriptor::ReduceIntSum(nTouch);
-      if (nTouch > 0)
-        Abort("Error: #FIELDSOLVER implicit1 does not support refined levels "
-              "that touch a non-periodic boundary.");
     }
 
     // Volume of the leaf cells of this level around the node.
@@ -263,6 +301,7 @@ void Pic::composite_setup() {
       const Array4<Real>& volArr = compVol[iLev][mfi].array();
       const Array4<int>& unk = compUnknown[iLev][mfi].array();
       const auto& status = node_status(iLev)[mfi].array();
+      const auto& cellStatus = cell_status(iLev)[mfi].array();
       amrex::Loop(box, [&](int i, int j, int k) {
         Real sum = 0;
         for (int dk = kLoCell; dk <= 0; dk++)
@@ -270,7 +309,8 @@ void Pic::composite_setup() {
             for (int di = -1; di <= 0; di++)
               sum += leaf(i + di, j + dj, k + dk);
         volArr(i, j, k) = sum * vol / nCellPerNode;
-        const bool isEdge = iLev > 0 && bit::is_lev_edge(status(i, j, k));
+        const bool isEdge =
+            iLev > 0 && is_coarse_fine_edge(cellStatus, i, j, k);
         const int st = status(i, j, k);
         const bool isBody = (skipAllBody && bit::is_body(st)) ||
                             (skipInterior && bit::is_body_interior(st));
@@ -306,7 +346,7 @@ void Pic::composite_setup() {
         });
       }
     }
-    composite_fold(compVolE, 1);
+    composite_fold(compVolE, 1, false);
   }
 
   if (isCompositeBounded) {
@@ -528,25 +568,28 @@ void Pic::composite_rhs(double* rhs) {
         apply_centerB_BC(iLev);
       } else {
         centerB[iLev].FillBoundary(Geom(iLev).periodicity());
-        if (iLev == 0) {
-          apply_field_bc(cell_status(0), centerB[0], 0, centerB[0].nComp(),
-                         &Pic::get_center_B, 0, true, -2.0);
-        } else {
+        // On a refined level the ghost cells are interpolated from the
+        // coarser level first. The boundary condition is then applied on the
+        // level itself, so that for example the cells outside a conducting
+        // wall mirror the cells of this level.
+        if (iLev > 0) {
           fill_fine_lev_bny_from_coarse(
               centerB[iLev - 1], centerB[iLev], 0, centerB[iLev - 1].nComp(),
               refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev), cell_status(iLev),
               *get_cell_interp());
         }
+        apply_field_bc(cell_status(iLev), centerB[iLev], 0,
+                       centerB[iLev].nComp(), &Pic::get_center_B, iLev, true,
+                       -2.0);
       }
-      if (iLev == 0) {
-        apply_field_bc(node_status(0), nodeB[0], 0, nodeB[0].nComp(),
-                       &Pic::get_node_B, 0, true, 0.0);
-      } else {
+      if (iLev > 0) {
         fill_fine_lev_bny_from_coarse(
             nodeB[iLev - 1], nodeB[iLev], 0, nodeB[iLev - 1].nComp(),
             refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev), node_status(iLev),
             node_bilinear_interp);
       }
+      apply_field_bc(node_status(iLev), nodeB[iLev], 0, nodeB[iLev].nComp(),
+                     &Pic::get_node_B, iLev, true, 0.0);
       MultiFab::Copy(compCurl[iLev], centerB[iLev], 0, 0, 3, 1);
     } else {
       MultiFab::Copy(compCurl[iLev], centerB[iLev], 0, 0, 3, 0);

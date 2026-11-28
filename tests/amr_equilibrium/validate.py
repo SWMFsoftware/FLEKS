@@ -98,6 +98,10 @@ def validate_log(pic_diags=None, test_name=None):
         # Single solve over both levels with theta = 0.5 and no div(E)
         # correction: the energy is conserved to the linear solver tolerance.
         max_energy_drift = 1.0e-6
+    if test_name is not None and test_name.endswith("implicit1_wall"):
+        # Conducting walls with the level edges running into them. The walls
+        # themselves change the energy by about 1e-9 in this run.
+        max_energy_drift = 1.0e-7
 
     for r in pic_diags:
         cyc = r["cycle"]
@@ -150,8 +154,12 @@ def validate_plot(test_name=None):
         return False, "rhoS0 column missing in fluid .out frame"
 
     # 1. Grid structure check: detect coarse and fine spacings in x and y
-    in_fine = (np.abs(x) < SLAB_X_HALF - 0.5) & (np.abs(y) < SLAB_Y_HALF - 0.5)
-    in_coarse = (np.abs(x) > SLAB_X_HALF + 0.5) | (np.abs(y) > SLAB_Y_HALF + 0.5)
+    slab_x_half = SLAB_X_HALF
+    if test_name is not None and test_name.endswith("implicit1_wall"):
+        # The refined slab extends over the whole domain in x.
+        slab_x_half = 16.0
+    in_fine = (np.abs(x) < slab_x_half - 0.5) & (np.abs(y) < SLAB_Y_HALF - 0.5)
+    in_coarse = (np.abs(x) > slab_x_half + 0.5) | (np.abs(y) > SLAB_Y_HALF + 0.5)
 
     xs_fine = np.sort(np.unique(x[in_fine]))
     xs_coarse = np.sort(np.unique(x[in_coarse]))
