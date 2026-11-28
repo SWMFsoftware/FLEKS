@@ -1047,10 +1047,10 @@ public:
   void fill_new_cells();
   void fill_E_B_fields(bool fillAll = false);
 
-  void fill_new_node_E(bool fillAll = false);
+  void fill_new_node_E(bool fillAll, int iLevFill);
 
-  void fill_new_node_B(bool fillAll = false);
-  void fill_new_center_B(bool fillAll = false);
+  void fill_new_node_B(bool fillAll, int iLevFill);
+  void fill_new_center_B(bool fillAll, int iLevFill);
 
   void fill_particles();
 
@@ -1193,7 +1193,8 @@ public:
   void update_E_composite();
   void composite_setup();
   void composite_prolong(amrex::Vector<amrex::MultiFab> &mf, int nComp);
-  void composite_fold(amrex::Vector<amrex::MultiFab> &mf, int nComp);
+  void composite_fold(amrex::Vector<amrex::MultiFab> &mf, int nComp,
+                      bool doWallImage = true);
   void composite_scatter(const double *const p,
                          amrex::Vector<amrex::MultiFab> &mf);
   void composite_gather(const amrex::Vector<amrex::MultiFab> &mf,

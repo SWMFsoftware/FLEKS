@@ -628,6 +628,9 @@ public:
 
   void apply_jhat_mirror(amrex::MultiFab& jHat, int iLev = 0);
 
+  // The mirror condition of apply_jhat_mirror for the rows of the mass matrix.
+  void apply_mass_matrix_mirror(NodeMMFab& nodeMM, int iLev = 0);
+
   // It is real 'thermal velocity'. It is sqrt(sum(q*v2)/sum(q)).
   amrex::Real calc_max_thermal_velocity(amrex::MultiFab& momentsMF);
 

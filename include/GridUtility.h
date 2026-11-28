@@ -705,14 +705,29 @@ void distribute_FabArray(amrex::FabArray<FAB>& fa, const amrex::BoxArray& baNew,
   distribute_FabArray(fa, baNew, dm, fa.nComp(), fa.nGrow(), doCopy);
 }
 
-// Interpolate from coarse lev to fine lev
+// Interpolate from coarse lev to fine lev.
+//
+// A coarse patch is built under each fine box and filled with one parallel
+// copy from the coarse level, then AMReX interpolates from the patch.
+//
+// doCopyGhost = false: only the valid coarse cells are copied.
+//
+// doCopyGhost = true: the coarse boxes at a non-periodic boundary of the domain
+// are extended outward by their ghost cells (a local copy), so the same single
+// parallel copy also carries the coarse cells outside the domain, which hold
+// the boundary condition of the coarse level (for example the MHD solution at
+// a coupled face). These are needed by the cell interpolation next to the
+// boundary, and the fine ghost cells outside the domain are interpolated from
+// them too. Inside the domain nothing changes: ghost cells are not copied.
+// The coarse ghost cells outside the domain have to be set before the call.
+// By default it is done whenever the domain has a non-periodic direction.
 template <class FAB, class Interp>
 void interp_from_coarse_to_fine(amrex::FabArray<FAB>& coarse,
                                 amrex::FabArray<FAB>& fine, const int iStart,
                                 const int nComp, const amrex::IntVect ratio,
                                 const amrex::Geometry& cgeom,
                                 const amrex::Geometry& fgeom, Interp* mapper,
-                                int nGst = 0) {
+                                int nGst = 0, int iCopyGhost = -1) {
   BL_PROFILE("interp_from_coarse_to_fine");
   amrex::FabArray<FAB> f(fine, amrex::make_alias, iStart, nComp);
   amrex::FabArray<FAB> c(coarse, amrex::make_alias, iStart, nComp);
@@ -724,13 +739,109 @@ void interp_from_coarse_to_fine(amrex::FabArray<FAB>& coarse,
 
   amrex::Vector<amrex::BCRec> bcs(nComp, amrex::BCRec(lo_bc, hi_bc));
 
-  PhysBCFunctNoOpFab<FAB> cphysbc, fphysbc;
+  const amrex::IntVect cGhost = c.nGrowVect();
+  const bool doCopyGhost = (iCopyGhost < 0)
+                               ? (!cgeom.isAllPeriodic() && cGhost.max() > 0)
+                               : (iCopyGhost > 0 && cGhost.max() > 0);
 
-  // See definition in
-  // AMREX/InstallDir/include/AMReX_FillPatchUtil_I.H
-  amrex::InterpFromCoarseLevel(f, amrex::IntVect(nGst), 0.0, c, 0, 0, nComp,
-                               cgeom, fgeom, cphysbc, 0, fphysbc, 0, ratio,
-                               mapper, bcs, 0);
+  const amrex::BoxArray& ba = f.boxArray();
+  const amrex::DistributionMapping& dm = f.DistributionMap();
+  const amrex::IndexType typ = ba.ixType();
+  const auto& coarsener = mapper->BoxCoarsener(ratio);
+  const amrex::Box cdomain = amrex::convert(cgeom.Domain(), typ);
+
+  // The fine region to fill: the ghost cells in the periodic directions, and
+  // with doCopyGhost as many layers outside the domain as the ghost cells of
+  // the coarse level can provide.
+  amrex::Box fdomain_g = amrex::convert(fgeom.Domain(), typ);
+  for (int d = 0; d < AMREX_SPACEDIM; ++d) {
+    if (fgeom.isPeriodic(d)) {
+      fdomain_g.grow(d, nGst);
+    } else if (doCopyGhost) {
+      for (int n = nGst; n > 0; --n) {
+        amrex::Box b = amrex::convert(fgeom.Domain(), typ);
+        b.grow(d, n);
+        if (cdomain.smallEnd(d) - coarsener.doit(b).smallEnd(d) <= cGhost[d]) {
+          fdomain_g.grow(d, n);
+          break;
+        }
+      }
+    }
+  }
+
+  amrex::BoxArray baPatch(ba.size());
+  for (int i = 0, n = ba.size(); i < n; ++i) {
+    amrex::Box bx = amrex::convert(amrex::grow(ba[i], nGst), typ);
+    bx &= fdomain_g;
+    baPatch.set(i, coarsener.doit(bx));
+  }
+  amrex::FabArray<FAB> patch(baPatch, dm, nComp, 0);
+
+  if (doCopyGhost) {
+    // Coarse level with the boxes at the boundary extended by the ghost cells.
+    const amrex::BoxArray& cba = c.boxArray();
+    amrex::BoxList bl(typ);
+    bl.reserve(cba.size());
+    for (int i = 0, n = cba.size(); i < n; ++i) {
+      amrex::Box b = cba[i];
+      for (int d = 0; d < AMREX_SPACEDIM; ++d) {
+        if (cgeom.isPeriodic(d))
+          continue;
+        if (b.smallEnd(d) == cdomain.smallEnd(d))
+          b.growLo(d, cGhost[d]);
+        if (b.bigEnd(d) == cdomain.bigEnd(d))
+          b.growHi(d, cGhost[d]);
+      }
+      bl.push_back(b);
+    }
+    amrex::FabArray<FAB> cExt(amrex::BoxArray(std::move(bl)),
+                              c.DistributionMap(), nComp, 0);
+    for (amrex::MFIter mfi(cExt); mfi.isValid(); ++mfi) {
+      const amrex::Box& bx = mfi.validbox();
+      cExt[mfi].template copy<amrex::RunOn::Host>(c[mfi.index()], bx, 0, bx, 0,
+                                                  nComp);
+    }
+    patch.ParallelCopy(cExt, 0, 0, nComp, amrex::IntVect(0), amrex::IntVect(0),
+                       cgeom.periodicity());
+  } else {
+    patch.ParallelCopy(c, 0, 0, nComp, amrex::IntVect(0), amrex::IntVect(0),
+                       cgeom.periodicity());
+  }
+
+  // Patch cells that the coarse level does not cover (outside the domain
+  // without doCopyGhost, or beyond the coarse ghost cells) take the nearest
+  // covered value, so the slopes of the interpolation are always defined.
+  if (!cgeom.isAllPeriodic()) {
+    amrex::Box cover = cdomain;
+    for (int d = 0; d < AMREX_SPACEDIM; ++d) {
+      if (cgeom.isPeriodic(d)) {
+        cover.grow(d, 1 << 20);
+      } else if (doCopyGhost) {
+        cover.grow(d, cGhost[d]);
+      }
+    }
+    for (amrex::MFIter mfi(patch); mfi.isValid(); ++mfi) {
+      const amrex::Box& bx = mfi.validbox();
+      if (cover.contains(bx))
+        continue;
+      const amrex::Box in = bx & cover;
+      if (!in.ok())
+        continue;
+      const auto arr = patch[mfi].array();
+      const amrex::Dim3 lo = amrex::lbound(in);
+      const amrex::Dim3 hi = amrex::ubound(in);
+      amrex::LoopOnCpu(bx, nComp, [&](int i, int j, int k, int n) {
+        const int ic = std::clamp(i, lo.x, hi.x);
+        const int jc = std::clamp(j, lo.y, hi.y);
+        const int kc = std::clamp(k, lo.z, hi.z);
+        if (ic != i || jc != j || kc != k)
+          arr(i, j, k, n) = arr(ic, jc, kc, n);
+      });
+    }
+  }
+
+  amrex::FillPatchInterp(f, 0, patch, 0, nComp, amrex::IntVect(nGst), cgeom,
+                         fgeom, fdomain_g, ratio, mapper, bcs, 0);
 
   // In fake 2D (where the coarse z domain has only 1 cell and is periodic),
   // AMReX's periodicity only shifts by 1 cell, leaving coarse ghost cells

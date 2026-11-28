@@ -664,8 +664,8 @@ void Pic::post_regrid(MeshChangeReason reason) {
 }
 
 //==========================================================
-void Pic::fill_new_node_E(bool fillAll) {
-  {
+void Pic::fill_new_node_E(bool fillAll, const int iLevFill) {
+  if (iLevFill == 0) {
     Real xL = 0, xR = 0;
     if (ic_ && ic_->is_tophat()) {
       xL = 0.75 * Geom(0).ProbLo()[ix_] + 0.25 * Geom(0).ProbHi()[ix_];
@@ -697,13 +697,12 @@ void Pic::fill_new_node_E(bool fillAll) {
       });
     }
   }
-  if (finestLevel() > 0) {
-    for (int iLev = 1; iLev < n_lev(); iLev++) {
-      fill_fine_lev_new_from_coarse(
-          nodeE[iLev - 1], nodeE[iLev], 0, nodeE[iLev - 1].nComp(),
-          refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev), node_status(iLev),
-          node_bilinear_interp, 1.0, fillAll);
-    }
+  if (iLevFill > 0) {
+    const int iLev = iLevFill;
+    fill_fine_lev_new_from_coarse(nodeE[iLev - 1], nodeE[iLev], 0,
+                                  nodeE[iLev - 1].nComp(), refRatio(iLev - 1),
+                                  Geom(iLev - 1), Geom(iLev), node_status(iLev),
+                                  node_bilinear_interp, 1.0, fillAll);
   }
 
   // The initial/new electric field has to satisfy the inner-body condition
@@ -717,8 +716,8 @@ void Pic::fill_new_node_E(bool fillAll) {
 }
 
 //==========================================================
-void Pic::fill_new_node_B(bool fillAll) {
-  {
+void Pic::fill_new_node_B(bool fillAll, const int iLevFill) {
+  if (iLevFill == 0) {
     Real xL = 0, xR = 0;
     if (ic_ && ic_->is_tophat()) {
       xL = 0.75 * Geom(0).ProbLo()[ix_] + 0.25 * Geom(0).ProbHi()[ix_];
@@ -750,19 +749,18 @@ void Pic::fill_new_node_B(bool fillAll) {
     }
   }
 
-  if (finestLevel() > 0) {
-    for (int iLev = 1; iLev < n_lev(); iLev++) {
-      fill_fine_lev_new_from_coarse(
-          nodeB[iLev - 1], nodeB[iLev], 0, nodeB[iLev - 1].nComp(),
-          refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev), node_status(iLev),
-          node_bilinear_interp, 1.0, fillAll);
-    }
+  if (iLevFill > 0) {
+    const int iLev = iLevFill;
+    fill_fine_lev_new_from_coarse(nodeB[iLev - 1], nodeB[iLev], 0,
+                                  nodeB[iLev - 1].nComp(), refRatio(iLev - 1),
+                                  Geom(iLev - 1), Geom(iLev), node_status(iLev),
+                                  node_bilinear_interp, 1.0, fillAll);
   }
 }
 
 //==========================================================
-void Pic::fill_new_center_B(bool fillAll) {
-  {
+void Pic::fill_new_center_B(bool fillAll, const int iLevFill) {
+  if (iLevFill == 0) {
     int iLev = 0;
     for (MFIter mfi(centerB[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
@@ -786,26 +784,28 @@ void Pic::fill_new_center_B(bool fillAll) {
           });
     }
   }
-  if (finestLevel() > 0) {
-    auto& cellInterp = *get_cell_interp();
-    for (int iLev = 1; iLev < n_lev(); iLev++) {
-      fill_fine_lev_new_from_coarse(
-          centerB[iLev - 1], centerB[iLev], 0, centerB[iLev - 1].nComp(),
-          refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev), cell_status(iLev),
-          cellInterp, 1.0, fillAll);
-    }
+  if (iLevFill > 0) {
+    const int iLev = iLevFill;
+    fill_fine_lev_new_from_coarse(centerB[iLev - 1], centerB[iLev], 0,
+                                  centerB[iLev - 1].nComp(), refRatio(iLev - 1),
+                                  Geom(iLev - 1), Geom(iLev), cell_status(iLev),
+                                  *get_cell_interp(), 1.0, fillAll);
   }
 }
 
 //==========================================================
 void Pic::fill_E_B_fields(bool fillAll) {
-  fill_new_node_E(fillAll);
-  fill_new_node_B(fillAll);
-  fill_new_center_B(fillAll);
+  // The levels are filled one after the other: a refined level is
+  // interpolated from the coarser one, and next to a non-periodic boundary
+  // this uses the ghost cells of the coarser level outside the domain, so
+  // these have to be set first.
+
+  //-----Coarse (iLev=0) grid and its boundary/internal ghost cells----
+  fill_new_node_E(fillAll, 0);
+  fill_new_node_B(fillAll, 0);
+  fill_new_center_B(fillAll, 0);
 
   fill_intrinsic_B();
-
-  //-----Coarse (iLev=0) grid boundary/internal ghost cells are filled----
 
   nodeE[0].FillBoundary(Geom(0).periodicity());
   nodeB[0].FillBoundary(Geom(0).periodicity());
@@ -818,13 +818,20 @@ void Pic::fill_E_B_fields(bool fillAll) {
   apply_field_bc(cell_status(0), centerB[0], 0, centerB[0].nComp(),
                  &Pic::get_center_B, 0, true, 0.0);
 
-  //-----Fine (iLev>0) grid boundary/internal ghost cells are filled----
+  //-----Fine (iLev>0) grids and their boundary/internal ghost cells----
   auto& cellInterp = *get_cell_interp();
   for (int iLev = 1; iLev <= finestLevel(); iLev++) {
+    fill_new_node_E(fillAll, iLev);
+    fill_new_node_B(fillAll, iLev);
+    fill_new_center_B(fillAll, iLev);
+
     nodeE[iLev].FillBoundary(Geom(iLev).periodicity());
     nodeB[iLev].FillBoundary(Geom(iLev).periodicity());
     centerB[iLev].FillBoundary(Geom(iLev).periodicity());
 
+    // The ghost cells outside the domain are interpolated from the ghost
+    // cells of the coarser level, so they are consistent with its boundary
+    // condition.
     fill_fine_lev_bny_from_coarse(nodeE[iLev - 1], nodeE[iLev], 0,
                                   nodeE[iLev - 1].nComp(), refRatio(iLev - 1),
                                   Geom(iLev - 1), Geom(iLev), node_status(iLev),
@@ -1930,6 +1937,9 @@ void Pic::calc_mass_matrix() {
 
     if (nSpecies > 0) {
       parts[0]->apply_jhat_mirror(jHat[iLev], iLev);
+      // The implicit part of the current, M.E, obeys the same condition.
+      if (!useExplicitPIC)
+        parts[0]->apply_mass_matrix_mirror(nodeMM[iLev], iLev);
     }
 
     Real invVol = 1;
@@ -2102,6 +2112,7 @@ void Pic::calc_mass_matrix_amr() {
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (nSpecies > 0) {
       parts[0]->apply_jhat_mirror(jHat[iLev], iLev);
+      parts[0]->apply_mass_matrix_mirror(nodeMM[iLev], iLev);
     }
     jHat[iLev].SumBoundary(Geom(iLev).periodicity());
     sum_boundary_node_mm(iLev);

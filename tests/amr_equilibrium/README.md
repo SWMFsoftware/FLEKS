@@ -15,6 +15,8 @@ This test verifies the stability and accuracy of a uniform plasma thermal equili
 - **Full PIC, single solve (`PARAM.in.implicit1`)**:
   - Same plasma, with `#FIELDSOLVER implicit1`: one implicit solve for the electric field over both grid levels instead of one solve per level.
   - $\theta = 0.5$ and no div(E) correction, so that the total energy is conserved to the tolerance of the linear solver.
+- **Full PIC, single solve, conducting walls (`PARAM.in.implicit1_wall`)**:
+  - As `PARAM.in.implicit1`, with conducting walls and reflected particles in $x$. The refined slab extends over all $x$ ($|y| \le 4$), so the edges of the refined level run into both walls.
 
 ## Mesh Refinement Geometry
 
@@ -29,7 +31,7 @@ This test verifies the stability and accuracy of a uniform plasma thermal equili
 
 The test validator (`validate.py`) enforces:
 1. **Energy Conservation & Stability**:
-   - Total energy drift $|\Delta E_{\text{tot}}| / E_0 < 0.1\%$ across the run ($< 10^{-6}$ for `PARAM.in.implicit1`).
+   - Total energy drift $|\Delta E_{\text{tot}}| / E_0 < 0.1\%$ across the run ($< 10^{-6}$ for `PARAM.in.implicit1`, $< 10^{-7}$ for `PARAM.in.implicit1_wall`).
    - Magnetic energy $E_b$ remains bounded without unphysical growth.
 2. **AMR Hierarchy Detection**:
    - Both coarse ($\Delta x \approx 1.0$) and fine ($\Delta x \approx 0.5$) spacings are identified.
