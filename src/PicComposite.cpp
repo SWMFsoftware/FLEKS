@@ -210,10 +210,6 @@ void Pic::composite_setup() {
   if (Gpu::inLaunchRegion())
     Abort("Error: #FIELDSOLVER implicit1 is not available on GPUs yet.");
 
-  if (fsolver.solverBackend != ESolverBackend::LegacyGMRES)
-    Abort("Error: #FIELDSOLVER implicit1 does not support #EFIELDSOLVER with "
-          "solverType amrex.");
-
   const int nLev = n_lev();
 
   // Nothing to do if the grid has not changed.
@@ -408,6 +404,14 @@ void Pic::composite_set_fixed_rows(MultiFab& out, const MultiFab& dirichlet,
 // The 1D vector of the unknowns -> level arrays holding the composite field
 // on all the corner nodes of the leaf cells (and zero elsewhere).
 void Pic::composite_scatter(const double* const p, Vector<MultiFab>& mf) {
+  composite_unpack(p, mf);
+  composite_complete(mf);
+}
+
+//==========================================================
+// The 1D vector of the unknowns -> the unknown nodes of the level arrays, zero
+// elsewhere.
+void Pic::composite_unpack(const double* const p, Vector<MultiFab>& mf) {
   int iCount = 0;
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     mf[iLev].setVal(0.0);
@@ -424,6 +428,14 @@ void Pic::composite_scatter(const double* const p, Vector<MultiFab>& mf) {
               for (int iVar = 0; iVar < 3; iVar++)
                 arr(i, j, k, iVar) = p[iCount++];
     }
+  }
+}
+
+//==========================================================
+// Level arrays holding the unknowns (zero elsewhere, also in the ghost nodes)
+// -> the composite field on all the corner nodes of the leaf cells.
+void Pic::composite_complete(Vector<MultiFab>& mf) {
+  for (int iLev = 0; iLev < n_lev(); iLev++) {
     // Copies of the nodes shared by the boxes.
     mf[iLev].SumBoundary(Geom(iLev).periodicity());
     mf[iLev].FillBoundary(Geom(iLev).periodicity());
@@ -456,6 +468,22 @@ void Pic::composite_gather(const Vector<MultiFab>& mf, double* const p) {
 }
 
 //==========================================================
+// Set the nodes that are not unknowns to zero.
+void Pic::composite_mask(Vector<MultiFab>& mf) {
+  for (int iLev = 0; iLev < n_lev(); iLev++) {
+    for (MFIter mfi(mf[iLev]); mfi.isValid(); ++mfi) {
+      const Box& box = mfi.validbox();
+      const Array4<Real>& arr = mf[iLev][mfi].array();
+      const Array4<int const>& unk = compUnknown[iLev][mfi].array();
+      amrex::Loop(box, 3, [&](int i, int j, int k, int iVar) {
+        if (unk(i, j, k) == 0)
+          arr(i, j, k, iVar) = 0.0;
+      });
+    }
+  }
+}
+
+//==========================================================
 // out = V_lev * C^T (leaf * in), for a cell centered field on one level. The
 // ghost cells of 'center' are overwritten.
 void Pic::composite_curl_transpose(MultiFab& center, MultiFab& out, int iLev) {
@@ -475,10 +503,33 @@ void Pic::composite_curl_transpose(MultiFab& center, MultiFab& out, int iLev) {
 // a correction of E (useZeroBC), or with the boundary values for E itself.
 void Pic::composite_matvec(const double* vecIn, double* vecOut,
                            const bool useZeroBC) {
+  composite_scatter(vecIn, compX);
+  composite_matvec_core(useZeroBC);
+  composite_gather(compT, vecOut);
+}
+
+//==========================================================
+// The same for vectors stored as level arrays without ghost nodes, which are
+// zero on the nodes that are not unknowns (solverType amrex). vecIn and
+// vecOut may be the same.
+void Pic::composite_matvec(const Vector<MultiFab>& vecIn,
+                           Vector<MultiFab>& vecOut, const bool useZeroBC) {
+  for (int iLev = 0; iLev < n_lev(); iLev++) {
+    compX[iLev].setVal(0.0);
+    MultiFab::Copy(compX[iLev], vecIn[iLev], 0, 0, 3, 0);
+  }
+  composite_complete(compX);
+  composite_matvec_core(useZeroBC);
+  for (int iLev = 0; iLev < n_lev(); iLev++)
+    MultiFab::Copy(vecOut[iLev], compT[iLev], 0, 0, 3, 0);
+  composite_mask(vecOut);
+}
+
+//==========================================================
+// compT = A compX, where compX holds the composite field.
+void Pic::composite_matvec_core(const bool useZeroBC) {
   std::string nameFunc = "Pic::composite_matvec";
   timing_func(nameFunc);
-
-  composite_scatter(vecIn, compX);
 
   // The wider stencils of ratioDivC2C and #UPWINDE also use the coarse nodes
   // covered by a finer level and the ghost nodes of the finer levels.
@@ -550,7 +601,6 @@ void Pic::composite_matvec(const double* vecIn, double* vecOut,
   if (is_body_conducting())
     for (int iLev = 0; iLev < n_lev(); iLev++)
       project_body_E(compT[iLev], iLev);
-  composite_gather(compT, vecOut);
 }
 
 //==========================================================
@@ -790,7 +840,9 @@ void Pic::update_E_composite() {
   // The solvers pass their level index to update_E_matvec. The value
   // iLevComposite_ (-1) is not an AMR level: it selects composite_matvec,
   // which acts on the unknowns of all levels.
-  if (fsolver.mode == FieldSolverMode::NewtonKrylov) {
+  if (fsolver.solverBackend == ESolverBackend::AmrexGMRES) {
+    solve_E_composite_amrex(eOld.data());
+  } else if (fsolver.mode == FieldSolverMode::NewtonKrylov) {
     solve_E_newton_krylov(iLevComposite_);
   } else {
     composite_matvec(eOld.data(), eSolver.matvec, false);
@@ -1004,6 +1056,64 @@ void Pic::update_E_composite() {
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     div_node_to_center(nodeE[iLev], centerDivE[iLev], Geom(iLev).InvCellSize());
   }
+}
+
+//==========================================================
+// The composite system solved by amrex::GMRES on level arrays
+// (#EFIELDSOLVER solverType amrex). eSolver.rhs holds the right hand side and
+// eOld the field E^n on input, eSolver.xLeft the change of E on output.
+void Pic::solve_E_composite_amrex(const double* const eOld) {
+  const int nSolve = eSolver.get_nSolve();
+  const bool isNewton = fsolver.mode == FieldSolverMode::NewtonKrylov;
+
+  if (!amrexCompSolver)
+    amrexCompSolver = std::make_unique<AmrexCompositeSolver>();
+  AmrexCompositeSolver& solver = *amrexCompSolver;
+  solver.define(this, fsolver.precondType, fsolver.precondIters,
+                fsolver.smootherWeight, fsolver.mode);
+
+  // rhs - A E^n
+  composite_matvec(eOld, eSolver.matvec, false);
+  Vector<MultiFab> rhsMF = solver.makeVecRHS();
+  Vector<MultiFab> solMF = solver.makeVecLHS();
+  if (isNewton) {
+    Vector<MultiFab> baseMF = solver.makeVecRHS();
+    composite_unpack(eOld, baseMF);
+    composite_unpack(eSolver.matvec, rhsMF);
+    solver.set_newton_base(baseMF, rhsMF);
+  }
+  for (int i = 0; i < nSolve; ++i)
+    eSolver.rhs[i] -= eSolver.matvec[i];
+  composite_unpack(eSolver.rhs, rhsMF);
+
+  const Real res0 = solver.norm2(rhsMF);
+  if (doReport) {
+    Print() << "\n-------" << printPrefix
+            << (isNewton ? " Newton-Krylov" : " GMRES")
+            << " composite E solver (amrex) ------------------" << std::endl;
+    Print() << "initial residual norm: " << res0 << std::endl;
+  }
+
+#ifdef GMRES_VERBOSE
+  const int verbose = doReport ? 2 : 0;
+#else
+  const int verbose = 0;
+#endif
+
+  int nMatvec = 0;
+  Real resFinal = 0.0;
+  BL_PROFILE_VAR("Pic::E_iterate", eSolverComp);
+  solver.solve(solMF, rhsMF, eSolver.get_tol(), 0.0, eSolver.get_nIter(),
+               fsolver.gmresRestartLength, verbose, nMatvec, resFinal);
+  BL_PROFILE_VAR_STOP(eSolverComp);
+
+  const Real relErr = (res0 > 0.0) ? (resFinal / res0) : 0.0;
+  eSolver.set_stats(res0, nMatvec, relErr);
+  if (doReport)
+    Print() << "After nMatVec, relative error = " << nMatvec << " " << relErr
+            << std::endl;
+
+  composite_gather(solMF, eSolver.xLeft);
 }
 
 //==========================================================

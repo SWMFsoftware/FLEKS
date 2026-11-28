@@ -675,7 +675,8 @@ Section~\ref{sec:precond}). The solver needs
 \code{ratioDivC2C}~$=0$, and stops with an error message with \code{\#SMOOTHE},
 \code{\#SMOOTHJ}, \code{\#UPWINDE}, \code{\#COMOVING} or \code{\#BODY}. It also
 stops with \code{\#UPWINDB} with \code{typeUpwindB curl}, with a time dependent
-intrinsic magnetic field and with \code{\#EFIELDSOLVER} with \code{solverType amrex}.
+intrinsic magnetic field. (The restrictions of this first version were removed later,
+see the paragraphs below.)
 With the developer switch \code{doTestComposite} of the \code{Pic} class (set in the
 source), the symmetry of $\Pm^T\Cm_{\rm leaf}^T\Wb\Cm_{\rm leaf}\Pm$ is
 checked with random vectors, and the energy budget of the first steps is printed.
@@ -750,7 +751,7 @@ periodic in a periodic domain the electric energy differs by $10^{-5}$, because 
 node based sum takes the inductive field on one of the two periodic images of a face
 node and the cell based sum on both; the solves are identical.
 
-\code{\#EFIELDSOLVER} with \code{solverType amrex} and GPUs are not supported.
+GPUs are not supported.
 
 \paragraph{Refined levels at a non-periodic boundary (27 November 2026)}
 A refined level may touch a non-periodic boundary. Four things were needed.
@@ -821,6 +822,44 @@ with all the options above (1\% and 3\% of the run time).
 
 The variant \code{implicit1} of the test \code{tests/amr\_equilibrium} checks that the
 total energy is conserved to a relative $10^{-6}$.
+
+\paragraph{AMReX GMRES for the composite system (27 November 2026)}
+\code{\#EFIELDSOLVER} with \code{solverType amrex} solves the composite system with
+\code{amrex::GMRES} (class \code{AmrexCompositeSolver}). A Krylov vector is one nodal
+array without ghost nodes per level, which is zero on the nodes that are not unknowns,
+so the inner products are plain sums over the levels with one reduction, and no packing
+into a one dimensional array is needed in the iteration. The right hand side and
+$\Am\mathbf{E}^n$ are still formed once per step through the packed arrays. The Newton-Krylov
+mode uses the same finite difference of the full operator as the level solver. Without
+preconditioner the log file agrees with the \code{legacy} solver to all printed digits in
+the tests \code{amr\_equilibrium} (variants \code{implicit1} and \code{implicit1\_wall})
+and to $10^{-12}$ in \code{amr\_divb.implicit1}.
+
+The right preconditioners \code{jacobi} and \code{blockjacobi} are those of the level
+solver, applied level by level and set to zero on the nodes that are not unknowns. Their
+diagonal does not contain the part folded from the fine level onto the coarse interface
+nodes. For this reason the multi-step \code{smoother} stalls on a refined grid (it works
+on a uniform grid) and the code stops with an error message for it.
+
+Matrix-vector products per step, tolerance $10^{-6}$, restart length 30, at most 200
+iterations (\code{tests/reconnection\_amr/PARAM.in.implicit1}: Fadeev sheet, $m_i/m_e=25$,
+with background to peak density $0.01$, $\theta=0.5$, 10 steps; the electron gyro
+frequency is $25$ in the lobes):
+\begin{center}
+\begin{tabular}{llrrr}
+$\Delta t$ & grid & none & \code{jacobi} & \code{blockjacobi}\\\hline
+0.5 & uniform & 200 (not converged) & 75--81 & 21--24\\
+0.5 & refined layer & 200 (not converged) & 100--108 & 28--30\\
+2 & uniform & 200 (not converged) & 105--200 & 22--30\\
+2 & refined layer & 200 (not converged) & 176--200 & 27--50\\
+\end{tabular}
+\end{center}
+With the \code{legacy} solver and no preconditioner the counts are 186--200 for
+$\Delta t=0.5$ on the uniform grid and 200 otherwise. The $3\times3$ point blocks, which
+contain the rotation of the mass matrix by the magnetic field, are needed; the scalar
+diagonal is not enough. In \code{amr\_divb.implicit1} the mean counts are 18.3 without
+preconditioner, 18.8 with \code{jacobi} and 17.8 with \code{blockjacobi}. The particles move several cells per
+step for $\Delta t=2$, so these runs only measure the linear solver.
 
 %=====================================================================
 \section{Open questions (summary)}\label{sec:open}

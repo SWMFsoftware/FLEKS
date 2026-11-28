@@ -2,6 +2,7 @@
 #define AMREX_LINEAR_SOLVER_H_
 
 #include <cstring>
+#include <memory>
 
 #include <AMReX_GMRES.H>
 #include <AMReX_MultiFab.H>
@@ -190,10 +191,13 @@ public:
 
   const iMultiFab& dot_mask() const { return m_dotMask; }
 
+  // dst = scaleFactor * D^-1 src with the point (block) diagonal of the level.
+  // Also used by AmrexCompositeSolver.
+  void apply_point_precond(V& dst, V const& src, Real scaleFactor = 1.0) const;
+
 private:
   void ensure_mask();
   void apply_linear_matvec(V& Ax, V const& x);
-  void apply_point_precond(V& dst, V const& src, Real scaleFactor = 1.0) const;
 
   Pic* m_pic = nullptr;
   int m_iLev = -1;
@@ -227,6 +231,67 @@ private:
   // Scratch MultiFabs for Jacobian-Free Newton-Krylov (0-ghost)
   MultiFab m_nkBase;
   MultiFab m_nkBaseMatvec;
+  Real m_nkNormBase = 0.0;
+};
+
+/**
+ * @brief Operator and preconditioner wrapper for amrex::GMRES acting on all
+ * AMR levels together: the composite system of #FIELDSOLVER implicit1.
+ *
+ * A Krylov vector is one 0-ghost nodal 3-component MultiFab per level. It is
+ * zero on the nodes that are not unknowns of the composite system (see
+ * Pic::composite_setup), so the sums over all nodes of all levels are the
+ * inner products of the unknowns.
+ */
+class AmrexCompositeSolver {
+public:
+  using RT = Real;
+  using V = Vector<MultiFab>;
+
+  void define(Pic* pic, EPrecondType precondType = EPrecondType::Auto,
+              int precondIters = 2, Real smootherWeight = Real(2.0 / 3.0),
+              FieldSolverMode mode = FieldSolverMode::GMRES);
+
+  // State and operator value for the finite difference Jacobian (JFNK).
+  void set_newton_base(V const& base, V const& baseMatvec);
+
+  void solve(V& sol, V const& rhs, Real tolRel, Real tolAbs, int maxIters,
+             int restartLen, int verbose, int& outIters, Real& outResNorm);
+
+  // Required by amrex::GMRES
+  void apply(V& Ax, V const& x);
+  void precond(V& lhs, V const& rhs);
+  V makeVecRHS();
+  V makeVecLHS();
+  void assign(V& lhs, V const& rhs);
+  RT dotProduct(V const& v1, V const& v2);
+  void increment(V& lhs, V const& rhs, RT a);
+  void linComb(V& lhs, RT a, V const& rhs_a, RT b, V const& rhs_b);
+  RT norm2(V const& v);
+  void scale(V& v, RT fac);
+  void setToZero(V& v);
+
+private:
+  void apply_point_precond(V& dst, V const& src, Real scaleFactor);
+
+  Pic* m_pic = nullptr;
+  int m_nLev = 0;
+  EPrecondType m_precondType = EPrecondType::None;
+  int m_lastIters = 0;
+  int m_precondIters = 2;
+  Real m_smootherWeight = Real(2.0 / 3.0);
+  FieldSolverMode m_mode = FieldSolverMode::GMRES;
+
+  GMRES<V, AmrexCompositeSolver> m_gmres;
+
+  // The level solvers provide the point (block) diagonal preconditioners.
+  Vector<std::unique_ptr<AmrexLinearSolver> > m_levSolver;
+
+  // Scratch vectors of the multi-step smoother and of JFNK
+  V m_smoothAx;
+  V m_smoothRes;
+  V m_nkBase;
+  V m_nkBaseMatvec;
   Real m_nkNormBase = 0.0;
 };
 
