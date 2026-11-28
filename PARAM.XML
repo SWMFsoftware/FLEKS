@@ -365,9 +365,12 @@ Select the electromagnetic field solver mode for FLEKS:
   is the sum of V times E squared / (8 pi) over the unknown nodes, where V is
   the volume of the node. Non-periodic field boundaries are treated as in the
   level by level solver, also when a refined level touches the boundary; the
-  energy then changes by the flux through the boundaries. At present
-  implicit1 does not work with #EFIELDSOLVER with solverType amrex.
-  It is not available on GPUs yet.
+  energy then changes by the flux through the boundaries. Both values of
+  solverType of #EFIELDSOLVER can be used. With solverType amrex the
+  preconditioners none, jacobi and blockjacobi act on all levels (smoother
+  on uniform grids only); blockjacobi is recommended when the time step is
+  large relative to the electron plasma and gyro periods.
+  implicit1 is not available on GPUs yet.
 - explicit: Explicit full PIC solver. Advances E and B explicitly with speed-of-light
   wave propagation and discrete dual staggering. Requires setting #FIELDINTEGRATOR
   (leapfrog or pc) and #FIELDSUBCYCLE.

@@ -117,6 +117,7 @@ class Pic : public GridAccess {
   friend PlotWriter;
   friend ParticleTracker;
   friend class amrex::AmrexLinearSolver;
+  friend class amrex::AmrexCompositeSolver;
   friend class amrex::AmrexDivESolver;
   // private variables
 private:
@@ -382,6 +383,7 @@ private:
   LinearSolver eSolver;
   LinearSolver divESolver;
   amrex::Vector<std::unique_ptr<amrex::AmrexLinearSolver> > amrexESolver;
+  std::unique_ptr<amrex::AmrexCompositeSolver> amrexCompSolver;
   amrex::Vector<std::unique_ptr<amrex::AmrexDivESolver> > amrexDivESolver;
 
   // Composite-grid ECSIM field solve for AMR (#FIELDSOLVER implicit1), see
@@ -1197,6 +1199,15 @@ public:
                       bool doWallImage = true);
   void composite_scatter(const double *const p,
                          amrex::Vector<amrex::MultiFab> &mf);
+  void composite_unpack(const double *const p,
+                        amrex::Vector<amrex::MultiFab> &mf);
+  void composite_complete(amrex::Vector<amrex::MultiFab> &mf);
+  void composite_mask(amrex::Vector<amrex::MultiFab> &mf);
+  void composite_matvec(const amrex::Vector<amrex::MultiFab> &vecIn,
+                        amrex::Vector<amrex::MultiFab> &vecOut,
+                        const bool useZeroBC);
+  void composite_matvec_core(const bool useZeroBC);
+  void solve_E_composite_amrex(const double *const eOld);
   void composite_gather(const amrex::Vector<amrex::MultiFab> &mf,
                         double *const p);
   void composite_curl_transpose(amrex::MultiFab &center, amrex::MultiFab &out,
