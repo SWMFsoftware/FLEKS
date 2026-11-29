@@ -997,9 +997,10 @@ becomes lower (higher) than splittingLimit*nPart (mergingLimit*nPart).
 If maxWeightRatio is set and it is larger than 1, then the particles with
 weights larger than maxWeightRatio*averageWeight will be split, where
 averageWeight is the cell mass divided by min(nCellParticles, nominalTargetPPC)
-(or by the per-cell level target with #CONSTANTPPV / #PRESPLITTING) so light
-source/emission particles cannot trigger runaway splitting. It is
-recommended to set maxWeightRatio to 4-8 for OH-PT simulations. 
+for charged species (or by the per-cell level target with #CONSTANTPPV /
+#PRESPLITTING) so light source/emission particles cannot trigger runaway
+splitting; neutral species use the cell average. It is recommended to set
+maxWeightRatio to 4-8 for OH-PT simulations. 
 
 </command>
 

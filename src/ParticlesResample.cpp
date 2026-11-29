@@ -61,17 +61,25 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
                  : 4.0 * Geom(iLev).CellSize()[ix_] /
                        sqrt(static_cast<Real>(target));
       } else {
-        // Cap the reference count at the level's nominal target PPC so light
-        // source/emission particles accumulating above the nominal count cannot
-        // drag down the reference weight and trigger a splitting cascade on
-        // ordinary particles. When particles.size() <= nominalTarget, this
-        // reduces to the cell average so underpopulated cells are not
-        // spuriously split.
-        const Real nominalTarget = std::max<Real>(
-            1.0, product(nPartPerCell) * std::pow(pLevRatio, iLev));
-        const Real nRef =
-            std::min(static_cast<Real>(particles.size()), nominalTarget);
-        avg = totalMass / nRef;
+        if (is_neutral()) {
+          // Neutral populations (OH-PT) manage light source weights via
+          // #ADAPTIVESOURCEPPC / #MERGELIGHT and reference the actual cell
+          // average across the full resampling band.
+          avg = totalMass / particles.size();
+        } else {
+          // For charged species without #CONSTANTPPV or #PRESPLITTING, cap
+          // the reference count at the level's nominal target PPC so light
+          // source/emission particles accumulating above the nominal count
+          // cannot drag down the reference weight and trigger a splitting
+          // cascade on ordinary particles. When particles.size() <=
+          // nominalTarget, this reduces to the cell average so underpopulated
+          // cells are not spuriously split.
+          const Real nominalTarget = std::max<Real>(
+              1.0, product(nPartPerCell) * std::pow(pLevRatio, iLev));
+          const Real nRef =
+              std::min(static_cast<Real>(particles.size()), nominalTarget);
+          avg = totalMass / nRef;
+        }
         dl = 0.1 * Geom(iLev).CellSize()[ix_] / nPartPerCell.max();
       }
 

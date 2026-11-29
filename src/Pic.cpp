@@ -1611,9 +1611,10 @@ void Pic::re_sampling() {
       if (maxWeightRatio > 1) {
         // With #CONSTANTPPV or pre-splitting the reference weight uses the
         // per-cell level target; otherwise limit_weight() caps the reference
-        // count at the level's nominal target PPC so light source/emission
-        // particles cannot drag down the reference weight and trigger a
-        // splitting cascade on ordinary particles.
+        // count at the level's nominal target PPC for charged species so light
+        // source/emission particles cannot drag down the reference weight and
+        // trigger a splitting cascade on ordinary particles (neutral OH-PT
+        // species keep the cell average).
         parts[i]->limit_weight(maxWeightRatio, splitInVelocity, useTarget);
       }
       parts[i]->split(reSamplingLowLimit, splitInVelocity,
