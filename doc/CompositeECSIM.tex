@@ -675,7 +675,8 @@ Section~\ref{sec:precond}). The solver needs
 \code{ratioDivC2C}~$=0$, and stops with an error message with \code{\#SMOOTHE},
 \code{\#SMOOTHJ}, \code{\#UPWINDE}, \code{\#COMOVING} or \code{\#BODY}. It also
 stops with \code{\#UPWINDB} with \code{typeUpwindB curl}, with a time dependent
-intrinsic magnetic field and with \code{\#EFIELDSOLVER} with \code{solverType amrex}.
+intrinsic magnetic field. (The restrictions of this first version were removed later,
+see the paragraphs below.)
 With the developer switch \code{doTestComposite} of the \code{Pic} class (set in the
 source), the symmetry of $\Pm^T\Cm_{\rm leaf}^T\Wb\Cm_{\rm leaf}\Pm$ is
 checked with random vectors, and the energy budget of the first steps is printed.
@@ -750,12 +751,69 @@ periodic in a periodic domain the electric energy differs by $10^{-5}$, because 
 node based sum takes the inductive field on one of the two periodic images of a face
 node and the cell based sum on both; the solves are identical.
 
-A refined level that touches a non-periodic boundary is still not allowed: the
-boundary conditions are applied on all levels in the code, but the case could not be
-tested, because the initial magnetic field is not a number there with any field
-solver (also in the code before these changes, true 2D library, conducting or outflow
-boundary). \code{\#EFIELDSOLVER} with \code{solverType amrex} and GPUs are not
-supported either.
+GPUs are not supported.
+
+\paragraph{Refined levels at a non-periodic boundary (27 November 2026)}
+A refined level may touch a non-periodic boundary. Four things were needed.
+
+(i) \emph{Interpolation from the coarse level.} The cell interpolation of the
+magnetic field needs the coarse cells outside the domain for its slopes, and AMReX
+left these unset (not a number), with any field solver. The routine
+\code{interp\_from\_coarse\_to\_fine} now fills the coarse patch itself with one
+parallel copy. If the domain has a non-periodic direction, the coarse boxes at the
+boundary are first extended by their ghost cells (a local copy), so the same parallel
+copy also carries the coarse cells outside the domain, which hold the boundary
+condition of the coarse level, for example the MHD solution at a coupled face. Inside
+the domain only valid cells are copied, as before. The fine ghost cells outside the
+domain are interpolated from these coarse cells, so they are consistent with the
+coarse boundary condition. The fields are initialized level by level, so that the
+coarse boundary values exist when the fine level is interpolated.
+
+(ii) \emph{Edge nodes.} The status bit of a level edge node is also set for the fine
+nodes on the boundary of the domain, because their neighbours outside the domain are
+ghost nodes too. These nodes have no coarse neighbour: they are unknowns of the fine
+level and obey the boundary condition. Treated as edge nodes they were interpolated
+from coarse nodes that are not unknowns, so the field on the fine part of the boundary
+was frozen and a fine outflow face reflected everything. A fine node is now an edge
+node only if one of the cells around it is a ghost cell of the level inside the
+domain (the cell status is used; the node status bit for the domain boundary is also
+set for ghost nodes over the coarse region).
+
+(iii) \emph{Boundary condition of $\mathbf{B}$ on the refined level.} In the right
+hand side the boundary condition is applied on every level after the interpolation,
+so that the cells outside a conducting wall are the mirror image of the cells of the
+same level. Without it the energy changes by $3\times10^{-4}$ in the light pulse test
+below.
+
+(iv) \emph{Fold at the boundary.} A node on a non-periodic boundary has the stencil
+and the volume of the cells on both sides, the outside being set by the boundary
+condition (the mirror image at a conducting wall). Where a level edge runs into the
+boundary, the fine edge node hanging next to it has an image outside, which belongs to
+the same coarse boundary node. The fold $\Pm^T$ therefore doubles the weight of the
+boundary parent of such a node (operator, current, mass matrix and node volume; not
+the volume used for the electric energy). Tests with a light pulse and no plasma, the
+refined slab across the whole domain so that its edges run into both faces: between
+conducting walls the energy grew by $5\%$ in 100 steps without the doubled weight and
+is conserved to $10^{-12}$ with it, as on a uniform grid; with outflow faces the
+energy grew without it (from 37 to 65 in 300 steps) and decreases monotonically with
+it (to 12; uniform grid 17, level by level solver 14).
+
+With plasma (thermal equilibrium, conducting walls, reflected particles, 20 steps)
+the total energy changes by $3$ to $4\times10^{-9}$ with the refined slab at the
+wall, as with conducting walls on a uniform grid ($2\times10^{-9}$), and by
+$5\times10^{-16}$ in the periodic case. The wall error is not specific to the
+refinement. At a reflecting wall the normal current of the wall nodes is set to zero
+and the tangential current is doubled; the rows of the mass matrix are now treated
+the same way (\code{apply\_mass\_matrix\_mirror}), which changed the uniform grid
+value from $2.05$ to $1.74\times10^{-9}$. The particles next to the wall still do
+work against the normal electric field of the wall node, which this treatment does
+not balance.
+
+A conducting body with inflow and outflow faces was run with the refined box
+enclosing the body, and cutting it while touching the inflow or the outflow face (40
+steps): \code{implicit1} and \code{implicit} agree to $10^{-3}$ in the energies.
+The variant \code{implicit1\_wall} of \code{tests/amr\_equilibrium} covers the level
+edges running into conducting walls.
 
 Cost on a uniform grid ($48^3$ cells, 8 particles per cell, 4 processes, 20 steps,
 tolerance $10^{-11}$): the number of matrix-vector products is the same as with
@@ -764,6 +822,44 @@ with all the options above (1\% and 3\% of the run time).
 
 The variant \code{implicit1} of the test \code{tests/amr\_equilibrium} checks that the
 total energy is conserved to a relative $10^{-6}$.
+
+\paragraph{AMReX GMRES for the composite system (27 November 2026)}
+\code{\#EFIELDSOLVER} with \code{solverType amrex} solves the composite system with
+\code{amrex::GMRES} (class \code{AmrexCompositeSolver}). A Krylov vector is one nodal
+array without ghost nodes per level, which is zero on the nodes that are not unknowns,
+so the inner products are plain sums over the levels with one reduction, and no packing
+into a one dimensional array is needed in the iteration. The right hand side and
+$\Am\mathbf{E}^n$ are still formed once per step through the packed arrays. The Newton-Krylov
+mode uses the same finite difference of the full operator as the level solver. Without
+preconditioner the log file agrees with the \code{legacy} solver to all printed digits in
+the tests \code{amr\_equilibrium} (variants \code{implicit1} and \code{implicit1\_wall})
+and to $10^{-12}$ in \code{amr\_divb.implicit1}.
+
+The right preconditioners \code{jacobi} and \code{blockjacobi} are those of the level
+solver, applied level by level and set to zero on the nodes that are not unknowns. Their
+diagonal does not contain the part folded from the fine level onto the coarse interface
+nodes. For this reason the multi-step \code{smoother} stalls on a refined grid (it works
+on a uniform grid) and the code stops with an error message for it.
+
+Matrix-vector products per step, tolerance $10^{-6}$, restart length 30, at most 200
+iterations (\code{tests/reconnection\_amr/PARAM.in.implicit1}: Fadeev sheet, $m_i/m_e=25$,
+with background to peak density $0.01$, $\theta=0.5$, 10 steps; the electron gyro
+frequency is $25$ in the lobes):
+\begin{center}
+\begin{tabular}{llrrr}
+$\Delta t$ & grid & none & \code{jacobi} & \code{blockjacobi}\\\hline
+0.5 & uniform & 200 (not converged) & 75--81 & 21--24\\
+0.5 & refined layer & 200 (not converged) & 100--108 & 28--30\\
+2 & uniform & 200 (not converged) & 105--200 & 22--30\\
+2 & refined layer & 200 (not converged) & 176--200 & 27--50\\
+\end{tabular}
+\end{center}
+With the \code{legacy} solver and no preconditioner the counts are 186--200 for
+$\Delta t=0.5$ on the uniform grid and 200 otherwise. The $3\times3$ point blocks, which
+contain the rotation of the mass matrix by the magnetic field, are needed; the scalar
+diagonal is not enough. In \code{amr\_divb.implicit1} the mean counts are 18.3 without
+preconditioner, 18.8 with \code{jacobi} and 17.8 with \code{blockjacobi}. The particles move several cells per
+step for $\Delta t=2$, so these runs only measure the linear solver.
 
 %=====================================================================
 \section{Open questions (summary)}\label{sec:open}

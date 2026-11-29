@@ -375,6 +375,180 @@ void AmrexLinearSolver::precond(V& lhs, V const& rhs) {
   }
 }
 
+//==========================================================
+// Composite (all levels) solver for #FIELDSOLVER implicit1
+//==========================================================
+void AmrexCompositeSolver::define(Pic* pic, EPrecondType precondType,
+                                  int precondIters, Real smootherWeight,
+                                  FieldSolverMode mode) {
+  m_pic = pic;
+  m_nLev = pic->n_lev();
+  m_precondIters = std::max(1, precondIters);
+  m_smootherWeight = smootherWeight;
+  m_mode = mode;
+
+  if (precondType == EPrecondType::Auto) {
+    // Same rule as for the level solver.
+    if (m_mode == FieldSolverMode::NewtonKrylov || m_lastIters < 5) {
+      m_precondType = EPrecondType::None;
+    } else {
+      m_precondType = EPrecondType::BlockJacobi;
+    }
+  } else {
+    m_precondType = precondType;
+  }
+
+  if (m_precondType != EPrecondType::None) {
+    // The diagonal of each level is the one of the level solver. It does not
+    // contain the contribution folded from the finer level to the nodes of
+    // the level interface.
+    if (static_cast<int>(m_levSolver.size()) < m_nLev)
+      m_levSolver.resize(m_nLev);
+    for (int iLev = 0; iLev < m_nLev; iLev++) {
+      if (!m_levSolver[iLev])
+        m_levSolver[iLev] = std::make_unique<AmrexLinearSolver>(pic, iLev);
+      m_levSolver[iLev]->define(pic, iLev, m_precondType, 1, smootherWeight,
+                                FieldSolverMode::GMRES);
+    }
+    if (m_precondType == EPrecondType::Smoother && m_precondIters > 1) {
+      // The damped iteration needs a diagonal that bounds the operator. The
+      // level diagonal does not at the level interface, and GMRES stalls.
+      if (m_nLev > 1)
+        Abort("Error: #EFIELDSOLVER precondType smoother with nPrecondIter > 1 "
+              "is not available for #FIELDSOLVER implicit1 on a refined "
+              "grid. Use none, jacobi or blockjacobi.");
+      m_smoothAx = makeVecRHS();
+      m_smoothRes = makeVecRHS();
+    }
+  }
+
+  // define() releases the Krylov vectors, so they are allocated again for
+  // the current grid.
+  m_gmres.define(*this);
+}
+
+void AmrexCompositeSolver::set_newton_base(V const& base, V const& baseMatvec) {
+  m_nkBase = makeVecRHS();
+  m_nkBaseMatvec = makeVecRHS();
+  assign(m_nkBase, base);
+  assign(m_nkBaseMatvec, baseMatvec);
+  m_nkNormBase = norm2(m_nkBase);
+}
+
+void AmrexCompositeSolver::solve(V& sol, V const& rhs, Real tolRel,
+                                 Real tolAbs, int maxIters, int restartLen,
+                                 int verbose, int& outIters, Real& outResNorm) {
+  m_gmres.setRestartLength(std::min(restartLen, maxIters));
+  m_gmres.setMaxIters(maxIters);
+  m_gmres.setVerbose(verbose);
+  m_gmres.solve(sol, rhs, tolRel, tolAbs);
+  outIters = m_gmres.getNumIters();
+  outResNorm = m_gmres.getResidualNorm();
+  m_lastIters = outIters;
+}
+
+void AmrexCompositeSolver::apply(V& Ax, V const& x) {
+  if (m_mode == FieldSolverMode::NewtonKrylov) {
+    const Real normDir = norm2(x);
+    const Real eps =
+        fleks_jfnk::finite_difference_epsilon(m_nkNormBase, normDir);
+    if (eps == 0.0) {
+      setToZero(Ax);
+      return;
+    }
+    // Ax holds the perturbed state first. Subtract before scaling, see
+    // AmrexLinearSolver::apply.
+    linComb(Ax, 1.0, m_nkBase, eps, x);
+    m_pic->composite_matvec(Ax, Ax, false);
+    increment(Ax, m_nkBaseMatvec, Real(-1.0));
+    scale(Ax, Real(1.0) / eps);
+  } else {
+    m_pic->composite_matvec(x, Ax, true);
+  }
+}
+
+void AmrexCompositeSolver::apply_point_precond(V& dst, V const& src,
+                                               Real scaleFactor) {
+  for (int iLev = 0; iLev < m_nLev; iLev++)
+    m_levSolver[iLev]->apply_point_precond(dst[iLev], src[iLev], scaleFactor);
+  // The level diagonal is not zero on the nodes that are not unknowns.
+  m_pic->composite_mask(dst);
+}
+
+void AmrexCompositeSolver::precond(V& lhs, V const& rhs) {
+  if (m_precondType == EPrecondType::None) {
+    assign(lhs, rhs);
+    return;
+  }
+
+  if (m_precondType != EPrecondType::Smoother || m_precondIters <= 1) {
+    apply_point_precond(lhs, rhs, 1.0);
+    return;
+  }
+
+  // Weighted block-Jacobi smoother with the composite operator:
+  //   z^(1) = omega * D^-1 * rhs
+  //   z^(m+1) = z^(m) + omega * D^-1 * (rhs - A * z^(m))
+  apply_point_precond(lhs, rhs, m_smootherWeight);
+  for (int iter = 1; iter < m_precondIters; ++iter) {
+    m_pic->composite_matvec(lhs, m_smoothAx, true);
+    linComb(m_smoothRes, 1.0, rhs, -1.0, m_smoothAx);
+    apply_point_precond(m_smoothAx, m_smoothRes, m_smootherWeight);
+    increment(lhs, m_smoothAx, 1.0);
+  }
+}
+
+Vector<MultiFab> AmrexCompositeSolver::makeVecRHS() {
+  V v(m_nLev);
+  for (int iLev = 0; iLev < m_nLev; iLev++) {
+    v[iLev].define(m_pic->node_box_array(iLev), m_pic->DistributionMap(iLev), 3,
+                   0);
+    v[iLev].setVal(0.0);
+  }
+  return v;
+}
+
+Vector<MultiFab> AmrexCompositeSolver::makeVecLHS() { return makeVecRHS(); }
+
+void AmrexCompositeSolver::assign(V& lhs, V const& rhs) {
+  for (int iLev = 0; iLev < m_nLev; iLev++)
+    MultiFab::Copy(lhs[iLev], rhs[iLev], 0, 0, 3, 0);
+}
+
+Real AmrexCompositeSolver::dotProduct(V const& v1, V const& v2) {
+  // One reduction for all levels.
+  Real sm = 0.0;
+  for (int iLev = 0; iLev < m_nLev; iLev++)
+    sm += MultiFab::Dot(v1[iLev], 0, v2[iLev], 0, 3, 0, true);
+  ParallelAllReduce::Sum(sm, ParallelContext::CommunicatorSub());
+  return sm;
+}
+
+void AmrexCompositeSolver::increment(V& lhs, V const& rhs, RT a) {
+  for (int iLev = 0; iLev < m_nLev; iLev++)
+    MultiFab::Saxpy(lhs[iLev], a, rhs[iLev], 0, 0, 3, 0);
+}
+
+void AmrexCompositeSolver::linComb(V& lhs, RT a, V const& rhs_a, RT b,
+                                   V const& rhs_b) {
+  for (int iLev = 0; iLev < m_nLev; iLev++)
+    MultiFab::LinComb(lhs[iLev], a, rhs_a[iLev], 0, b, rhs_b[iLev], 0, 0, 3, 0);
+}
+
+Real AmrexCompositeSolver::norm2(V const& v) {
+  return std::sqrt(dotProduct(v, v));
+}
+
+void AmrexCompositeSolver::scale(V& v, RT fac) {
+  for (int iLev = 0; iLev < m_nLev; iLev++)
+    v[iLev].mult(fac, 0, 3, 0);
+}
+
+void AmrexCompositeSolver::setToZero(V& v) {
+  for (int iLev = 0; iLev < m_nLev; iLev++)
+    v[iLev].setVal(0.0);
+}
+
 void AmrexDivESolver::ensure_mask() {
   const BoxArray& ba = m_pic->boxArray(m_iLev);
   const DistributionMapping& dm = m_pic->DistributionMap(m_iLev);
