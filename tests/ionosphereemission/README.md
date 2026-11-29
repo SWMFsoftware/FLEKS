@@ -22,4 +22,12 @@ code mass of a proton `e^2 / (1e7 lNormSI m_p)`:
 From the 3D plot (`validate_plot`):
 * the day/night emission ratio matches the integrated shell weights (relative 3%).
 
+## Variants
+
+* `PARAM.in.resampling`: ambient `1.0 /cc` plasma (`3x3x3` = 27 PPC) with
+  `#IONOSPHEREEMISSION` (`6` light particles/cell/step), `#FASTMERGE` (`8 -> 4`),
+  and `#RESAMPLING` (`maxWeightRatio = 2.0`, without `#CONSTANTPPV`), verifying
+  `nParticles` stays bounded (< 1.5x initial count) rather than entering a
+  `limit_weight()` splitting cascade.
+
 Needs a 3D AMReX build.

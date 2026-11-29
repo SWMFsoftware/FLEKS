@@ -769,9 +769,10 @@ private:
   // - mIn_/mOut_ per face: the particle budget of open faces.
   bool log_face_budget() const { return has_particle_face(ParticleBC::open); }
   // - nParticles: the macroparticle count is managed (#CONSTANTPPV,
-  //   #PRESPLITTING, source particles);
+  //   #PRESPLITTING, #RESAMPLING, source particles);
   bool log_particle_count() const {
-    return pInfo.isPPVconstant || pInfo.doPreSplitting || source != nullptr;
+    return pInfo.isPPVconstant || pInfo.doPreSplitting || doReSampling ||
+           source != nullptr;
   }
 
   // De-duplicated boundary-condition warnings

@@ -61,6 +61,38 @@ def validate_log(pic_diags=None, test_name=None):
     if not d or len(d) < 10 or "mBodyInject" not in d[0]:
         return False, "missing log or mBodyInject column"
 
+    if test_name == "ionosphereemission_resampling":
+        if len(d) < 20 or "nParticles" not in d[0]:
+            return False, "missing log entries or nParticles column"
+        reasons = []
+
+        def check_resamp(cond, msg):
+            logger.debug("    %s: %s", "OK  " if cond else "FAIL", msg)
+            if not cond:
+                reasons.append(msg)
+
+        n0 = d[0]["nParticles"]
+        nMax = max(e["nParticles"] for e in d)
+        nEnd = d[-1]["nParticles"]
+        check_resamp(
+            nMax < 1.5 * n0 and nEnd < 1.5 * n0,
+            f"nParticles grew {n0} -> max {nMax}, end {nEnd} "
+            f"(>= 1.5x limit {1.5 * n0:.0f}, splitting cascade)",
+        )
+
+        a, b = d[1], d[-1]
+        dt = b["time"] - a["time"]
+        expected = 1.0e18 * M1
+        rate = (b["mBodyInject"] - a["mBodyInject"]) / dt
+        check_resamp(
+            abs(rate / expected - 1) < 1e-5,
+            f"injected mass rate = {rate / expected:.8f} x expected (tol 1e-5)",
+        )
+
+        if reasons:
+            return False, "; ".join(reasons)
+        return True, f"Passed (nParticles {n0} -> {nEnd}, max {nMax})"
+
     reasons = []
 
     def check(cond, msg):
@@ -141,6 +173,8 @@ def _read_out(path):
 
 
 def validate_plot(test_name=None):
+    if test_name == "ionosphereemission_resampling":
+        return True, "Skipped (log-only resampling variant)"
     plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots",
                                           "3d*_n00000001*.out")))
     if not plots:
