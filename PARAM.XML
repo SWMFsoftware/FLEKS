@@ -347,8 +347,14 @@ Turning on/off the PIC module.
 #FIELDSOLVER
 implicit          fieldSolverMode
 
+If the command is not present, the semi-implicit full PIC solver is used.
+The electric field is then solved on all grid levels together (implicit1) when
+the grid has more than one level and the code does not run on GPUs, and level
+by level (implicit) otherwise. Giving the command with implicit or implicit1
+selects that solver for all grids.
+
 Select the electromagnetic field solver mode for FLEKS:
-- implicit (default): Semi-implicit full PIC solver. Solves Maxwell's equations
+- implicit: Semi-implicit full PIC solver. Solves Maxwell's equations
   with the theta-scheme linear/nonlinear solver. With AMR the electric field
   is solved level by level.
 - implicit1: The implicit electric field equation is solved on all grid levels

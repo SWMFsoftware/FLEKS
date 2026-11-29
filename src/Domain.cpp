@@ -145,7 +145,7 @@ void Domain::init(Real time, const int iDomain, const std::string &paramString,
   ptInfo.set_fluid_interface(fi.get());
   pic =
       std::make_unique<Pic>(*grid, fi.get(), tc.get(), gridID, fieldSolverMode);
-  pic->set_composite_solver(useCompositeSolver);
+  pic->set_composite_solver(useCompositeSolver, isCompositeAuto);
 
   if (usePT)
     pt = std::make_unique<ParticleTracker>(*grid, fi.get(), tc.get(), gridID,
@@ -971,6 +971,7 @@ void Domain::read_construction_parameters() {
       readParam.read_var("usePT", usePT);
     } else if (command == "#FIELDSOLVER") {
       hasFieldSolver = true;
+      isCompositeAuto = false;
       std::string mode;
       readParam.read_var("fieldSolverMode", mode);
       set_field_solver_mode(mode);

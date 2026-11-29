@@ -1424,7 +1424,10 @@ void Pic::post_process_param() {
       rhoMinOhm = 0.0; // resolved to 1e-6*electronDensity0 on first advance
   } else if (fieldSolverMode == PicSolverMode::Implicit) {
     Print() << "  fieldSolverMode: "
-            << (useCompositeSolver ? "implicit1" : "implicit")
+            << (useCompositeSolver
+                    ? "implicit1"
+                    : (isCompositeAuto ? "implicit (implicit1 with AMR)"
+                                       : "implicit"))
             << " (theta = " << fsolver.theta << ")\n";
   } else {
     Print() << "  fieldSolverMode: none (particle tracer / static field)\n";

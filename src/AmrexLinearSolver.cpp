@@ -435,9 +435,9 @@ void AmrexCompositeSolver::set_newton_base(V const& base, V const& baseMatvec) {
   m_nkNormBase = norm2(m_nkBase);
 }
 
-void AmrexCompositeSolver::solve(V& sol, V const& rhs, Real tolRel,
-                                 Real tolAbs, int maxIters, int restartLen,
-                                 int verbose, int& outIters, Real& outResNorm) {
+void AmrexCompositeSolver::solve(V& sol, V const& rhs, Real tolRel, Real tolAbs,
+                                 int maxIters, int restartLen, int verbose,
+                                 int& outIters, Real& outResNorm) {
   m_gmres.setRestartLength(std::min(restartLen, maxIters));
   m_gmres.setMaxIters(maxIters);
   m_gmres.setVerbose(verbose);

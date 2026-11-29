@@ -389,6 +389,9 @@ private:
   // Composite-grid ECSIM field solve for AMR (#FIELDSOLVER implicit1), see
   // src/PicComposite.cpp.
   bool useCompositeSolver = false;
+  // No #FIELDSOLVER command: single solve on a refined grid, level solver on
+  // one level and on GPUs.
+  bool isCompositeAuto = false;
   // For development: check the symmetry of the composite operator in the
   // first step and print the energy budget of the first steps.
   bool doTestComposite = false;
@@ -1010,7 +1013,10 @@ public:
     doCompact = doCompactIn;
   }
   void set_standalone(bool isStandaloneIn) { isStandalone = isStandaloneIn; }
-  void set_composite_solver(bool useIn) { useCompositeSolver = useIn; }
+  void set_composite_solver(bool useIn, bool isAutoIn = false) {
+    useCompositeSolver = useIn;
+    isCompositeAuto = isAutoIn;
+  }
   bool is_implicit_pic() const {
     return fieldSolverMode == PicSolverMode::Implicit;
   }
@@ -1226,7 +1232,12 @@ public:
   void composite_smooth_J();
   void composite_self_test();
   amrex::Real calc_E_field_energy_composite();
-  bool use_composite_solver() const { return useCompositeSolver; }
+  bool use_composite_solver() const {
+    if (useCompositeSolver)
+      return true;
+    return isCompositeAuto && fieldSolverMode == PicSolverMode::Implicit &&
+           n_lev() > 1 && !amrex::Gpu::inLaunchRegion();
+  }
   void update_E_expl();
   void solve_E_gmres(int iLev);
   void solve_E_gmres_amrex(int iLev);

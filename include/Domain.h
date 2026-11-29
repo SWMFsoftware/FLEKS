@@ -66,6 +66,9 @@ private:
   PicSolverMode fieldSolverMode = PicSolverMode::Implicit;
   // #FIELDSOLVER implicit1: one implicit solve over all AMR levels.
   bool useCompositeSolver = false;
+  // Without a #FIELDSOLVER command the implicit solver uses the single solve
+  // on a refined grid and the level solver otherwise.
+  bool isCompositeAuto = true;
   bool usePT = false;
 
   // Read by read_param() together with the other commands.

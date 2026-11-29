@@ -861,6 +861,40 @@ diagonal is not enough. In \code{amr\_divb.implicit1} the mean counts are 18.3 w
 preconditioner, 18.8 with \code{jacobi} and 17.8 with \code{blockjacobi}. The particles move several cells per
 step for $\Delta t=2$, so these runs only measure the linear solver.
 
+\paragraph{Default solver and tests on smooth fields (28 November 2026).}
+Without a \code{\#FIELDSOLVER} command the semi-implicit solver now uses the single
+solve when the grid has more than one level and the code does not run on GPUs, and the
+level solver otherwise. \code{\#FIELDSOLVER implicit} or \code{implicit1} selects one of
+them for all grids. The coupled SWMF tests \code{test23\_2d}, \code{test23\_3d} and
+\code{test25} (GM-PC with a refined region) change solver and have new reference
+solutions; with \code{\#FIELDSOLVER implicit} they reproduce the old ones.
+
+A light wave in vacuum crossing a refined box (the setup of \code{test25}, $\theta=0.5$,
+48 and 96 coarse cells per wavelength, 25 and 50 steps) gives, relative to the amplitude:
+\begin{center}
+\begin{tabular}{lcccc}
+ & \multicolumn{2}{c}{level solver} & \multicolumn{2}{c}{single solve}\\
+ & $\Delta x=1$ & $\Delta x=0.5$ & $\Delta x=1$ & $\Delta x=0.5$\\ \hline
+change of total energy & $-1.1\cdot10^{-3}$ & $-3.9\cdot10^{-4}$ & $6\cdot10^{-10}$ & $4\cdot10^{-13}$\\
+normal $E$ on the interface nodes & $3.7\cdot10^{-3}$ & $1.0\cdot10^{-3}$ & $3.1\cdot10^{-2}$ & $1.6\cdot10^{-2}$\\
+tangential $E$ on the interface & $3.3\cdot10^{-3}$ & $8.7\cdot10^{-4}$ & $2.8\cdot10^{-3}$ & $8.7\cdot10^{-4}$\\
+$E$ inside the refined box & $2.5\cdot10^{-3}$ & $6.8\cdot10^{-4}$ & $2.6\cdot10^{-3}$ & $6.5\cdot10^{-4}$
+\end{tabular}
+\end{center}
+The single solve has a first-order error in the component of $E$ normal to the
+interface on the one row of interface nodes; everything else is second order. Its
+cause has not been studied.
+
+$\nabla\cdot\mathbf{B}$ is the same question for both solvers, because it is decided in
+\code{update\_B}. With \code{typeUpwindB curl} in \code{\#UPWINDB} (with or without the
+dissipation) the fine interface and ghost nodes take the coarse EMF, the first fine
+ghost layer is advanced by Faraday's law and the covered coarse cells are relaxed
+toward the fine average with the curl of a nodal potential: the node-to-centre
+divergence then keeps its initial value to round-off on both levels and at the
+interface, and the single solve keeps its energy. With the default scalar form the
+divergence grows at the interface with both solvers (to 10\% of $k|B|$ in 25 steps of
+the light wave).
+
 %=====================================================================
 \section{Open questions (summary)}\label{sec:open}
 \begin{description}
