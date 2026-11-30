@@ -490,269 +490,324 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
   const bool isHybrid = (fi != nullptr && fi->get_useHybridPIC());
   const Real tWave = tc ? std::max(0.0, tc->get_time() - 0.5 * dt) : 0.0;
 
-  // Macroparticle weight identical to the interior cell particles
-  // (add_particles_cell convention): qp = qomSign * n * V / nppc.
-  const Real q = qomSign * dx[0].product() * nDens / product(nPartPerCell);
   const int nppc = product(nPartPerCell);
 
-  // Inject on the base level only (same policy as
-  // inject_particles_at_boundary).
-  const auto& geom = Geom(iLev);
-  const Box& domain = geom.Domain();
-  const Real* probLo = geom.ProbLo();
-  const Real* probHi = geom.ProbHi();
-  const Real* cellSize = geom.CellSize();
-  const Real vol = dx[0].product();
+  // Inject on every level, into the face cells that are not covered by a
+  // finer level, with the weight of that level. Particles of the base level
+  // injected into a refined cell would be 8 times heavier than its
+  // population: limit_weight() then splits them along the velocity, which
+  // is normal to the face, and moves half of the mass to the far side of
+  // the cell.
+  for (int lev = 0; lev < n_lev(); ++lev) {
+    const bool useTargetPPCLev =
+        isTargetPPCDefined && !isFake2D && !target_PPC(lev).empty();
+    // Macroparticle weight identical to the interior cell particles
+    // (add_particles_cell convention): qp = qomSign * n * V / nppc.
+    const Real q = qomSign * dx[lev].product() * nDens / nppc;
+    const auto& geom = Geom(lev);
+    const Box& domain = geom.Domain();
+    const Real* probLo = geom.ProbLo();
+    const Real* probHi = geom.ProbHi();
+    const Real* cellSize = geom.CellSize();
+    const Real vol = dx[lev].product();
 
-  for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
-    const Box& bx = mfi.validbox();
-    ParticleTileType& particles = get_particle_tile(iLev, mfi);
-    const Array4<int const> tppcArr = useTargetPPC
-                                          ? target_PPC(iLev)[mfi].const_array()
-                                          : Array4<int const>{};
+    for (MFIter mfi = MakeMFIter(lev, false); mfi.isValid(); ++mfi) {
+      const Box& bx = mfi.validbox();
+      ParticleTileType& particles = get_particle_tile(lev, mfi);
+      const Array4<int const> tppcArr = useTargetPPCLev
+                                            ? target_PPC(lev)[mfi].const_array()
+                                            : Array4<int const>{};
+      const Array4<int const> status = cell_status(lev)[mfi].const_array();
 
-    for (int iDim = 0; iDim < nDim; ++iDim) {
-      const int t1 = (iDim + 1) % nDim; // first transverse grid direction
-      const int t2 = (nDim > 2) ? (iDim + 2) % nDim
-                                : 0;     // second transverse grid direction
-      const int trans1 = (iDim + 1) % 3; // first transverse velocity direction
-      const int trans2 = (iDim + 2) % 3; // second transverse velocity direction
+      for (int iDim = 0; iDim < nDim; ++iDim) {
+        const int t1 = (iDim + 1) % nDim; // first transverse grid direction
+        const int t2 = (nDim > 2) ? (iDim + 2) % nDim
+                                  : 0; // second transverse grid direction
+        const int trans1 =
+            (iDim + 1) % 3; // first transverse velocity direction
+        const int trans2 =
+            (iDim + 2) % 3; // second transverse velocity direction
 
-      for (int side = 0; side < 2; ++side) {
-        const bool isHi = (side == 1);
-        const int faceBc = isHi ? bc.hi[iDim] : bc.lo[iDim];
-        if (faceBc != ParticleBC::inflow)
-          continue;
+        for (int side = 0; side < 2; ++side) {
+          const bool isHi = (side == 1);
+          const int faceBc = isHi ? bc.hi[iDim] : bc.lo[iDim];
+          if (faceBc != ParticleBC::inflow)
+            continue;
 
-        // This tile must touch the global domain edge on this face.
-        const int domEdge = isHi ? domain.bigEnd(iDim) : domain.smallEnd(iDim);
-        const int tileEdge = isHi ? bx.bigEnd(iDim) : bx.smallEnd(iDim);
-        if (tileEdge != domEdge)
-          continue;
+          // This tile must touch the global domain edge on this face.
+          const int domEdge =
+              isHi ? domain.bigEnd(iDim) : domain.smallEnd(iDim);
+          const int tileEdge = isHi ? bx.bigEnd(iDim) : bx.smallEnd(iDim);
+          if (tileEdge != domEdge)
+            continue;
 
-        const Real dxn = cellSize[iDim];
-        // Inward-pointing direction in the outward-normal coordinate:
-        // hi face -> -1 (inward is -d), lo face -> +1.
-        const Real inward = isHi ? -1.0 : 1.0;
+          const Real dxn = cellSize[iDim];
+          // Inward-pointing direction in the outward-normal coordinate:
+          // hi face -> -1 (inward is -d), lo face -> +1.
+          const Real inward = isHi ? -1.0 : 1.0;
 
-        // Inward drift speed = bulk velocity dotted with the inward unit
-        // normal (uOut * inward; > 0 when plasma flows into the domain).
-        const Real uOut = uIn[iDim];
-        const Real uInNorm = uOut * inward;
+          // Inward drift speed = bulk velocity dotted with the inward unit
+          // normal (uOut * inward; > 0 when plasma flows into the domain).
+          const Real uOut = uIn[iDim];
+          const Real uInNorm = uOut * inward;
 
-        // Mean influx per boundary-transverse cell per step, in macroparticles:
-        // - Hybrid-PIC has only ions and uses the exact kinetic half-space
-        //   drifting-Maxwellian flux vtherm * g(vd), matching #DISCONTINUITY
-        //   and 'open' faces.
-        // - Full-PIC uses convective bulk flux nppc * (uOut * inward) * dt / dx
-        //   to prevent light-electron charge imbalance across the face.
-        Real fluxRate = 0.0;
-        if (isHybrid) {
-          const Real vFlux =
-              (sigma > 0.0) ? (vtherm * inj_mean_inward_flux(uInNorm / vtherm))
-                            : std::max(0.0, uInNorm);
-          fluxRate = nppc * vFlux * dt / dxn;
-        } else {
-          fluxRate = nppc * uInNorm * dt / dxn;
-        }
-        if (fluxRate <= 0.0)
-          continue;
-
-        // Transverse cell range for this tile's face
-        const int lo1 = bx.smallEnd(t1), hi1 = bx.bigEnd(t1);
-        const int lo2 = (nDim > 2) ? bx.smallEnd(t2) : 0;
-        const int hi2 = (nDim > 2) ? bx.bigEnd(t2) : 0;
-        const Real xFace = isHi ? probHi[iDim] : probLo[iDim];
-        const bool hasWaveKick =
-            static_cast<bool>(waveVelocityKick) && isWaveFace[2 * iDim + side];
-        const int faceBit = 1 << (2 * iDim + side);
-
-        auto inject_one_particle = [&](const Real facePos[3], Real particleQ) {
-          Real uLocal[3] = { uIn[0], uIn[1], uIn[2] };
-          if (hasWaveKick) {
-            Real dvx = 0.0, dvy = 0.0, dvz = 0.0;
-            waveVelocityKick(facePos, tWave, dvx, dvy, dvz, faceBit, speciesID,
-                             charge);
-            uLocal[0] += dvx;
-            uLocal[1] += dvy;
-            uLocal[2] += dvz;
-          }
-
-          Real wIn = uLocal[iDim] * inward;
-          Real vel[3] = { 0.0, 0.0, 0.0 };
+          // Mean influx per boundary-transverse cell per step, in
+          // macroparticles:
+          // - Hybrid-PIC has only ions and uses the exact kinetic half-space
+          //   drifting-Maxwellian flux vtherm * g(vd), matching #DISCONTINUITY
+          //   and 'open' faces.
+          // - Full-PIC uses the convective bulk flux
+          //   nppc * (uOut * inward) * dt / dx
+          //   to prevent light-electron charge imbalance across the face.
+          Real fluxRate = 0.0;
           if (isHybrid) {
-            if (sigma > 0.0) {
-              const Real vdLocal = (uLocal[iDim] * inward) / vtherm;
-              wIn = vtherm * get_inflow_speed_sampler(vdLocal).draw(randNum());
-              vel[trans1] =
-                  uLocal[trans1] + sigma * inj_gaussian(randNum(), randNum());
-              vel[trans2] =
-                  uLocal[trans2] + sigma * inj_gaussian(randNum(), randNum());
-            } else {
-              wIn = std::max(0.0, wIn);
-              vel[trans1] = uLocal[trans1];
-              vel[trans2] = uLocal[trans2];
-            }
+            const Real vFlux =
+                (sigma > 0.0)
+                    ? (vtherm * inj_mean_inward_flux(uInNorm / vtherm))
+                    : std::max(0.0, uInNorm);
+            fluxRate = nppc * vFlux * dt / dxn;
           } else {
-            if (sigma > 0.0) {
-              const Real r1 = randNum();
-              const Real r2 = randNum();
-              const Real R1 = std::sqrt(-2.0 * std::log(std::max(r1, 1e-300)));
-              const Real phi1 = 2.0 * injPI * r2;
+            fluxRate = nppc * uInNorm * dt / dxn;
+          }
+          if (fluxRate <= 0.0)
+            continue;
 
-              const Real r3 = randNum();
-              const Real r4 = randNum();
-              const Real R2 = std::sqrt(-2.0 * std::log(std::max(r3, 1e-300)));
-              const Real phi2 = 2.0 * injPI * r4;
+          // Transverse cell range for this tile's face
+          const int lo1 = bx.smallEnd(t1), hi1 = bx.bigEnd(t1);
+          const int lo2 = (nDim > 2) ? bx.smallEnd(t2) : 0;
+          const int hi2 = (nDim > 2) ? bx.bigEnd(t2) : 0;
+          const Real xFace = isHi ? probHi[iDim] : probLo[iDim];
+          const bool hasWaveKick = static_cast<bool>(waveVelocityKick) &&
+                                   isWaveFace[2 * iDim + side];
+          const int faceBit = 1 << (2 * iDim + side);
 
-              // Inward normal velocity with thermal spread
-              wIn += sigma * (R1 * std::cos(phi1));
-              // Inward-directed speed into the domain (reflected if moving
-              // outward)
-              wIn = std::abs(wIn);
+          auto inject_one_particle = [&](const Real facePos[3],
+                                         Real particleQ) {
+            Real uLocal[3] = { uIn[0], uIn[1], uIn[2] };
+            if (hasWaveKick) {
+              Real dvx = 0.0, dvy = 0.0, dvz = 0.0;
+              waveVelocityKick(facePos, tWave, dvx, dvy, dvz, faceBit,
+                               speciesID, charge);
+              uLocal[0] += dvx;
+              uLocal[1] += dvy;
+              uLocal[2] += dvz;
+            }
 
-              vel[trans1] = uLocal[trans1] + sigma * (R1 * std::sin(phi1));
-              vel[trans2] = uLocal[trans2] + sigma * (R2 * std::cos(phi2));
+            Real wIn = uLocal[iDim] * inward;
+            Real vel[3] = { 0.0, 0.0, 0.0 };
+            if (isHybrid) {
+              if (sigma > 0.0) {
+                const Real vdLocal = (uLocal[iDim] * inward) / vtherm;
+                wIn =
+                    vtherm * get_inflow_speed_sampler(vdLocal).draw(randNum());
+                vel[trans1] =
+                    uLocal[trans1] + sigma * inj_gaussian(randNum(), randNum());
+                vel[trans2] =
+                    uLocal[trans2] + sigma * inj_gaussian(randNum(), randNum());
+              } else {
+                wIn = std::max(0.0, wIn);
+                vel[trans1] = uLocal[trans1];
+                vel[trans2] = uLocal[trans2];
+              }
             } else {
-              vel[trans1] = uLocal[trans1];
-              vel[trans2] = uLocal[trans2];
-            }
-          }
-          vel[iDim] = inward * wIn;
+              if (sigma > 0.0) {
+                const Real r1 = randNum();
+                const Real r2 = randNum();
+                const Real R1 =
+                    std::sqrt(-2.0 * std::log(std::max(r1, 1e-300)));
+                const Real phi1 = 2.0 * injPI * r2;
 
-          // Fractional ingress advancement: particles crossed the face at
-          // random times t' in [0, dt], so at dt they have penetrated
-          // distance wIn * dt * randNum(). Bound strictly inside the cell.
-          const Real pDist =
-              (wIn > 0)
-                  ? std::min(1.0e-3 * dxn + wIn * dt * randNum(), 0.999 * dxn)
-                  : 1.0e-3 * dxn;
+                const Real r3 = randNum();
+                const Real r4 = randNum();
+                const Real R2 =
+                    std::sqrt(-2.0 * std::log(std::max(r3, 1e-300)));
+                const Real phi2 = 2.0 * injPI * r4;
 
-          // Position: on the boundary face, nudged into the cell according to
-          // sub-step ingress distance; uniform in the transverse directions.
-          RealVect pos;
-          for (int d = 0; d < nDim; ++d)
-            pos[d] = facePos[d];
-          pos[iDim] = xFace + inward * pDist;
+                // Inward normal velocity with thermal spread
+                wIn += sigma * (R1 * std::cos(phi1));
+                // Inward-directed speed into the domain (reflected if moving
+                // outward)
+                wIn = std::abs(wIn);
 
-          auto p = make_particle();
-          set_ids(p);
-          for (int d = 0; d < nDim; ++d)
-            p.pos(d) = pos[d];
-          p.rdata(iup_) = vel[ix_];
-          p.rdata(ivp_) = vel[iy_];
-          p.rdata(iwp_) = vel[iz_];
-          p.rdata(iqp_) = particleQ;
-
-          particles.push_back(p);
-          faceInMass[2 * iDim + side] += qomSign * particleQ * get_mass();
-        };
-
-        bool hasCustomTargetPPC = false;
-        if (useTargetPPC) {
-          for (int c2 = lo2; c2 <= hi2 && !hasCustomTargetPPC; ++c2) {
-            for (int c1 = lo1; c1 <= hi1; ++c1) {
-              if (tppcArr(boundary_face_cell(iDim, domEdge, t1, c1, t2, c2)) !=
-                  nppc) {
-                hasCustomTargetPPC = true;
-                break;
+                vel[trans1] = uLocal[trans1] + sigma * (R1 * std::sin(phi1));
+                vel[trans2] = uLocal[trans2] + sigma * (R2 * std::cos(phi2));
+              } else {
+                vel[trans1] = uLocal[trans1];
+                vel[trans2] = uLocal[trans2];
               }
             }
-          }
-        }
+            vel[iDim] = inward * wIn;
 
-        if (hasCustomTargetPPC) {
-          for (int c2 = lo2; c2 <= hi2; ++c2) {
-            const Real cellBase2 =
-                (nDim > 2)
-                    ? probLo[t2] + (c2 - domain.smallEnd(t2)) * cellSize[t2]
-                    : 0.0;
-            for (int c1 = lo1; c1 <= hi1; ++c1) {
-              const int cellNppc = cell_target_ppc(
-                  true, tppcArr,
-                  boundary_face_cell(iDim, domEdge, t1, c1, t2, c2), nppc);
-              const Real expected = fluxRate * (static_cast<Real>(cellNppc) /
-                                                static_cast<Real>(nppc));
-              if (expected <= 0.0)
-                continue;
+            // Fractional ingress advancement: particles crossed the face at
+            // random times t' in [0, dt], so at dt they have penetrated
+            // distance wIn * dt * randNum(). Bound strictly inside the cell.
+            const Real pDist =
+                (wIn > 0)
+                    ? std::min(1.0e-3 * dxn + wIn * dt * randNum(), 0.999 * dxn)
+                    : 1.0e-3 * dxn;
 
-              const int64_t cellKey =
-                  (static_cast<int64_t>(1) << 61) |
-                  (static_cast<int64_t>(iDim * 2 + side) << 48) |
-                  (static_cast<int64_t>(c1 - domain.smallEnd(t1)) << 24) |
-                  static_cast<int64_t>(nDim > 2 ? (c2 - domain.smallEnd(t2))
-                                                : 0);
-              auto [itAcc, inserted] =
-                  injectFluxAcc.try_emplace(cellKey, randNum());
-              Real& acc = itAcc->second;
-              acc += expected;
-              const int nInject = static_cast<int>(acc);
-              if (nInject <= 0) {
-                if (acc < 0)
-                  acc = 0;
-                continue;
-              }
-              acc -= nInject;
+            // Position: on the boundary face, nudged into the cell according to
+            // sub-step ingress distance; uniform in the transverse directions.
+            RealVect pos;
+            for (int d = 0; d < nDim; ++d)
+              pos[d] = facePos[d];
+            pos[iDim] = xFace + inward * pDist;
 
-              const Real cellBase1 =
-                  probLo[t1] + (c1 - domain.smallEnd(t1)) * cellSize[t1];
-              const Real qCell = qomSign * vol * nDens / cellNppc;
-              for (int np = 0; np < nInject; ++np) {
-                Real facePos[3] = { 0.0, 0.0, 0.0 };
-                facePos[iDim] = xFace;
-                facePos[t1] = cellBase1 + randNum() * cellSize[t1];
-                if (nDim > 2) {
-                  facePos[t2] = cellBase2 + randNum() * cellSize[t2];
+            auto p = make_particle();
+            set_ids(p);
+            for (int d = 0; d < nDim; ++d)
+              p.pos(d) = pos[d];
+            p.rdata(iup_) = vel[ix_];
+            p.rdata(ivp_) = vel[iy_];
+            p.rdata(iwp_) = vel[iz_];
+            p.rdata(iqp_) = particleQ;
+
+            particles.push_back(p);
+            faceInMass[2 * iDim + side] += qomSign * particleQ * get_mass();
+          };
+
+          // Face cells covered by a finer level are left to that level.
+          auto is_covered = [&](int c1, int c2) {
+            return bit::is_refined(
+                status(boundary_face_cell(iDim, domEdge, t1, c1, t2, c2)));
+          };
+          int nOpenCells = 0;
+          for (int c2 = lo2; c2 <= hi2; ++c2)
+            for (int c1 = lo1; c1 <= hi1; ++c1)
+              if (!is_covered(c1, c2))
+                nOpenCells++;
+          if (nOpenCells == 0)
+            continue;
+          const bool hasCovered =
+              nOpenCells < (hi1 - lo1 + 1) * (hi2 - lo2 + 1);
+
+          bool hasCustomTargetPPC = false;
+          if (useTargetPPCLev) {
+            for (int c2 = lo2; c2 <= hi2 && !hasCustomTargetPPC; ++c2) {
+              for (int c1 = lo1; c1 <= hi1; ++c1) {
+                if (tppcArr(boundary_face_cell(iDim, domEdge, t1, c1, t2,
+                                               c2)) != nppc) {
+                  hasCustomTargetPPC = true;
+                  break;
                 }
-                inject_one_particle(facePos, qCell);
               }
             }
           }
-          continue;
-        }
 
-        const int numCells = (hi1 - lo1 + 1) * (hi2 - lo2 + 1);
+          if (hasCustomTargetPPC) {
+            for (int c2 = lo2; c2 <= hi2; ++c2) {
+              const Real cellBase2 =
+                  (nDim > 2)
+                      ? probLo[t2] + (c2 - domain.smallEnd(t2)) * cellSize[t2]
+                      : 0.0;
+              for (int c1 = lo1; c1 <= hi1; ++c1) {
+                if (is_covered(c1, c2))
+                  continue;
+                const int cellNppc = cell_target_ppc(
+                    true, tppcArr,
+                    boundary_face_cell(iDim, domEdge, t1, c1, t2, c2), nppc);
+                const Real expected = fluxRate * (static_cast<Real>(cellNppc) /
+                                                  static_cast<Real>(nppc));
+                if (expected <= 0.0)
+                  continue;
 
-        // Tile-face accumulator: packs (iLev, iDim, side, tileLocalIndex).
-        // Accumulating over the tile face eliminates the artificial coherent
-        // "pulsing sheets" and replaces 10^4 map lookups per step with 1
-        // scalar.
-        const int64_t tileKey =
-            ((((int64_t)iLev * 3 + iDim) * 2 + side) << 40) |
-            (((int64_t)mfi.index()) << 16) |
-            (int64_t)(mfi.LocalTileIndex() & 0xFFFF);
-        Real& acc = injectFluxAcc[tileKey];
-        acc += numCells * fluxRate;
-        int nInject = static_cast<int>(acc);
-        if (nInject <= 0) {
-          if (acc < 0)
-            acc = 0;
-          continue;
-        }
-        acc -= nInject;
+                const int64_t cellKey =
+                    (static_cast<int64_t>(1) << 61) |
+                    (static_cast<int64_t>(lev) << 52) |
+                    (static_cast<int64_t>(iDim * 2 + side) << 48) |
+                    (static_cast<int64_t>(c1 - domain.smallEnd(t1)) << 24) |
+                    static_cast<int64_t>(nDim > 2 ? (c2 - domain.smallEnd(t2))
+                                                  : 0);
+                auto [itAcc, inserted] =
+                    injectFluxAcc.try_emplace(cellKey, randNum());
+                Real& acc = itAcc->second;
+                acc += expected;
+                const int nInject = static_cast<int>(acc);
+                if (nInject <= 0) {
+                  if (acc < 0)
+                    acc = 0;
+                  continue;
+                }
+                acc -= nInject;
 
-        const Real span1 = (hi1 - lo1 + 1) * cellSize[t1];
-        const Real base1 =
-            probLo[t1] + (lo1 - domain.smallEnd(t1)) * cellSize[t1];
-        const Real span2 = (nDim > 2) ? (hi2 - lo2 + 1) * cellSize[t2] : 0.0;
-        const Real base2 =
-            (nDim > 2) ? probLo[t2] + (lo2 - domain.smallEnd(t2)) * cellSize[t2]
-                       : 0.0;
-
-        for (int np = 0; np < nInject; ++np) {
-          // Sample transverse face position first so spatially varying #WAVEBC
-          // velocity kicks are evaluated at the particle's entry point.
-          Real facePos[3] = { 0.0, 0.0, 0.0 };
-          facePos[iDim] = xFace;
-          facePos[t1] = base1 + randNum() * span1;
-          if (nDim > 2) {
-            facePos[t2] = base2 + randNum() * span2;
+                const Real cellBase1 =
+                    probLo[t1] + (c1 - domain.smallEnd(t1)) * cellSize[t1];
+                const Real qCell = qomSign * vol * nDens / cellNppc;
+                for (int np = 0; np < nInject; ++np) {
+                  Real facePos[3] = { 0.0, 0.0, 0.0 };
+                  facePos[iDim] = xFace;
+                  facePos[t1] = cellBase1 + randNum() * cellSize[t1];
+                  if (nDim > 2) {
+                    facePos[t2] = cellBase2 + randNum() * cellSize[t2];
+                  }
+                  inject_one_particle(facePos, qCell);
+                }
+              }
+            }
+            continue;
           }
-          inject_one_particle(facePos, q);
+
+          const int numCells = nOpenCells;
+
+          // Tile-face accumulator: packs (iLev, iDim, side, tileLocalIndex).
+          // Accumulating over the tile face eliminates the artificial coherent
+          // "pulsing sheets" and replaces 10^4 map lookups per step with 1
+          // scalar.
+          const int64_t tileKey =
+              ((((int64_t)lev * 3 + iDim) * 2 + side) << 40) |
+              (((int64_t)mfi.index()) << 16) |
+              (int64_t)(mfi.LocalTileIndex() & 0xFFFF);
+          Real& acc = injectFluxAcc[tileKey];
+          acc += numCells * fluxRate;
+          int nInject = static_cast<int>(acc);
+          if (nInject <= 0) {
+            if (acc < 0)
+              acc = 0;
+            continue;
+          }
+          acc -= nInject;
+
+          const Real span1 = (hi1 - lo1 + 1) * cellSize[t1];
+          const Real base1 =
+              probLo[t1] + (lo1 - domain.smallEnd(t1)) * cellSize[t1];
+          const Real span2 = (nDim > 2) ? (hi2 - lo2 + 1) * cellSize[t2] : 0.0;
+          const Real base2 =
+              (nDim > 2)
+                  ? probLo[t2] + (lo2 - domain.smallEnd(t2)) * cellSize[t2]
+                  : 0.0;
+
+          for (int np = 0; np < nInject; ++np) {
+            // Sample transverse face position first so spatially varying
+            // #WAVEBC velocity kicks are evaluated at the particle's entry
+            // point.
+            Real facePos[3] = { 0.0, 0.0, 0.0 };
+            facePos[iDim] = xFace;
+            // Uniform over the cells of the tile face that are not covered.
+            for (int iTry = 0; iTry < 1000; ++iTry) {
+              facePos[t1] = base1 + randNum() * span1;
+              if (nDim > 2) {
+                facePos[t2] = base2 + randNum() * span2;
+              }
+              if (!hasCovered)
+                break;
+              const int c1 =
+                  std::min(hi1, lo1 + static_cast<int>((facePos[t1] - base1) /
+                                                       cellSize[t1]));
+              const int c2 =
+                  (nDim > 2)
+                      ? std::min(hi2,
+                                 lo2 + static_cast<int>((facePos[t2] - base2) /
+                                                        cellSize[t2]))
+                      : 0;
+              if (!is_covered(c1, c2))
+                break;
+            }
+            inject_one_particle(facePos, q);
+          }
         }
       }
     }
-  }
+  } // lev
 }
 
 //==========================================================
