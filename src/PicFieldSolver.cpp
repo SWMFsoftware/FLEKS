@@ -2054,6 +2054,8 @@ void Pic::project_down_E() {
 //==========================================================
 
 //==========================================================
+// The field energies are sums over this MPI process: write_log reduces them
+// together with the other quantities of the log.
 Real Pic::calc_E_field_energy() {
   if (use_composite_solver())
     return calc_E_field_energy_composite();
@@ -2098,12 +2100,6 @@ Real Pic::calc_E_field_energy() {
       sum += sumLoc * 0.5 * avg * get_cell_volume(iLev) / fourPI;
     }
   }
-  ParallelDescriptor::ReduceRealSum(sum,
-                                    ParallelDescriptor::IOProcessorNumber());
-
-  if (!ParallelDescriptor::IOProcessor())
-    sum = 0;
-
   return sum;
 }
 
@@ -2142,11 +2138,5 @@ Real Pic::calc_B_field_energy() {
       sum += sumLoc * get_cell_volume(iLev) * 0.5 / fourPI;
     }
   }
-  ParallelDescriptor::ReduceRealSum(sum,
-                                    ParallelDescriptor::IOProcessorNumber());
-
-  if (!ParallelDescriptor::IOProcessor())
-    sum = 0;
-
   return sum;
 }

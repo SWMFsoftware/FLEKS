@@ -1785,6 +1785,7 @@ public:
 private:
   bool hasWarnedTargetPPCClearance_ = false;
   void warn_target_ppc_clearance(int npresplitcells);
+  // Sums over this MPI process, reduced in write_log.
   amrex::Real calc_E_field_energy();
   amrex::Real calc_B_field_energy();
 };

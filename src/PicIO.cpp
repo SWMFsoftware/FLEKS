@@ -1183,114 +1183,75 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
       plasmaEnergy.resize(nSpecies + 1, 0.0);
       iTot = nSpecies;
     }
-    ParallelDescriptor::ReduceRealSum(plasmaEnergy.data(), plasmaEnergy.size(),
-                                      ParallelDescriptor::IOProcessorNumber());
 
-    Real eEnergy = calc_E_field_energy();
-    Real bEnergy = calc_B_field_energy();
-
-    // Cumulative number / charge / mass of the particles absorbed by the
-    // inner body (#BODY), summed over all species and all MPI ranks.
-    Vector<Real> bodyAbsorb(3, 0.0);
-    if (use_body()) {
-      for (auto& part : parts) {
-        bodyAbsorb[0] += part->get_body_absorb_count();
-        bodyAbsorb[1] += part->get_body_absorb_charge();
-        bodyAbsorb[2] += part->get_body_absorb_mass();
-      }
-      ParallelDescriptor::ReduceRealSum(
-          bodyAbsorb.data(), bodyAbsorb.size(),
-          ParallelDescriptor::IOProcessorNumber());
-    }
-
-    // Cumulative number / mass of the particles injected at the body
-    // (#IONOSPHEREEMISSION), summed over all species and all MPI ranks.
-    Vector<Real> bodyInject(2, 0.0);
-    if (ionoEmission.use) {
-      for (auto& part : parts) {
-        bodyInject[0] += part->get_body_inject_count();
-        bodyInject[1] += part->get_body_inject_mass();
-      }
-      ParallelDescriptor::ReduceRealSum(
-          bodyInject.data(), bodyInject.size(),
-          ParallelDescriptor::IOProcessorNumber());
-    }
-
-    Vector<Real> speciesBodyQ(nSpecies, 0.0);
-    if (logBodyQ) {
-      for (int i = 0; i < nSpecies; ++i)
-        speciesBodyQ[i] = parts[i]->get_body_absorb_charge();
-      ParallelDescriptor::ReduceRealSum(
-          speciesBodyQ.data(), speciesBodyQ.size(),
-          ParallelDescriptor::IOProcessorNumber());
-    }
-
-    // Mass injected through / removed across each face, per species.
-    Vector<Real> faceBudget(12 * nSpecies, 0.0);
-    if (logFaces) {
-      for (int i = 0; i < nSpecies; ++i)
-        for (int f = 0; f < 6; ++f) {
-          faceBudget[i * 12 + 2 * f] = parts[i]->get_face_in_mass(f);
-          faceBudget[i * 12 + 2 * f + 1] = parts[i]->get_face_out_mass(f);
-        }
-      ParallelDescriptor::ReduceRealSum(
-          faceBudget.data(), faceBudget.size(),
-          ParallelDescriptor::IOProcessorNumber());
-    }
-
-    // Mass and macroparticle count of each species: local sums and a single
-    // reduction for all of them.
-    Vector<Real> partBudget(2 * nSpecies, 0.0);
-    for (int i = 0; i < nSpecies; ++i) {
-      partBudget[i] = parts[i]->total_moments(true)[0];
-      partBudget[nSpecies + i] =
-          static_cast<Real>(parts[i]->TotalNumberOfParticles(true, true));
-    }
-    ParallelDescriptor::ReduceRealSum(partBudget.data(), partBudget.size(),
-                                      ParallelDescriptor::IOProcessorNumber());
-    const Real* speciesMass = partBudget.data();
-    const Real* speciesCount = partBudget.data() + nSpecies;
-    Real nParticles = 0;
+    // All quantities of the log are sums over the MPI processes. The local
+    // sums are collected in the order of the columns and reduced together.
+    Vector<Real> sums;
+    sums.push_back(calc_E_field_energy());
+    sums.push_back(calc_B_field_energy());
+    sums.push_back(plasmaEnergy[iTot]);
     for (int i = 0; i < nSpecies; ++i)
-      nParticles += speciesCount[i];
+      sums.push_back(plasmaEnergy[i]);
+    // Cumulative number / charge / mass of the particles absorbed by the
+    // inner body (#BODY), summed over all species.
+    if (use_body()) {
+      Real nAbsorb = 0, qAbsorb = 0, mAbsorb = 0;
+      for (auto& part : parts) {
+        nAbsorb += part->get_body_absorb_count();
+        qAbsorb += part->get_body_absorb_charge();
+        mAbsorb += part->get_body_absorb_mass();
+      }
+      sums.insert(sums.end(), { nAbsorb, qAbsorb, mAbsorb });
+    }
+    // Cumulative number / mass of the particles injected at the body
+    // (#IONOSPHEREEMISSION), summed over all species.
+    if (ionoEmission.use) {
+      Real nInject = 0, mInject = 0;
+      for (auto& part : parts) {
+        nInject += part->get_body_inject_count();
+        mInject += part->get_body_inject_mass();
+      }
+      sums.insert(sums.end(), { nInject, mInject });
+    }
+    for (int i = 0; i < nSpecies; ++i)
+      sums.push_back(parts[i]->total_moments(true)[0]);
+    // Mass injected through / removed across each face, per species.
+    if (logFaces)
+      for (int i = 0; i < nSpecies; ++i)
+        for (int f = 0; f < 2 * nDim; ++f) {
+          sums.push_back(parts[i]->get_face_in_mass(f));
+          sums.push_back(parts[i]->get_face_out_mass(f));
+        }
+    const int iCount = sums.size();
+    for (int i = 0; i < nSpecies; ++i)
+      sums.push_back(
+          static_cast<Real>(parts[i]->TotalNumberOfParticles(true, true)));
+    if (logBodyQ)
+      for (int i = 0; i < nSpecies; ++i)
+        sums.push_back(parts[i]->get_body_absorb_charge());
+
+    ParallelDescriptor::ReduceRealSum(sums.data(), sums.size(),
+                                      ParallelDescriptor::IOProcessorNumber());
 
     if (ParallelDescriptor::IOProcessor()) {
       if (!picLogStream.is_open()) {
         picLogStream.open(logFile.c_str(), std::fstream::app);
       }
+      Real nParticles = 0;
+      for (int i = 0; i < nSpecies; ++i)
+        nParticles += sums[iCount + i];
+
       picLogStream.precision(15);
       picLogStream << std::scientific;
       picLogStream << std::setw(wCol) << tc->get_time_si() << "\t"
                    << std::setw(wStep) << tc->get_cycle() << "\t"
-                   << std::setw(wCol)
-                   << (eEnergy + bEnergy + plasmaEnergy[iTot]) << "\t"
-                   << std::setw(wCol) << eEnergy << "\t" << std::setw(wCol)
-                   << bEnergy << "\t" << std::setw(wCol) << plasmaEnergy[iTot];
-      for (int i = 0; i < nSpecies; ++i)
-        picLogStream << "\t" << std::setw(wCol) << plasmaEnergy[i];
-      if (use_body()) {
-        picLogStream << "\t" << std::setw(wCol) << bodyAbsorb[0] << "\t"
-                     << std::setw(wCol) << bodyAbsorb[1] << "\t"
-                     << std::setw(wCol) << bodyAbsorb[2];
+                   << std::setw(wCol) << (sums[0] + sums[1] + sums[2]);
+      for (int i = 0; i < static_cast<int>(sums.size()); ++i) {
+        // The total count stands in front of the counts of the species.
+        if (i == iCount)
+          picLogStream << "\t" << std::setw(wCol) << nParticles;
+        picLogStream << "\t" << std::setw(wCol) << sums[i];
       }
-      if (ionoEmission.use) {
-        picLogStream << "\t" << std::setw(wCol) << bodyInject[0] << "\t"
-                     << std::setw(wCol) << bodyInject[1];
-      }
-      for (int i = 0; i < nSpecies; ++i)
-        picLogStream << "\t" << std::setw(wCol) << speciesMass[i];
-      if (logFaces)
-        for (int i = 0; i < nSpecies; ++i)
-          for (int f = 0; f < 2 * nDim; ++f)
-            picLogStream << "\t" << std::setw(wCol)
-                         << faceBudget[i * 12 + 2 * f] << "\t"
-                         << std::setw(wCol) << faceBudget[i * 12 + 2 * f + 1];
-      picLogStream << "\t" << std::setw(wCol) << nParticles;
-      for (int i = 0; i < nSpecies; ++i)
-        picLogStream << "\t" << std::setw(wCol) << speciesCount[i];
-      if (logBodyQ)
-        for (int i = 0; i < nSpecies; ++i)
-          picLogStream << "\t" << std::setw(wCol) << speciesBodyQ[i];
       picLogStream << std::endl;
     }
   }
