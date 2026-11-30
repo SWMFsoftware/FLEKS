@@ -763,22 +763,36 @@ private:
     return false;
   }
 
-  // Standalone log diagnostics:
-  // - Mpart<i>: particles are created or removed (#SOURCE, #BODY, inflow or
-  //   open faces);
-  bool log_species_mass() const {
-    return source != nullptr || use_body() || ionoEmission.use ||
-           has_particle_face(ParticleBC::inflow) ||
-           has_particle_face(ParticleBC::open);
+  // Nothing creates or removes particles: no source, body or reaction and
+  // only periodic or reflecting particle faces (this includes a run that
+  // takes its initial condition from SWMF but is periodic). Then the mass of
+  // every species has to stay constant, and without resampling the number of
+  // macroparticles too. write_log checks this and stops the run otherwise.
+  bool is_particle_system_closed() const {
+    if (source != nullptr || stateOH != nullptr || use_body() ||
+        ionoEmission.use || discontinuityBC.active)
+      return false;
+    for (int d = 0; d < nDim; ++d) {
+      if (Geom(0).isPeriodic(d))
+        continue;
+      // Coupled, inflow, outflow, ... faces exchange particles.
+      if (pInfo.pBCs.empty())
+        return false;
+      for (const auto &pBC : pInfo.pBCs)
+        if (pBC.lo[d] != ParticleBC::reflect ||
+            pBC.hi[d] != ParticleBC::reflect)
+          return false;
+    }
+    return true;
   }
+  // Mass and macroparticle count of each species at the first log line.
+  amrex::Vector<amrex::Real> logMass0_, logCount0_;
+  void check_particle_conservation(const amrex::Real *mass,
+                                   const amrex::Real *count);
+
+  // Standalone log diagnostics:
   // - mIn_/mOut_ per face: the particle budget of open faces.
   bool log_face_budget() const { return has_particle_face(ParticleBC::open); }
-  // - nParticles: the macroparticle count is managed (#CONSTANTPPV,
-  //   #PRESPLITTING, #RESAMPLING, source particles);
-  bool log_particle_count() const {
-    return pInfo.isPPVconstant || pInfo.doPreSplitting || doReSampling ||
-           source != nullptr;
-  }
 
   // De-duplicated boundary-condition warnings
   std::set<std::string> bcWarnings_;
@@ -1798,6 +1812,7 @@ public:
 private:
   bool hasWarnedTargetPPCClearance_ = false;
   void warn_target_ppc_clearance(int npresplitcells);
+  // Sums over this MPI process, reduced in write_log.
   amrex::Real calc_E_field_energy();
   amrex::Real calc_B_field_energy();
 };

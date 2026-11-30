@@ -1116,7 +1116,7 @@ void Pic::solve_E_composite_amrex(const double* const eOld) {
 }
 
 //==========================================================
-// sum_g V_g E_g^2 / 8 pi over the unknown nodes.
+// sum_g V_g E_g^2 / 8 pi over the unknown nodes of this MPI process.
 Real Pic::calc_E_field_energy_composite() {
   composite_setup();
 
@@ -1149,10 +1149,6 @@ Real Pic::calc_E_field_energy_composite() {
     }
   }
   sum *= 0.5 / fourPI;
-  ParallelDescriptor::ReduceRealSum(sum,
-                                    ParallelDescriptor::IOProcessorNumber());
-  if (!ParallelDescriptor::IOProcessor())
-    sum = 0;
   return sum;
 }
 
