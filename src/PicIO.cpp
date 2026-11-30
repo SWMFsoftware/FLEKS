@@ -1102,6 +1102,46 @@ Vector<std::array<int, 3> > Pic::read_select_particle_input() {
 }
 
 //==========================================================
+// Compare the mass and the macroparticle count of each species with their
+// values at the first log line. They are sums over all MPI processes; call
+// on the IO processor. A change means that particles are lost or created by
+// mistake, as when a refined level deleted the particles leaving it through
+// a periodic face: the run stops.
+void Pic::check_particle_conservation(const Real* mass, const Real* count) {
+  // Not in a single precision build (amrex::Real is float): the sums are
+  // not accurate enough there, and the counts are not exact as reals.
+  if (sizeof(Real) < sizeof(double) || !is_particle_system_closed())
+    return;
+  if (logMass0_.empty()) {
+    logMass0_.assign(mass, mass + nSpecies);
+    logCount0_.assign(count, count + nSpecies);
+    return;
+  }
+  // Round-off of the sums: the particles change processes and order.
+  const Real massTolerance = 1e-10;
+  for (int i = 0; i < nSpecies; ++i) {
+    std::stringstream ss;
+    if (logMass0_[i] > 0 &&
+        std::abs(mass[i] / logMass0_[i] - 1) > massTolerance) {
+      ss << "the mass of species " << i << " changed by the factor "
+         << std::setprecision(15) << mass[i] / logMass0_[i]
+         << " although nothing creates or removes particles.";
+    } else if (!doReSampling && count[i] != logCount0_[i]) {
+      // The counts are integers and their sums are exact. Splitting and
+      // merging change the count, not the mass.
+      ss << "the number of macroparticles of species " << i << " changed from "
+         << static_cast<Long>(logCount0_[i]) << " to "
+         << static_cast<Long>(count[i]) << " without resampling.";
+    } else {
+      continue;
+    }
+    Abort(printPrefix + " particle conservation violated by step " +
+          std::to_string(tc->get_cycle()) + ": " + ss.str() +
+          " This is a bug in FLEKS.");
+  }
+}
+
+//==========================================================
 void Pic::write_log(bool doForce, bool doCreateFile) {
 #ifdef _PC_COMPONENT_
   if (is_grid_empty() || !usePIC)
@@ -1213,6 +1253,7 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
       }
       sums.insert(sums.end(), { nInject, mInject });
     }
+    const int iMass = sums.size();
     for (int i = 0; i < nSpecies; ++i)
       sums.push_back(parts[i]->total_moments(true)[0]);
     // Mass injected through / removed across each face, per species.
@@ -1253,6 +1294,8 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
         picLogStream << "\t" << std::setw(wCol) << sums[i];
       }
       picLogStream << std::endl;
+      // After the line is written: the log shows the values of this step.
+      check_particle_conservation(&sums[iMass], &sums[iCount]);
     }
   }
 #endif
