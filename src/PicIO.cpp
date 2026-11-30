@@ -1109,13 +1109,12 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
 
   const int wCol = 24;
   const int wStep = 10;
-  // The diagnostics below (particle budget) exist in standalone runs only,
-  // and only for the commands they diagnose: the coupled runs keep the log
-  // format of their SWMF reference solutions.
+  // The mass of each species and the number of macroparticles are always
+  // written: they must stay constant when nothing creates or removes
+  // particles, which shows a particle loss directly. The diagnostics below
+  // exist in standalone runs only, and only for the commands they diagnose.
   const bool standaloneLog = isStandalone;
-  const bool logMass = standaloneLog && log_species_mass();
   const bool logFaces = standaloneLog && log_face_budget();
-  const bool logCount = standaloneLog && log_particle_count();
   const bool logBodyQ = standaloneLog && use_body();
 
   if (doCreateFile && ParallelDescriptor::IOProcessor()) {
@@ -1148,13 +1147,13 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
       picLogStream << "\t" << std::setw(wCol) << "nBodyInject" << "\t"
                    << std::setw(wCol) << "mBodyInject";
     }
-    // Total mass of the particles of each species (code units), e.g. to
-    // check the source and loss terms against their analytic rates.
-    if (logMass)
-      for (int i = 0; i < nSpecies; ++i) {
-        std::string sName = "Mpart" + std::to_string(i);
-        picLogStream << "\t" << std::setw(wCol) << sName;
-      }
+    // Total mass of the particles of each species (code units): a check of
+    // mass conservation, or of the source and loss terms against their
+    // analytic rates.
+    for (int i = 0; i < nSpecies; ++i) {
+      std::string sName = "Mpart" + std::to_string(i);
+      picLogStream << "\t" << std::setw(wCol) << sName;
+    }
     if (logFaces) {
       const char* fName[6] = { "xm", "xp", "ym", "yp", "zm", "zp" };
       for (int i = 0; i < nSpecies; ++i)
@@ -1166,9 +1165,12 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
                        << std::string("mOut_") + fName[f] + "_S" +
                               std::to_string(i);
     }
-    // Number of macroparticles of all species and levels (memory, resampling).
-    if (logCount)
-      picLogStream << "\t" << std::setw(wCol) << "nParticles";
+    // Number of macroparticles of all species and levels (memory,
+    // resampling). It is exactly constant without resampling, sources and
+    // open boundaries.
+    picLogStream << "\t" << std::setw(wCol) << "nParticles";
+    for (int i = 0; i < nSpecies; ++i)
+      picLogStream << "\t" << std::setw(wCol) << "nPart" + std::to_string(i);
     // Cumulative signed charge absorbed by the body, per species.
     if (logBodyQ)
       for (int i = 0; i < nSpecies; ++i)
@@ -1236,15 +1238,21 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
           ParallelDescriptor::IOProcessorNumber());
     }
 
-    // total_moments() reduces to the IO processor itself.
-    Vector<Real> speciesMass(nSpecies, 0.0);
-    if (logMass)
-      for (int i = 0; i < nSpecies; ++i)
-        speciesMass[i] = parts[i]->total_moments()[0];
-    Long nParticles = 0;
-    if (logCount)
-      for (int i = 0; i < nSpecies; ++i)
-        nParticles += parts[i]->TotalNumberOfParticles(true, false);
+    // Mass and macroparticle count of each species: local sums and a single
+    // reduction for all of them.
+    Vector<Real> partBudget(2 * nSpecies, 0.0);
+    for (int i = 0; i < nSpecies; ++i) {
+      partBudget[i] = parts[i]->total_moments(true)[0];
+      partBudget[nSpecies + i] =
+          static_cast<Real>(parts[i]->TotalNumberOfParticles(true, true));
+    }
+    ParallelDescriptor::ReduceRealSum(partBudget.data(), partBudget.size(),
+                                      ParallelDescriptor::IOProcessorNumber());
+    const Real* speciesMass = partBudget.data();
+    const Real* speciesCount = partBudget.data() + nSpecies;
+    Real nParticles = 0;
+    for (int i = 0; i < nSpecies; ++i)
+      nParticles += speciesCount[i];
 
     if (ParallelDescriptor::IOProcessor()) {
       if (!picLogStream.is_open()) {
@@ -1269,18 +1277,17 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
         picLogStream << "\t" << std::setw(wCol) << bodyInject[0] << "\t"
                      << std::setw(wCol) << bodyInject[1];
       }
-      if (logMass)
-        for (int i = 0; i < nSpecies; ++i)
-          picLogStream << "\t" << std::setw(wCol) << speciesMass[i];
+      for (int i = 0; i < nSpecies; ++i)
+        picLogStream << "\t" << std::setw(wCol) << speciesMass[i];
       if (logFaces)
         for (int i = 0; i < nSpecies; ++i)
           for (int f = 0; f < 2 * nDim; ++f)
             picLogStream << "\t" << std::setw(wCol)
                          << faceBudget[i * 12 + 2 * f] << "\t"
                          << std::setw(wCol) << faceBudget[i * 12 + 2 * f + 1];
-      if (logCount)
-        picLogStream << "\t" << std::setw(wCol)
-                     << static_cast<Real>(nParticles);
+      picLogStream << "\t" << std::setw(wCol) << nParticles;
+      for (int i = 0; i < nSpecies; ++i)
+        picLogStream << "\t" << std::setw(wCol) << speciesCount[i];
       if (logBodyQ)
         for (int i = 0; i < nSpecies; ++i)
           picLogStream << "\t" << std::setw(wCol) << speciesBodyQ[i];
