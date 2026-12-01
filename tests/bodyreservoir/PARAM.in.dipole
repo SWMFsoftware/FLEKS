@@ -1,0 +1,184 @@
+#DESCRIPTION
+Magnetized 2D line-dipole full-PIC test for #BODYRESERVOIR with an ambipolar,
+linetied inner body, adaptive CFL, and #RESAMPLING.
+
+Reproduces the equatorial closed-field-line arch geometry outside R_body = 2.5
+where a thin emission shell drains short arches to a shadow cavity and drives
+super-luminal electron speeds. With #BODYRESERVOIR over [2.5, 3.2], equatorial
+cells stay populated near nFloor and electron thermal/RMS speeds remain well
+below c.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-6.0                    xMin
+ 6.0                    xMax
+-6.0                    yMin
+ 6.0                    yMax
+-0.125                  zMin
+ 0.125                  zMax
+
+#NCELL
+48                      nCellX
+48                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+F                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+1.0e5                   lNormSI
+3.0e6                   uNormSI
+
+#DIPOLE
+-120.0                  strength [nT] at rRef = R_body
+0.0                     theta [deg]
+0.0                     phi [deg]
+2.5e5                   rRef [m]
+line2d                  dipoleType
+
+#BODY
+sphere                  type
+2.5                     radius
+0.0                     center x
+0.0                     center y
+0.0                     center z
+
+#BODYBOUNDARY
+ambipolar               particleBoundary
+linetied                fieldBoundary
+
+#SOLVEEM
+T                       solveEM
+
+#HYBRIDPIC
+F                       useHybridPIC
+
+#EFIELDSOLVER
+1.0e-6                  tol
+100                     nIter
+amrex                   solverType
+auto                    precondType
+
+#DIVE
+T                       doCorrectDivE
+1                       nDivECorrection
+amrex                   solverType
+jacobi                  precondType
+
+#DISCRETIZATION
+0.51                    theta
+0.1                     ratioDivC2C
+
+#COMOVING
+T                       solveFieldInCoMov
+3                       nSmoothBackGroundU
+
+#UPWINDE
+T                       useUpwindE
+1                       limiterThetaE
+
+#UPWINDB
+T                       useUpwindB
+1                       limiterThetaB
+curl                    typeUpwindB
+
+#SMOOTHJ
+T                       doSmoothJ
+1                       nSmoothJ
+0.5                     coefSmoothJ
+
+#FIELDBOXBOUNDARY
+outflow                 x-
+outflow                 x+
+outflow                 y-
+outflow                 y+
+periodic                z-
+periodic                z+
+
+#PARTICLEBOXBOUNDARY
+open                    x-
+open                    x+
+open                    y-
+open                    y+
+periodic                z-
+periodic                z+
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: H+
+1.0                     charge
+0.04                    mass        Species 1: e- (mi/me = 25)
+-1.0                    charge
+
+#UNIFORMSTATE
+2.0                     rho [/cc]
+0.0                     ux
+0.0                     uy
+0.0                     uz
+4.0e5                   T
+2.0                     rho [/cc]
+0.0                     ux
+0.0                     uy
+0.0                     uz
+4.0e5                   T
+0.0                     bx
+0.0                     by
+0.0                     bz
+0.0                     ex
+0.0                     ey
+0.0                     ez
+
+#BODYRESERVOIR
+3.2e5                   outerRadius [m] (3.2 code units; 2.8 cells outside R_body)
+2.0                     nFloor [/cc]    Species 0: H+
+4.0e5                   T [K]
+0.0                     nFloor [/cc]    Species 1: e- (auto charge-balanced)
+4.0e5                   T [K]
+0.0                     innerRadius     (defaults to #BODY radius)
+0.0                     tau             (immediate top-up)
+0                       targetPPC       (uses #PARTICLES PPC = 9)
+isotropic               velocityMode
+
+#RESAMPLING
+T                       doReSampling
+0.8                     reSamplingLowLimit
+1.8                     reSamplingHighLimit
+9.0                     maxWeightRatio
+
+#TIMESTEPPING
+F                       useFixedDt
+0.3                     cfl
+
+#PARTICLES
+3                       npcelx
+3                       npcely
+1                       npcelz
+
+#MONITOR
+10                      dnReport
+100                     dnReportLB
+T                       doCompact
+
+#SAVELOG
+2                       dnSavePic
+2                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 fluid ascii pic     plotString
+-1                      dn
+0.5                     dt
+1                       dx
+
+#STOP
+-1                      MaxIter
+1.0                     TimeMax

@@ -1183,7 +1183,7 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
                    << std::setw(wCol) << "qBodyAbsorb" << "\t"
                    << std::setw(wCol) << "mBodyAbsorb";
     }
-    if (ionoEmission.use) {
+    if (ionoEmission.use || bodyReservoir.use) {
       picLogStream << "\t" << std::setw(wCol) << "nBodyInject" << "\t"
                    << std::setw(wCol) << "mBodyInject";
     }
@@ -1244,8 +1244,8 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
       sums.insert(sums.end(), { nAbsorb, qAbsorb, mAbsorb });
     }
     // Cumulative number / mass of the particles injected at the body
-    // (#IONOSPHEREEMISSION), summed over all species.
-    if (ionoEmission.use) {
+    // (#IONOSPHEREEMISSION / #BODYRESERVOIR), summed over all species.
+    if (ionoEmission.use || bodyReservoir.use) {
       Real nInject = 0, mInject = 0;
       for (auto& part : parts) {
         nInject += part->get_body_inject_count();

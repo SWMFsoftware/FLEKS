@@ -630,6 +630,36 @@ private:
   void build_emission_weights();
   void inject_ionosphere_emission();
 
+  // Inner-boundary volume plasma reservoir (#BODYRESERVOIR): maintains a
+  // density floor in the spherical shell [rMin, rMax] around the body center
+  // with charge-balanced, weight-matched particle injection.
+  struct BodyReservoir {
+    bool use = false;
+    amrex::Real rMinSI = 0.0; // <= 0 defaults to #BODY radius
+    amrex::Real rMaxSI = 0.0;
+    amrex::Real tauSI = 0.0; // 0 = immediate top-up; > 0 = relaxation time [s]
+    int targetPPC = 0;       // 0 = species product(nPartPerCell)
+    bool outwardVel = false; // false = isotropic (default), true = outward
+    amrex::Vector<amrex::Real> nFloorSI; // [/cc] per species (#PLASMA order)
+    amrex::Vector<amrex::Real> tempSI;   // [K] per species
+    // Code-unit caches.
+    amrex::Vector<amrex::Real> nFloor;
+    amrex::Vector<amrex::Real> vth;
+    amrex::Real rMin = 0.0;
+    amrex::Real rMax = 0.0;
+    ShellWeights shell; // per-cell buffer volume fraction f_buf in [0, 1]
+  } bodyReservoir;
+
+  amrex::Real effective_reservoir_rmin() const {
+    const bool useSmoothBodySphere =
+        use_body() && (body_particle_bc() == ParticleBC::reflect ||
+                       body_particle_bc() == ParticleBC::ambipolar);
+    return useSmoothBodySphere ? std::max(bodyReservoir.rMin, get_body_radius())
+                               : bodyReservoir.rMin;
+  }
+  void build_reservoir_weights();
+  void inject_body_reservoir();
+
   bool is_body_linetied() const {
     return use_body() && bodyFieldBC == BodyFieldBC::linetied;
   }
@@ -770,7 +800,7 @@ private:
   // macroparticles too. write_log checks this and stops the run otherwise.
   bool is_particle_system_closed() const {
     if (source != nullptr || stateOH != nullptr || use_body() ||
-        ionoEmission.use || discontinuityBC.active)
+        ionoEmission.use || bodyReservoir.use || discontinuityBC.active)
       return false;
     for (int d = 0; d < nDim; ++d) {
       if (Geom(0).isPeriodic(d))
@@ -1110,6 +1140,7 @@ public:
   // spherical harmonic coefficients.
   void convert_intrinsic_B();
   void convert_ionosphere_emission();
+  void convert_body_reservoir();
   // Fill the background B0 (nodeB0 / centerB0) and optional inductive E0
   // (nodeE0) arrays from the analytic field at code time tCode (< 0 uses
   // tc->get_time()).

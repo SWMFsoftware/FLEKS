@@ -575,6 +575,20 @@ public:
       const std::vector<amrex::Real>& elecVth = {},
       const std::vector<amrex::Real>& elecFrac = {});
 
+  // Inner-boundary volume plasma reservoir (#BODYRESERVOIR): top up any cell
+  // with buffer volume fraction `fracMF` > 0 whose effective ion/electron
+  // number falls below `fracMF * nTarget * vol`, injecting co-located
+  // charge-balanced particles in [rMin, rMax] around `center` at nominal
+  // macro-particle weight so resampling does not fragment them.
+  void inject_reservoir_shell(
+      const amrex::Vector<amrex::MultiFab>& fracMF, amrex::Real nTarget,
+      amrex::Real vth, amrex::Real relax, int targetPPC,
+      const amrex::Real* center, amrex::Real rMin, amrex::Real rMax,
+      bool outwardVel, amrex::Real ionChargeFrac,
+      const std::vector<Particles<NStructReal, NStructInt>*>& electrons = {},
+      const std::vector<amrex::Real>& elecVth = {},
+      const std::vector<amrex::Real>& elecFrac = {});
+
   void add_particles_source(const FluidInterface* interface,
                             const FluidInterface* const stateOH = nullptr,
                             amrex::Real dt = -1,

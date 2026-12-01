@@ -1575,6 +1575,172 @@ void Pic::inject_ionosphere_emission() {
 }
 
 //==========================================================
+void Pic::build_reservoir_weights() {
+  auto& br = bodyReservoir;
+  if (!br.use || shell_weights_up_to_date(br.shell))
+    return;
+
+  br.shell.weight.clear();
+  br.shell.weight.resize(n_lev());
+  br.shell.grids.resize(n_lev());
+  br.shell.dms.resize(n_lev());
+
+  const Real rMinEff = effective_reservoir_rmin();
+  const Real rMax = br.rMax;
+  const Real* c = get_body_center();
+
+  const int nSub = (nDim > 2) ? 8 : 16;
+  const int nk = (nDim > 2) ? nSub : 1;
+  const Real invSubTotal = 1.0 / static_cast<Real>(nSub * nSub * nk);
+
+  Real totalVol = 0.0;
+  for (int iLev = 0; iLev < n_lev(); iLev++) {
+    const auto& cs = cell_status(iLev);
+    br.shell.grids[iLev] = cs.boxArray();
+    br.shell.dms[iLev] = cs.DistributionMap();
+    br.shell.weight[iLev].define(cs.boxArray(), cs.DistributionMap(), 1, 0);
+    br.shell.weight[iLev].setVal(0.0);
+
+    const auto& dxl = Geom(iLev).CellSize();
+    const auto& plol = Geom(iLev).ProbLo();
+    const Real dxMax = std::max({ AMREX_D_DECL(dxl[0], dxl[1], dxl[2]) });
+    const Real cellVol = AMREX_D_TERM(dxl[0], *dxl[1], *dxl[2]);
+
+    for (MFIter mfi(br.shell.weight[iLev]); mfi.isValid(); ++mfi) {
+      const auto& status = cs[mfi].const_array();
+      const auto& w = br.shell.weight[iLev][mfi].array();
+      const Box& box = mfi.validbox();
+      const auto lo = lbound(box);
+      const auto hi = ubound(box);
+      for (int k = lo.z; k <= hi.z; ++k)
+        for (int j = lo.y; j <= hi.y; ++j)
+          for (int i = lo.x; i <= hi.x; ++i) {
+            const int st = status(i, j, k);
+            if (bit::is_body(st) || bit::is_refined(st))
+              continue;
+
+            const int ijk[3] = { i, j, k };
+            Real xc[3] = { 0.0, 0.0, 0.0 };
+            for (int iDim = 0; iDim < nDim; iDim++)
+              xc[iDim] = (ijk[iDim] + 0.5) * dxl[iDim] + plol[iDim] - c[iDim];
+            const Real rc =
+                std::sqrt(xc[0] * xc[0] + xc[1] * xc[1] + xc[2] * xc[2]);
+
+            if (rc + 0.9 * dxMax < rMinEff || rc - 0.9 * dxMax > rMax)
+              continue;
+
+            Real fBuf = 0.0;
+            if (rc - 0.9 * dxMax >= rMinEff && rc + 0.9 * dxMax <= rMax) {
+              fBuf = 1.0;
+            } else {
+              int nHit = 0;
+              for (int kk = 0; kk < nk; kk++)
+                for (int jj = 0; jj < nSub; jj++)
+                  for (int ii = 0; ii < nSub; ii++) {
+                    const int sub[3] = { ii, jj, kk };
+                    Real r2 = 0.0;
+                    for (int iDim = 0; iDim < nDim; iDim++) {
+                      const Real xd =
+                          xc[iDim] +
+                          ((sub[iDim] + 0.5) / nSub - 0.5) * dxl[iDim];
+                      r2 += xd * xd;
+                    }
+                    const Real r = std::sqrt(r2);
+                    if (r >= rMinEff && r <= rMax)
+                      nHit++;
+                  }
+              fBuf = nHit * invSubTotal;
+            }
+
+            if (fBuf < 1.0e-2)
+              continue;
+
+            w(i, j, k) = fBuf;
+            totalVol += fBuf * cellVol;
+          }
+    }
+  }
+
+  ParallelDescriptor::ReduceRealSum(totalVol);
+  if (totalVol <= 0.0) {
+    Print() << "Warning: #BODYRESERVOIR: [rMin, rMax] overlaps no plasma cell; "
+               "nothing is injected.\n";
+  } else {
+    Print() << "  #BODYRESERVOIR weights rebuilt: active shell volume = "
+            << totalVol << " [code units^" << nDim << "]\n";
+  }
+}
+
+//==========================================================
+void Pic::inject_body_reservoir() {
+  const auto& br = bodyReservoir;
+  if (!br.use || !usePIC || is_grid_empty())
+    return;
+  timing_func("Pic::inject_body_reservoir");
+
+  build_reservoir_weights();
+  if (static_cast<int>(br.shell.weight.size()) != n_lev())
+    return;
+
+  std::vector<int> iIon, iElec;
+  Real sumIonCharge = 0.0;
+  for (int i : kineticSpecies_) {
+    const Real ch = parts[i]->get_charge();
+    if (ch > 0.0 && br.nFloor[i] > 0.0) {
+      iIon.push_back(i);
+      sumIonCharge += ch * br.nFloor[i];
+    } else if (ch < 0.0) {
+      iElec.push_back(i);
+    }
+  }
+
+  if (iIon.empty() || sumIonCharge <= 0.0)
+    return;
+
+  std::vector<PicParticles*> elePtrs;
+  std::vector<Real> eleVth;
+  std::vector<Real> eleFrac;
+  if (!iElec.empty()) {
+    Real sumElecCharge = 0.0;
+    for (int e : iElec) {
+      if (br.nFloor[e] > 0.0)
+        sumElecCharge += br.nFloor[e] * std::abs(parts[e]->get_charge());
+    }
+    elePtrs.resize(iElec.size());
+    eleVth.resize(iElec.size());
+    eleFrac.resize(iElec.size());
+    for (size_t idx = 0; idx < iElec.size(); ++idx) {
+      const int e = iElec[idx];
+      elePtrs[idx] = parts[e].get();
+      eleVth[idx] = br.vth[e];
+      if (sumElecCharge > 0.0) {
+        eleFrac[idx] =
+            (br.nFloor[e] * std::abs(parts[e]->get_charge())) / sumElecCharge;
+      } else {
+        eleFrac[idx] = 1.0 / static_cast<Real>(iElec.size());
+      }
+    }
+  }
+
+  const Real dtSI = tc->get_dt_si();
+  const Real relax =
+      (br.tauSI > 0.0) ? (1.0 - std::exp(-dtSI / br.tauSI)) : 1.0;
+  if (relax <= 0.0)
+    return;
+
+  const Real rMinEff = effective_reservoir_rmin();
+
+  for (int i : iIon) {
+    const Real ionChargeFrac =
+        (parts[i]->get_charge() * br.nFloor[i]) / sumIonCharge;
+    parts[i]->inject_reservoir_shell(br.shell.weight, br.nFloor[i], br.vth[i],
+                                     relax, br.targetPPC, get_body_center(),
+                                     rMinEff, br.rMax, br.outwardVel,
+                                     ionChargeFrac, elePtrs, eleVth, eleFrac);
+  }
+}
+
+//==========================================================
 void Pic::update_part_loc_to_half_stage() {
   std::string nameFunc = "Pic::update_part_loc_to_half_stage";
 
@@ -2476,6 +2642,9 @@ void Pic::finish_particle_push() {
 
   // Ionospheric emission shell (#IONOSPHEREEMISSION).
   inject_ionosphere_emission();
+
+  // Inner-boundary volume plasma reservoir (#BODYRESERVOIR).
+  inject_body_reservoir();
 
   // Inject incoming flux at physical inflow faces before the moment deposit.
   // Kept outside inject_particles_for_boundary_cells to avoid t=0

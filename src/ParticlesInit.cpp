@@ -698,6 +698,221 @@ void Particles<NStructReal, NStructInt>::inject_emission_shell(
   }
 }
 
+//==========================================================
+namespace {
+void sample_maxwellian_velocity(RandNum& rng, Real vth, bool outward,
+                                const Real rVec[3], Real v[3]) {
+  for (int iDir = 0; iDir < 3; iDir += 2) {
+    const Real prob = std::sqrt(-2.0 * std::log(1.0 - .999999999 * rng()));
+    const Real theta = 2.0 * M_PI * rng();
+    v[iDir] = vth * prob * std::cos(theta);
+    if (iDir == 0)
+      v[1] = vth * prob * std::sin(theta);
+  }
+  if (outward && v[0] * rVec[0] + v[1] * rVec[1] + v[2] * rVec[2] < 0.0) {
+    for (int d = 0; d < 3; ++d)
+      v[d] = -v[d];
+  }
+}
+} // namespace
+
+//==========================================================
+template <int NStructReal, int NStructInt>
+void Particles<NStructReal, NStructInt>::inject_reservoir_shell(
+    const Vector<MultiFab>& fracMF, Real nTarget, Real vth, Real relax,
+    int targetPPC, const Real* center, Real rMin, Real rMax, bool outwardVel,
+    Real ionChargeFrac,
+    const std::vector<Particles<NStructReal, NStructInt>*>& electrons,
+    const std::vector<Real>& elecVth, const std::vector<Real>& elecFrac) {
+  timing_func("Pts::inject_reservoir_shell");
+
+  if (nTarget <= 0.0 || relax <= 0.0)
+    return;
+
+  const IntVect one(AMREX_D_DECL(1, 1, 1));
+  if (!(do_tiling && tile_size == one)) {
+    Abort("inject_reservoir_shell requires cell-sized particle tiles.");
+  }
+
+  const bool hasElectrons = !electrons.empty();
+  const Real invAbsCharge =
+      (std::abs(charge) > 0.0) ? (1.0 / std::abs(charge)) : 1.0;
+  const int basePPC =
+      (targetPPC > 0) ? targetPPC
+                      : std::max(1, static_cast<int>(product(nPartPerCell)));
+
+  for (int iLev = 0; iLev < n_lev(); iLev++) {
+    const Real vol = dx[iLev].product();
+    const Real nLevelTarget = nTarget * vol;
+    const Real wNom = nLevelTarget / basePPC;
+    if (wNom <= 0.0)
+      continue;
+
+    const int nSub = (nDim > 2) ? 8 : 16;
+    const int nkSub = (nDim > 2) ? nSub : 1;
+
+    for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
+      const auto frac = fracMF[iLev][mfi].const_array();
+      const Box& box = mfi.validbox();
+      const auto lo = lbound(box);
+      const auto hi = ubound(box);
+      for (int k = lo.z; k <= hi.z; ++k)
+        for (int j = lo.y; j <= hi.y; ++j)
+          for (int i = lo.x; i <= hi.x; ++i) {
+            const Real fBuf = frac(i, j, k);
+            if (fBuf <= 0.0)
+              continue;
+
+            const IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            ParticleTileType& tile = get_particle_tile(iLev, mfi, ijk);
+
+            Real sumAbsQ = 0.0;
+            for (const auto& p : tile.GetArrayOfStructs()) {
+              if (p.id() >= 0)
+                sumAbsQ += std::abs(p.rdata(iqp_));
+            }
+            const Real nCurr = sumAbsQ * invAbsCharge;
+
+            const Real nTargetCell = fBuf * nLevelTarget;
+
+            Real nEff = nCurr;
+            std::vector<ParticleTileType*> eleTiles;
+            if (hasElectrons) {
+              eleTiles.resize(electrons.size());
+              Real sumAbsQe = 0.0;
+              for (size_t ie = 0; ie < electrons.size(); ++ie) {
+                eleTiles[ie] =
+                    &electrons[ie]->get_particle_tile(iLev, mfi, ijk);
+                for (const auto& pe : eleTiles[ie]->GetArrayOfStructs()) {
+                  if (pe.id() >= 0)
+                    sumAbsQe += std::abs(pe.rdata(iqp_));
+                }
+              }
+              const Real nElecShare = (sumAbsQe * invAbsCharge) * ionChargeFrac;
+              // Average ion and electron occupancy under normal Poisson noise
+              // so random fluctuations do not bias nEff downward and ratchet
+              // density above nFloor; fall back to min() when electrons drop
+              // below half the cell target (genuine electron depletion).
+              nEff = (nElecShare < Real(0.5) * nTargetCell)
+                         ? std::min(nCurr, nElecShare)
+                         : Real(0.5) * (nCurr + nElecShare);
+            }
+
+            const Real dN = (nTargetCell - nEff) * relax;
+            if (dN <= 0.0)
+              continue;
+
+            const Real wRef = std::max(fBuf, Real(0.1)) * wNom;
+            int nInj = static_cast<int>(std::floor(dN / wRef));
+            if (nInj < 1)
+              continue;
+            nInj = std::min(nInj, basePPC);
+
+            set_random_seed(iLev, ijk, IntVect(277));
+            if (hasElectrons) {
+              for (size_t ie = 0; ie < electrons.size(); ++ie) {
+                electrons[ie]->set_random_seed(iLev, ijk, IntVect(277));
+              }
+            }
+
+            const Real nPerPart = dN / nInj;
+            const Real q = qomSign * nPerPart * charge;
+
+            for (int ip = 0; ip < nInj; ip++) {
+              auto p = make_particle();
+              set_ids(p);
+
+              Real rVec[3] = { 0.0, 0.0, 0.0 };
+              bool placed = false;
+              const int maxTries = (fBuf < 1.0) ? 32 : 1;
+              for (int attempt = 0; attempt < maxTries; ++attempt) {
+                Real r2 = 0.0;
+                for (int iDim = 0; iDim < nDim; iDim++) {
+                  const Real posD = (ijk[iDim] + randNum()) * dx[iLev][iDim] +
+                                    plo[iLev][iDim];
+                  p.pos(iDim) = posD;
+                  rVec[iDim] = posD - center[iDim];
+                  r2 += rVec[iDim] * rVec[iDim];
+                }
+                if (fBuf >= 1.0) {
+                  placed = true;
+                  break;
+                }
+                const Real r = std::sqrt(r2);
+                if (r >= rMin && r <= rMax) {
+                  placed = true;
+                  break;
+                }
+              }
+
+              if (!placed) {
+                // Deterministic scan over the stratified cell subgrid so
+                // cut-cell corner slivers always place particles inside [rMin,
+                // rMax].
+                for (int kk = 0; kk < nkSub && !placed; ++kk)
+                  for (int jj = 0; jj < nSub && !placed; ++jj)
+                    for (int ii = 0; ii < nSub; ++ii) {
+                      const int sub[3] = { ii, jj, kk };
+                      Real r2 = 0.0;
+                      Real tmpR[3] = { 0.0, 0.0, 0.0 };
+                      Real tmpPos[3] = { 0.0, 0.0, 0.0 };
+                      for (int iDim = 0; iDim < nDim; iDim++) {
+                        tmpPos[iDim] = (ijk[iDim] + (sub[iDim] + 0.5) / nSub) *
+                                           dx[iLev][iDim] +
+                                       plo[iLev][iDim];
+                        tmpR[iDim] = tmpPos[iDim] - center[iDim];
+                        r2 += tmpR[iDim] * tmpR[iDim];
+                      }
+                      const Real r = std::sqrt(r2);
+                      if (r >= rMin && r <= rMax) {
+                        for (int iDim = 0; iDim < nDim; iDim++) {
+                          p.pos(iDim) = tmpPos[iDim];
+                          rVec[iDim] = tmpR[iDim];
+                        }
+                        placed = true;
+                        break;
+                      }
+                    }
+              }
+
+              Real v[3];
+              sample_maxwellian_velocity(randNum, vth, outwardVel, rVec, v);
+              p.rdata(iup_) = v[0];
+              p.rdata(ivp_) = v[1];
+              p.rdata(iwp_) = v[2];
+              p.rdata(iqp_) = q;
+              tile.push_back(p);
+
+              if (hasElectrons) {
+                for (size_t ie = 0; ie < electrons.size(); ++ie) {
+                  auto* ele = electrons[ie];
+                  auto pe = ele->make_particle();
+                  ele->set_ids(pe);
+                  for (int iDim = 0; iDim < nDim; iDim++)
+                    pe.pos(iDim) = p.pos(iDim);
+                  Real ve[3];
+                  sample_maxwellian_velocity(ele->randNum, elecVth[ie],
+                                             outwardVel, rVec, ve);
+                  pe.rdata(iup_) = ve[0];
+                  pe.rdata(ivp_) = ve[1];
+                  pe.rdata(iwp_) = ve[2];
+                  pe.rdata(iqp_) = -elecFrac[ie] * q;
+                  eleTiles[ie]->push_back(pe);
+
+                  ele->bodyInjectCount += 1;
+                  ele->bodyInjectMass +=
+                      (elecFrac[ie] * charge / std::abs(ele->get_charge())) *
+                      nPerPart * ele->get_mass();
+                }
+              }
+            }
+            bodyInjectCount += nInj;
+            bodyInjectMass += dN * mass;
+          }
+    }
+  }
+}
+
 #define INSTANTIATE_PARTICLES_INIT(T)                                          \
   template void T::add_particles_domain(bool);                                 \
   template int T::add_particles_cell(                                          \
@@ -706,6 +921,10 @@ void Particles<NStructReal, NStructInt>::inject_emission_shell(
   template void T::inject_emission_shell(                                      \
       const Vector<MultiFab>&, Real, int, const Real*, const std::vector<T*>&, \
       const std::vector<Real>&, const std::vector<Real>&);                     \
+  template void T::inject_reservoir_shell(                                     \
+      const Vector<MultiFab>&, Real, Real, Real, int, const Real*, Real, Real, \
+      bool, Real, const std::vector<T*>&, const std::vector<Real>&,            \
+      const std::vector<Real>&);                                               \
   template void T::add_particles_source(                                       \
       const FluidInterface*, const FluidInterface* const, Real, IntVect,       \
       const bool, const bool, const Real);                                     \

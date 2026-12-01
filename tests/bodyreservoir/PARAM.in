@@ -1,0 +1,157 @@
+#DESCRIPTION
+Inner-boundary volume plasma reservoir test (#BODYRESERVOIR) with full PIC,
+charge-gated ambipolar inner body boundary, and adaptive resampling.
+
+A sphere of radius R = 1.5 sits in near-vacuum with B = 0 and #BODYRESERVOIR
+filling r in [1.5, 2.1] to nFloor = 2.0 /cc at T = 1000 K. Verifies:
+1. Buffer cells refill to nFloor while the interior r < 1.49 stays empty.
+2. Injection decays once the reservoir reaches nFloor (no pile-up).
+3. Exact charge balance and bounded macroparticle counts under #RESAMPLING.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-4.0                    xMin
+ 4.0                    xMax
+-4.0                    yMin
+ 4.0                    yMax
+-0.125                  zMin
+ 0.125                  zMax
+
+#NCELL
+32                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+F                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#BODY
+sphere                  type
+1.5                     radius
+0.0                     center x
+0.0                     center y
+0.0                     center z
+
+#BODYBOUNDARY
+ambipolar               particleBoundary
+linetied                fieldBoundary
+
+#SOLVEEM
+T                       solveEM
+
+#HYBRIDPIC
+F                       useHybridPIC
+
+#EFIELDSOLVER
+1.0e-6                  tol
+50                      nIter
+amrex                   solverType
+auto                    precondType
+
+#DIVE
+T                       doCorrectDivE
+1                       nDivECorrection
+
+#DISCRETIZATION
+0.51                    theta
+0.0                     ratioDivC2C
+
+#FIELDBOXBOUNDARY
+outflow                 x-
+outflow                 x+
+outflow                 y-
+outflow                 y+
+periodic                z-
+periodic                z+
+
+#PARTICLEBOXBOUNDARY
+outflow                 x-
+outflow                 x+
+outflow                 y-
+outflow                 y+
+periodic                z-
+periodic                z+
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: H+
+1.0                     charge
+0.04                    mass        Species 1: e- (mi/me = 25)
+-1.0                    charge
+
+#UNIFORMSTATE
+1.0e-5                  rho [/cc]
+0.0                     ux
+0.0                     uy
+0.0                     uz
+100.0                   T
+1.0e-5                  rho [/cc]
+0.0                     ux
+0.0                     uy
+0.0                     uz
+100.0                   T
+0.0                     bx
+0.0                     by
+0.0                     bz
+0.0                     ex
+0.0                     ey
+0.0                     ez
+
+#BODYRESERVOIR
+2.1e5                   outerRadius [m] (2.1 code units)
+2.0                     nFloor [/cc]    Species 0: H+
+1000.0                  T [K]
+0.0                     nFloor [/cc]    Species 1: e- (auto charge-balanced)
+1000.0                  T [K]
+0.0                     innerRadius     (defaults to #BODY radius)
+0.0                     tau             (immediate top-up)
+0                       targetPPC       (uses #PARTICLES PPC = 16)
+isotropic               velocityMode
+
+#RESAMPLING
+T                       doReSampling
+0.5                     reSamplingLowLimit
+2.0                     reSamplingHighLimit
+4.0                     maxWeightRatio
+
+#TIMESTEPPING
+T                       useFixedDt
+0.05                    dt
+
+#PARTICLES
+4                       npcelx
+4                       npcely
+1                       npcelz
+
+#MONITOR
+10                      dnReport
+100                     dnReportLB
+T                       doCompact
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 fluid ascii pic     plotString
+20                      dn
+-1                      dt
+1                       dx
+
+#STOP
+20                      MaxIter
+-1                      TimeMax
