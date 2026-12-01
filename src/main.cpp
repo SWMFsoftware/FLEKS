@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <AMReX.H>
+#include <AMReX_ParmParse.H>
 #include <AMReX_Print.H>
 
 #include "Domain.h"
@@ -166,7 +167,19 @@ void read_stop_criteria(const std::string& paramString, int& maxIter,
 int main(int argc, char* argv[]) {
   using namespace amrex;
 
+#ifdef FPE_TRAP
+  // Stop at an invalid operation, a division by zero or an overflow. FPE_TRAP
+  // is set by the debug flags of the C++ compiler (Config.pl -debug). In the
+  // coupled code the Fortran main program switches on the same traps.
+  Initialize(argc, argv, true, MPI_COMM_WORLD, []() {
+    ParmParse pp("amrex");
+    pp.add("fpe_trap_invalid", 1);
+    pp.add("fpe_trap_zero", 1);
+    pp.add("fpe_trap_overflow", 1);
+  });
+#else
   Initialize(argc, argv);
+#endif
   {
     if (ParallelDescriptor::MyProc() == 0)
       print_git_info();
