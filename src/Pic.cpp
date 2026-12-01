@@ -2554,7 +2554,9 @@ void Pic::calc_mach_number() {
         Real p = (moments(i, j, k, iPxx_) + moments(i, j, k, iPyy_) +
                   moments(i, j, k, iPzz_)) /
                  3.0;
-        Real vth = sqrt(gamma0 * p / rho);
+        // The density is positive here, but the pressure can be zero up to
+        // round-off errors of either sign, for example in a cold plasma.
+        Real vth = p > 0 ? sqrt(gamma0 * p / rho) : 0;
 
         mach(i, j, k) = uBulk / max(vth, 1e-99);
       });

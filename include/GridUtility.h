@@ -808,6 +808,23 @@ void interp_from_coarse_to_fine(amrex::FabArray<FAB>& coarse,
                        cgeom.periodicity());
   }
 
+  // In fake 2D (one periodic cell in z) the periodic copy shifts by one cell
+  // only, so the layers of the patch further out in z are not set. They are
+  // copies of the layer inside the domain.
+  if (AMREX_SPACEDIM > 2 && cgeom.isPeriodic(2) &&
+      cgeom.Domain().length(2) == 1) {
+    const int klo = cdomain.smallEnd(2);
+    const int khi = cdomain.bigEnd(2);
+    for (amrex::MFIter mfi(patch); mfi.isValid(); ++mfi) {
+      const auto arr = patch[mfi].array();
+      amrex::LoopOnCpu(mfi.validbox(), nComp, [&](int i, int j, int k, int n) {
+        const int kc = std::clamp(k, klo, khi);
+        if (kc != k)
+          arr(i, j, k, n) = arr(i, j, kc, n);
+      });
+    }
+  }
+
   // Patch cells that the coarse level does not cover (outside the domain
   // without doCopyGhost, or beyond the coarse ghost cells) take the nearest
   // covered value, so the slopes of the interpolation are always defined.

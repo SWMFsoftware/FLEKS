@@ -631,7 +631,9 @@ Real Particles<NStructReal, NStructInt>::calc_max_thermal_velocity(
                       return (uthSq3 > 0.0) ? uthSq3 : 0.0;
                     });
 
-  return std::sqrt(uthSq3Max * c1over3);
+  // A processor without any block gets the lowest real number from the
+  // reduction, which is negative.
+  return uthSq3Max > 0 ? std::sqrt(uthSq3Max * c1over3) : 0;
 }
 
 //==========================================================
