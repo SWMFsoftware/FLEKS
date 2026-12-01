@@ -1753,7 +1753,52 @@ charge of the injected ions (its totalRate is ignored), at its own T. The
 injection is counted in the nBodyInject and mBodyInject log columns. Requires
 #PLASMA first. Use it with an absorbing body just below the sphere and a
 photochemical boundary (configured in #INNERBOUNDARY) at the same radius, so that
-the ionosphere below is represented only by the emission.
+the ionosphere below is represented only by the emission. Note: for magnetized
+planetary dipole runs in full PIC or with an ambipolar body, prefer
+#BODYRESERVOIR (volume density-floor replenishment right outside the body) over
+#IONOSPHEREEMISSION, because a thin fixed-flux sphere above R_body leaves
+short closed equatorial field lines unconnected to the shell and piles up
+plasma on closed field lines.
+</command>
+
+<command name="BODYRESERVOIR" alias="BODYRESERVOIR_FLEKS0,BODYRESERVOIR_FLEKS1,BODYRESERVOIR_FLEKS2" multiple="F">
+  <parameter name="outerRadius" type="real" min="0" default="0"/>
+  <for from="1" to="$nS">
+    <parameter name="nFloor" type="real" min="0" default="0"/>
+    <parameter name="T" type="real" min="0" default="0"/>
+  </for>
+  <parameter name="innerRadius" type="real" min="0" default="0" required="F"/>
+  <parameter name="tau" type="real" min="0" default="0" required="F"/>
+  <parameter name="targetPPC" type="integer" min="0" default="0" required="F"/>
+  <parameter name="velocityMode" type="string" default="isotropic" required="F"/>
+
+#BODYRESERVOIR
+1.6264e7           outerRadius [m]  outer radius of the inner-boundary reservoir
+1.5                nFloor [/cc]     Species 0: H+ target density floor
+4.0e5              T [K]
+0.0                nFloor [/cc]     Species 1: e- (ignored; auto charge-balanced)
+4.0e5              T [K]
+0.0                innerRadius      (optional [m]; 0 or less defaults to #BODY radius)
+0.0                tau              (optional [s]; 0 = immediate top-up)
+0                  targetPPC        (optional; 0 = product of #PARTICLES)
+isotropic          velocityMode     (optional: 'isotropic' [default] or 'outward')
+
+Volume density-floor plasma reservoir adjacent to the inner body (#BODY).
+Every step each active plasma cell overlapping the spherical shell
+`[innerRadius, outerRadius]` around the body center checks the effective
+species number (limited by local kinetic electron availability in full PIC)
+against `f_buf * nFloor * V_cell`, where `f_buf` is the cell's active volume
+fraction inside `[rMinEff, outerRadius]`. When the deficit exceeds one
+macro-particle weight, co-located charge-balanced ion/electron pairs are
+injected into the active shell region with weight sized to `nFloor * V_cell / targetPPC`
+(so `#RESAMPLING` does not split ordinary particles) and Maxwellian velocity
+at temperature `T`. By default `velocityMode` is `isotropic` so injected pairs
+introduce zero net current; `outward` selects an outward half-Maxwellian.
+Unlike #IONOSPHEREEMISSION, `#BODYRESERVOIR` self-regulates once cells reach
+`nFloor`, does not require 2D `dz_eff` flux rescaling, and eliminates both
+equatorial closed-field-line pile-up and dipole-arch shadow cavities outside
+an `ambipolar` or `absorb` inner body. Requires #PLASMA first. Injection is
+tallied in the nBodyInject and mBodyInject log columns.
 </command>
 
 <command name="SUPID" alias="SUPID_FLEKS0,SUPID_FLEKS1,SUPID_FLEKS2" multiple="T">

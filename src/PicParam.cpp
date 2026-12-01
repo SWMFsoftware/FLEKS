@@ -611,6 +611,68 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
       if (ie.rateSI[iS] < 0 || ie.tempSI[iS] < 0)
         Abort("Invalid #IONOSPHEREEMISSION: totalRate and T must be >= 0.");
     }
+  } else if (command == "#BODYRESERVOIR") {
+    auto& br = bodyReservoir;
+    br.use = true;
+    br.shell.clear();
+    br.rMinSI = 0.0;
+    br.tauSI = 0.0;
+    br.targetPPC = 0;
+    br.outwardVel = false;
+    param.read_var("outerRadius", br.rMaxSI);
+    if (br.rMaxSI <= 0)
+      Abort("Invalid #BODYRESERVOIR: outerRadius must be positive.");
+    const int nS = fi->get_nS();
+    if (nS <= 0)
+      Abort("Error: #BODYRESERVOIR has one block per species and must "
+            "come after #PLASMA.");
+    br.nFloorSI.assign(nS, 0.0);
+    br.tempSI.assign(nS, 0.0);
+    for (int iS = 0; iS < nS; iS++) {
+      param.read_var("nFloor", br.nFloorSI[iS]);
+      param.read_var("T", br.tempSI[iS]);
+      if (br.nFloorSI[iS] < 0 || br.tempSI[iS] < 0)
+        Abort("Invalid #BODYRESERVOIR: nFloor and T must be >= 0.");
+    }
+    bool progress = true;
+    while (progress) {
+      progress = false;
+      Real rMinIn = 0.0;
+      if (param.read_optional("innerRadius", rMinIn)) {
+        progress = true;
+        if (rMinIn < 0.0)
+          Abort("Invalid #BODYRESERVOIR: innerRadius must be >= 0.");
+        br.rMinSI = rMinIn;
+      }
+      Real tauIn = 0.0;
+      if (param.read_optional("tau", tauIn)) {
+        progress = true;
+        if (tauIn < 0.0)
+          Abort("Invalid #BODYRESERVOIR: tau must be >= 0.");
+        br.tauSI = tauIn;
+      }
+      int tppcIn = 0;
+      if (param.read_optional("targetPPC", tppcIn)) {
+        progress = true;
+        if (tppcIn < 0)
+          Abort("Invalid #BODYRESERVOIR: targetPPC must be >= 0.");
+        br.targetPPC = tppcIn;
+      }
+      std::string modeStr;
+      if (param.read_optional("velocityMode", modeStr)) {
+        progress = true;
+        std::string lower = modeStr;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        if (lower == "isotropic" || lower == "iso") {
+          br.outwardVel = false;
+        } else if (lower == "outward" || lower == "half_maxwellian") {
+          br.outwardVel = true;
+        } else {
+          Abort("Invalid #BODYRESERVOIR velocityMode '" + modeStr +
+                "': expected 'isotropic' or 'outward'.");
+        }
+      }
+    }
   } else if (command == "#MERGELIGHT") {
     param.read_var("mergeLight", pInfo.mergeLight);
     if (pInfo.mergeLight) {
@@ -1446,6 +1508,7 @@ void Pic::finalize_units_conversion() {
   convert_inflow_state();
   convert_intrinsic_B();
   convert_ionosphere_emission();
+  convert_body_reservoir();
   waveBC.convert_units(fi);
   if (!parts.empty()) {
     if (waveBC.active) {
@@ -1496,6 +1559,48 @@ void Pic::convert_ionosphere_emission() {
             << (isElectron ? std::string("the charge of the injected ions")
                            : std::to_string(ie.rateSI[iS]) + " /s")
             << ", T = " << ie.tempSI[iS] << " K\n";
+  }
+}
+
+//==========================================================
+void Pic::convert_body_reservoir() {
+  auto& br = bodyReservoir;
+  if (!br.use)
+    return;
+  const Real si2noL = fi->get_Si2NoL();
+  br.rMax = br.rMaxSI * si2noL;
+  br.rMin = (br.rMinSI > 0.0) ? (br.rMinSI * si2noL)
+                              : (use_body() ? get_body_radius() : 0.0);
+  if (!use_body() && br.rMinSI <= 0.0) {
+    Abort("Invalid #BODYRESERVOIR: specify positive innerRadius or #BODY.");
+  }
+  if (br.rMax <= br.rMin) {
+    Abort("Invalid #BODYRESERVOIR: outerRadius must exceed innerRadius / "
+          "#BODY radius.");
+  }
+
+  const Real nFactor = 1.0e6 * cProtonMassSI * fi->get_Si2NoRho();
+  const Real unormSI = fi->get_unorm_si();
+  const Real tFactor = cBoltzmannSI / (cProtonMassSI * unormSI * unormSI);
+  const int nS = fi->get_nS();
+  br.nFloor.assign(nS, 0.0);
+  br.vth.assign(nS, 0.0);
+
+  Print() << "  #BODYRESERVOIR: r = [" << br.rMin * fi->get_No2SiL() / 1e3
+          << ", " << br.rMaxSI / 1e3 << "] km"
+          << ", tau = " << br.tauSI << " s"
+          << ", targetPPC = " << br.targetPPC
+          << ", velocityMode = " << (br.outwardVel ? "outward" : "isotropic")
+          << "\n";
+  for (int iS = 0; iS < nS; iS++) {
+    br.nFloor[iS] = br.nFloorSI[iS] * nFactor;
+    const Real mass = fi->get_species_mass(iS);
+    br.vth[iS] = mass > 0 ? std::sqrt(br.tempSI[iS] * tFactor / mass) : 0.0;
+    const bool isElectron = fi->get_species_charge(iS) < 0;
+    Print() << "    species " << iS << ": "
+            << (isElectron ? std::string("the charge of the injected ions")
+                           : std::to_string(br.nFloorSI[iS]) + " /cc")
+            << ", T = " << br.tempSI[iS] << " K\n";
   }
 }
 
