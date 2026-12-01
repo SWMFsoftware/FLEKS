@@ -159,7 +159,7 @@ z=0 var ascii planet    plotString
 #REGION
 inner_cube              name
 box                     shape
--1.0                    min
+-2.0                    min   touches the -x face
  1.0                    max
 -1.0                    min
  1.0                    max
