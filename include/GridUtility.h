@@ -871,10 +871,10 @@ void interp_from_coarse_to_fine(amrex::FabArray<FAB>& coarse,
 
 // Sum from fine level to coarse level for nodes at the interface of two levels.
 template <class FAB>
-void sum_fine_to_coarse_lev_bny_node(amrex::FabArray<FAB>& coarse,
-                                     amrex::FabArray<FAB>& fine,
-                                     const int iStart, const int nComp,
-                                     const amrex::IntVect ratio) {
+void sum_fine_to_coarse_lev_bny_node(
+    amrex::FabArray<FAB>& coarse, amrex::FabArray<FAB>& fine, const int iStart,
+    const int nComp, const amrex::IntVect ratio,
+    const amrex::Periodicity& period = amrex::Periodicity::NonPeriodic()) {
   BL_PROFILE("sum_fine_to_coarse_lev_bny_node");
   amrex::FabArray<FAB> f(fine, amrex::make_alias, iStart, nComp);
   amrex::FabArray<FAB> c(coarse, amrex::make_alias, iStart, nComp);
@@ -882,9 +882,17 @@ void sum_fine_to_coarse_lev_bny_node(amrex::FabArray<FAB>& coarse,
   amrex::FabArray<FAB> ctmp(c.boxArray(), c.DistributionMap(), nComp, 0);
   ctmp.setVal(0.0);
 
-  // // f and c/ctmp have different distribution maps. Inside
-  // average_down_nodal(), parallel copy is called to copy coarsen(f) to ctmp.
-  amrex::average_down_nodal(f, ctmp, ratio);
+  // Restrict the fine level to its own coarsened layout, then copy it to the
+  // coarse level with the periodicity. A coarse node on a periodic face
+  // exists twice, on both sides of the domain: where the fine level touches
+  // the face on one side only, the copy without periodicity
+  // (amrex::average_down_nodal straight into ctmp) left the node on the other
+  // side without the fine contribution.
+  amrex::FabArray<FAB> cfine(amrex::coarsen(f.boxArray(), ratio),
+                             f.DistributionMap(), nComp, 0);
+  amrex::average_down_nodal(f, cfine, ratio);
+  ctmp.ParallelCopy(cfine, 0, 0, nComp, amrex::IntVect(0), amrex::IntVect(0),
+                    period);
 
   // This is the Add() declared in AMReX_FabArray.H, and it works for any FAB.
   amrex::Add(c, ctmp, 0, 0, nComp, 0);
@@ -1403,7 +1411,8 @@ void sum_two_lev_interface_node(amrex::FabArray<FAB>& coarse,
                                 const amrex::Geometry& fgeom,
                                 const amrex::iMultiFab& fstatus) {
   BL_PROFILE("sum_two_lev_interface_node");
-  sum_fine_to_coarse_lev_bny_node(coarse, fine, iStart, nComp, ratio);
+  sum_fine_to_coarse_lev_bny_node(coarse, fine, iStart, nComp, ratio,
+                                  cgeom.periodicity());
   sum_coarse_to_fine_lev_bny_node(coarse, fine, iStart, nComp, ratio, cgeom,
                                   fgeom, fstatus);
   // amrex::FabArray<FAB> f(fine, amrex::make_alias, iStart, nComp);
