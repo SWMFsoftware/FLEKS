@@ -318,6 +318,21 @@ void Pic::composite_setup() {
   }
   composite_fold(compVol, 1);
 
+  // A coarse node inside a refined region has no leaf cell around it, so
+  // its volume is zero. It is not an unknown and its value is never used,
+  // but the arrays are divided by the volume on all nodes: set it to 1 to
+  // avoid dividing by zero.
+  for (int iLev = 0; iLev < nLev; iLev++) {
+    for (MFIter mfi(compVol[iLev]); mfi.isValid(); ++mfi) {
+      const Box& box = mfi.validbox();
+      const Array4<Real>& volArr = compVol[iLev][mfi].array();
+      amrex::Loop(box, [&](int i, int j, int k) {
+        if (volArr(i, j, k) <= 0)
+          volArr(i, j, k) = 1;
+      });
+    }
+  }
+
   if (isCompositeBounded) {
     // Node volumes without the cells outside the domain, for the electric
     // energy. They agree with the cell based sum of calc_E_field_energy.
