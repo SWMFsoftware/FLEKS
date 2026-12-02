@@ -32,7 +32,6 @@ def set_run_dir(run_dir):
 logger = logging.getLogger(__name__)
 
 CODE_TO_PLOT = 3396000.0 / 3496000.0
-CUBE_HALF = 1.0 * CODE_TO_PLOT
 DX_COARSE = 0.25 * CODE_TO_PLOT
 DX_FINE = 0.125 * CODE_TO_PLOT
 MAX_DIVB_TOL = 1e-10
@@ -72,6 +71,32 @@ def _load_frame(path):
     data = np.array([r[:ncol] for r in rows], dtype=float)
     idx = {all_names[i]: i for i in range(ncol)}
     return {k: data[:, idx[k]] for k in all_names if k in idx}
+
+
+def _refined_box(run_dir):
+    """Return (xmin, xmax, ymin, ymax) of the refined box in plot units.
+
+    The box is read from #REGION and #REFINEREGION of the PARAM.in file in
+    the run directory. Returns None for a single-level run.
+    """
+    with open(os.path.join(run_dir, "PARAM.in"), "r", encoding="utf-8") as f:
+        lines = [ln.split() for ln in f.read().splitlines()]
+
+    region = None
+    box = None
+    for i, c in enumerate(lines):
+        if not c:
+            continue
+        if c[0] == "#REFINEREGION":
+            region = lines[i + 2][0].lstrip("+")
+        elif c[0] == "#REGION" and lines[i + 2][0] == "box":
+            box = (lines[i + 1][0], [float(lines[i + 3 + j][0]) for j in range(4)])
+
+    if region is None or region == "none":
+        return None
+    if box is None or box[0] != region:
+        raise ValueError(f"No box region named {region} in PARAM.in")
+    return tuple(v * CODE_TO_PLOT for v in box[1])
 
 
 def validate_log(pic_diags=None, test_name=None):
@@ -215,8 +240,16 @@ def validate_plot(test_name=None, run_dir=None):
     div_chk = div[mask]
     bmag_chk = bmag[mask]
 
-    r = np.maximum(np.abs(x_chk), np.abs(y_chk)) / CUBE_HALF
-    h = np.where(r < 1.0, DX_FINE, DX_COARSE)
+    # Cell size at each point: fine inside the refined box, coarse outside.
+    box = _refined_box(rd)
+    if box is None:
+        h = DX_COARSE
+    else:
+        xmin, xmax, ymin, ymax = box
+        fine = (x_chk > xmin) & (x_chk < xmax) & (y_chk > ymin) & (y_chk < ymax)
+        h = np.where(fine, DX_FINE, DX_COARSE)
+        logger.debug("  Refined box x=%g..%g y=%g..%g: %d fine points",
+                     xmin, xmax, ymin, ymax, int(np.sum(fine)))
     err = np.abs(div_chk) * h / np.maximum(bmag_chk, 1e-6)
 
     max_err = float(np.max(err))
