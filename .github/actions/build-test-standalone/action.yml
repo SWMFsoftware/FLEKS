@@ -6,6 +6,8 @@ description: >-
 
   This action always configures the fully optimized release build (-O4
   -nodebug); the executable produced here is the one the tests run with. The
+  only addition is -DFPE_TRAP on the make line, which enables the floating
+  point traps without changing the optimization. The
   compiler warning check, which needs an unoptimized (-debug -O0) build, lives
   in the separate warning-check action and must be run as its own job: mixing
   both configurations into one job leaves the object files from whichever
@@ -92,7 +94,11 @@ runs:
       working-directory: SWMF/PC/FLEKS
       shell: bash
       run: |
-        make EXE -j$(nproc)
+        # DEBUGC=-DFPE_TRAP switches on the floating point traps (invalid,
+        # division by zero, overflow) in main.cpp. The traps cost no run
+        # time and the optimization level is unchanged, so the tests stop
+        # with a backtrace at the first floating point exception.
+        make EXE -j$(nproc) DEBUGC=-DFPE_TRAP
         make PIDL
 
     - name: Install Python test dependencies
