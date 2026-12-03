@@ -1,0 +1,102 @@
+#DESCRIPTION
+Hybrid-PIC #CFLCONTROL test exercising volume-averaged density floor ratio,
+active-node mask, dtGrowthMax, and uMaxCap in calc_hybrid_dt_and_subcycle().
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-2.0                    xMin
+ 2.0                    xMax
+-2.0                    yMin
+ 2.0                    yMax
+-0.25                   zMin
+ 0.25                   zMax
+
+#NCELL
+8                       nCellX
+8                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+8                       maxBlockSizeX
+8                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#FIELDSOLVER
+hybrid                  fieldSolverMode
+
+#HALLTERM
+F                       useHallTerm
+
+#RESISTIVITY
+0.0                     etaResistivity
+
+#ELECTRONTEMPERATURE
+1.0                     electronTemperature [eV]
+1.0                     electronGamma
+1.0                     electronDensity0 [/cc]
+
+#BSUBCYCLE
+1                       nBSubcycle
+
+#PLASMA
+1                       nSpecies
+1.0                     mass        Species 0: H+
+1.0                     charge
+
+#UNIFORMSTATE
+1.0                     rho [/cc]
+50.0                    ux [km/s]
+0.0                     uy
+0.0                     uz
+1.0e5                   T [K]
+0.0                     bx
+0.0                     by
+5.0e-9                  bz
+0.0                     ex
+0.0                     ey
+0.0                     ez
+
+#VACUUM
+0.0                     vacuum [amu/cc]
+
+#CFLCONTROL
+0.01                    cflDensityFloorRatio
+1.15                    dtGrowthMax
+100.0                   cflPercentile
+2.0                     uMaxCap
+
+#TIMESTEPPING
+F                       useFixedDt
+0.2                     cfl
+
+#PARTICLES
+3                       npcelx
+3                       npcely
+1                       npcelz
+
+#MONITOR
+1                       dnReport
+100                     dnReportLB
+T                       doCompact
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+0                       nPlot
+
+#STOP
+15                      MaxIter
+-1.0                    TimeMax

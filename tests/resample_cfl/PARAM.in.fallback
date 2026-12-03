@@ -1,0 +1,108 @@
+#DESCRIPTION
+Fallback test for adaptive CFL density filtering when 100% of active nodes
+lie below nFloor (cflDensityFloorRatio = 2.0 > 1.0), combined with opt-in
+cflPercentile and uMaxCap.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-2.0                    xMin
+ 2.0                    xMax
+-2.0                    yMin
+ 2.0                    yMax
+-0.25                   zMin
+ 0.25                   zMax
+
+#NCELL
+8                       nCellX
+8                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+8                       maxBlockSizeX
+8                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+1.0e5                   lNormSI
+3.0e6                   uNormSI
+
+#FIELDSOLVER
+implicit                fieldSolverMode
+
+#EFIELDSOLVER
+1.0e-6                  EFieldTol
+50                      EFieldIter
+amrex                   solverType
+auto                    precondType
+
+#DIVE
+T                       doCorrectDivE
+1                       nDivECorrection
+amrex                   solverType
+jacobi                  precondType
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: H+
+1.0                     charge
+0.04                    mass        Species 1: e-
+-1.0                    charge
+
+#UNIFORMSTATE
+0.5                     rho [/cc]   all nodes < 2.0 * nMean floor
+0.0                     ux
+0.0                     uy
+0.0                     uz
+5.0e7                   T [K]       uth_e > 1 c_sim -> capped at uMaxCap = 0.5
+0.5                     rho [/cc]
+0.0                     ux
+0.0                     uy
+0.0                     uz
+5.0e7                   T [K]
+0.0                     bx
+0.0                     by
+5.0e-9                  bz
+0.0                     ex
+0.0                     ey
+0.0                     ez
+
+#VACUUM
+0.0                     vacuum [amu/cc]
+
+#CFLCONTROL
+2.0                     cflDensityFloorRatio (forces 100% of nodes below floor -> fallback)
+1.10                    dtGrowthMax
+99.0                    cflPercentile
+0.5                     uMaxCap
+
+#TIMESTEPPING
+F                       useFixedDt
+0.2                     cfl
+
+#PARTICLES
+3                       npcelx
+3                       npcely
+1                       npcelz
+
+#MONITOR
+1                       dnReport
+100                     dnReportLB
+T                       doCompact
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+0                       nPlot
+
+#STOP
+10                      MaxIter
+-1.0                    TimeMax

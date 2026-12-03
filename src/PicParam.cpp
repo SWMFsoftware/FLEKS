@@ -549,6 +549,11 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     }
   } else if (command == "#FIXEDUMAX") {
     param.read_optional("fixedUMax", fixedUMax);
+  } else if (command == "#CFLCONTROL") {
+    param.read_optional("cflDensityFloorRatio", cflDensityFloorRatio);
+    param.read_optional("dtGrowthMax", dtGrowthMax);
+    param.read_optional("cflPercentile", cflPercentile);
+    param.read_optional("uMaxCap", uMaxCap);
   } else if (command == "#DIVB") {
     param.read_var("useHyperbolicCleaning", useHyperbolicCleaning);
     if (useHyperbolicCleaning) {
@@ -1086,6 +1091,17 @@ void Pic::post_process_param() {
     Abort("Invalid #HYPERRESISTIVITY: etaHyperCh must be non-negative.");
   if (rhoMinOhm < 0)
     Abort("Invalid #MINIMUMDENSITY: rhoMinOhm must be non-negative.");
+  if (pInfo.vacuumIO < 0.0)
+    Abort("Invalid #VACUUM: vacuum must be non-negative.");
+  if (pInfo.mergeRatioMax <= 1.0)
+    Abort("Invalid #FASTMERGE: mergeRatioMax must be > 1.0.");
+  if (cflDensityFloorRatio < 0.0)
+    Abort("Invalid #CFLCONTROL: cflDensityFloorRatio must be non-negative.");
+  if (dtGrowthMax > 0.0 && dtGrowthMax < 1.0)
+    Abort(
+        "Invalid #CFLCONTROL: dtGrowthMax must be <= 0 (disabled) or >= 1.0.");
+  if (!(cflPercentile > 0.0 && cflPercentile <= 100.0))
+    Abort("Invalid #CFLCONTROL: cflPercentile must be in (0, 100].");
   if (useHybridUpwind) {
     upwindLimiterType = limiter_type(upwindLimiter);
     if (upwindLimiterType < 0)

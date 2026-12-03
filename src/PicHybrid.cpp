@@ -155,38 +155,6 @@ polytropic_closure(const Real rho, const Real p0, const Real invRho0,
   return (rho > 0) ? p0 * std::pow(rho * invRho0, gamma) : 0.0;
 }
 
-// True when node (i,j,k) is a corner of at least one active (in-level,
-// uncovered, outside-body) cell on this level.
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool touches_active_cell(
-    const Array4<int const>& cStat, const int i, const int j, const int k,
-    const bool hasBody, const bool hasFiner) noexcept {
-  const int kmin = (nDim > 2) ? k - 1 : k;
-  const int jmin = (nDim > 1) ? j - 1 : j;
-  for (int kk = kmin; kk <= k; ++kk) {
-    for (int jj = jmin; jj <= j; ++jj) {
-      for (int ii = i - 1; ii <= i; ++ii) {
-        const int st = cStat(ii, jj, kk);
-        if (!bit::is_lev_boundary(st) && !(hasBody && bit::is_body(st)) &&
-            !(hasFiner && bit::is_refined(st))) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-// True when node (i,j,k) lies outside #BODY and touches at least one active
-// (in-level, uncovered, outside-body) cell on this level.
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool is_active_cfl_node(
-    const Array4<int const>& cStat, const Array4<int const>& nStat, const int i,
-    const int j, const int k, const bool hasBody,
-    const bool hasFiner) noexcept {
-  if (hasBody && bit::is_body(nStat(i, j, k)))
-    return false;
-  return touches_active_cell(cStat, i, j, k, hasBody, hasFiner);
-}
-
 // Minimum positive stage density rho_q(hstep) encountered by assemble_ohm_E
 // across all stages of a hybrid step. Returns numeric_limits<Real>::max() when
 // every active stage has rho_q <= 0.
@@ -4284,6 +4252,7 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
   };
   Vector<LevSubReq> levReqs(n_lev());
   const bool hasBody = use_body();
+  const Vector<Real> nFloors = compute_species_cfl_nfloors(true);
   if (doReport) {
     if (fixedUMax >= 0) {
       maxUthSpecies.clear();
@@ -4309,21 +4278,26 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
     if (fixedUMax >= 0) {
       uMaxLev = fixedUMax;
     } else {
-      Vector<Real> uMaxAndUth(doReport ? 2 * nSpecies : nSpecies, 0.0);
+      // Pack filtered max, fallback max, and any-above-floor flag into a
+      // single MPI reduction across species on this level.
+      const int nEntry = doReport ? 5 : 3;
+      Vector<Real> redMax(nEntry * nSpecies, 0.0);
       for (int i = 0; i < nSpecies; ++i) {
+        const Real rhoFloorSp = parts[i]->get_mass() * nFloors[i];
         amrex::MultiFab& momMF = nodePlasma[i][iLev];
         auto const& ma = momMF.const_arrays();
-        auto [uSpMax, uthSpMax] = ParReduce(
-            TypeList<ReduceOpMax, ReduceOpMax>{}, TypeList<Real, Real>{}, momMF,
-            IntVect(0),
+        auto [uFilt, uFall, hasAbove, uthFilt, uthFall] = ParReduce(
+            TypeList<ReduceOpMax, ReduceOpMax, ReduceOpMax, ReduceOpMax,
+                     ReduceOpMax>{},
+            TypeList<Real, Real, Real, Real, Real>{}, momMF, IntVect(0),
             [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
-                noexcept -> GpuTuple<Real, Real> {
+                noexcept -> GpuTuple<Real, Real, Real, Real, Real> {
                   Array4<Real const> const& arr = ma[nb];
                   Real rho = arr(i, j, k, iRho_);
                   if (rho <= 0.0 ||
                       !is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i,
                                           j, k, hasBody, hasFiner))
-                    return { 0.0, 0.0 };
+                    return { 0.0, 0.0, 0.0, 0.0, 0.0 };
                   Real invRho = 1.0 / rho;
                   Real uBulk2 = (arr(i, j, k, iUx_) * arr(i, j, k, iUx_) +
                                  arr(i, j, k, iUy_) * arr(i, j, k, iUy_) +
@@ -4333,20 +4307,31 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
                             arr(i, j, k, iPzz_)) *
                            (1.0 / 3.0);
                   Real vth = (p > 0.0) ? sqrt(p * invRho) : 0.0;
-                  return { sqrt(uBulk2) + 3.0 * vth, vth };
+                  Real uTot = sqrt(uBulk2) + 3.0 * vth;
+                  if (rhoFloorSp <= 0.0 || rho >= rhoFloorSp) {
+                    return { uTot, uTot, 1.0, vth, vth };
+                  }
+                  return { 0.0, uTot, 0.0, 0.0, vth };
                 });
-        uMaxAndUth[i] = uSpMax;
+        const int base = i * nEntry;
+        redMax[base + 0] = (uFilt > 0.0) ? uFilt : 0.0;
+        redMax[base + 1] = (uFall > 0.0) ? uFall : 0.0;
+        redMax[base + 2] = (hasAbove > 0.0) ? Real(1.0) : Real(0.0);
         if (doReport) {
-          uMaxAndUth[nSpecies + i] = uthSpMax;
+          redMax[base + 3] = (uthFilt > 0.0) ? uthFilt : 0.0;
+          redMax[base + 4] = (uthFall > 0.0) ? uthFall : 0.0;
         }
       }
-      ParallelDescriptor::ReduceRealMax(uMaxAndUth.data(), uMaxAndUth.size());
+      ParallelDescriptor::ReduceRealMax(redMax.data(), redMax.size());
       for (int i = 0; i < nSpecies; ++i) {
-        if (uMaxAndUth[i] > uMaxLev) {
-          uMaxLev = uMaxAndUth[i];
+        const int base = i * nEntry;
+        const bool useFiltered = (redMax[base + 2] > 0.0);
+        const Real uTotSp = useFiltered ? redMax[base + 0] : redMax[base + 1];
+        if (uTotSp > uMaxLev) {
+          uMaxLev = uTotSp;
         }
         if (doReport) {
-          const Real uSp = uMaxAndUth[nSpecies + i];
+          const Real uSp = useFiltered ? redMax[base + 3] : redMax[base + 4];
           maxUthSpecies[iLev * nSpecies + i] = uSp;
           if (!doCompact) {
             amrex::Print() << printPrefix << std::setprecision(5) << "lev "
@@ -4354,6 +4339,9 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
                            << std::endl;
           }
         }
+      }
+      if (uMaxCap > 0.0 && uMaxLev > uMaxCap) {
+        uMaxLev = uMaxCap;
       }
     }
 
@@ -4609,6 +4597,16 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
   }
 
   const Real userCFL = (tc->get_cfl() > 0.0) ? tc->get_cfl() : 0.2;
+  if (dtMacroMin == std::numeric_limits<Real>::max() && n_lev() > 0) {
+    Real minDx = Geom(0).CellSize(0);
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      for (int d = 0; d < nDim; ++d) {
+        minDx = amrex::min(minDx, Geom(iLev).CellSize(d));
+      }
+    }
+    const Real uVacuum = (uMaxCap > 0.0) ? uMaxCap : Real(1.0);
+    dtMacroMin = minDx / uVacuum;
+  }
   const Real dtMacroTarget = userCFL * dtMacroMin;
   dtLimitingReason = localMacroReason;
 
@@ -4738,19 +4736,19 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
       }
 
       Real dtOld = tc->get_dt();
-      if (dtOld > 0.0) {
-        // Allow stability limits to force an immediate drop; limit growth to
-        // 1.10x.
-        dtNext = std::min(dtTarget, static_cast<Real>(1.10) * dtOld);
+      if (dtOld > 0.0 && dtGrowthMax > 1.0) {
+        // Allow stability limits to force an immediate drop; limit upward
+        // growth to dtGrowthMax.
+        dtNext = std::min(dtTarget, dtGrowthMax * dtOld);
       } else {
         dtNext = dtTarget;
       }
       nSubNext = nBSubcycle;
     } else {
       Real dtOld = tc->get_dt();
-      Real dtTarget = (dtOld > 0.0) ? std::min(dtMacroTarget,
-                                               static_cast<Real>(1.10) * dtOld)
-                                    : dtMacroTarget;
+      Real dtTarget = (dtOld > 0.0 && dtGrowthMax > 1.0)
+                          ? std::min(dtMacroTarget, dtGrowthMax * dtOld)
+                          : dtMacroTarget;
       int nIdeal = 1;
       std::string activeSubReason = localMacroReason;
       for (int iLev = 0; iLev < n_lev(); ++iLev) {
