@@ -1874,4 +1874,81 @@ template <class F1, class F2> inline void parallel_sections(F1&& f1, F2&& f2) {
 #endif
 }
 
+// Accumulate integer histogram bins over every valid box of `mf`.
+// `makeKernel(mfi)` must return a callable `(int i, int j, int k) -> int`
+// returning a bin index in `[0, nBins)` or `< 0` to skip the entry.
+template <class MF, class MakeKernel>
+inline void accumulate_mf_histogram(const MF& mf, int nBins, amrex::Long* bins,
+                                    MakeKernel&& makeKernel) {
+  if (nBins <= 0)
+    return;
+#ifdef AMREX_USE_GPU
+  amrex::Gpu::DeviceVector<unsigned long long> dBins(nBins, 0ULL);
+  unsigned long long* AMREX_RESTRICT dPtr = dBins.data();
+  for (amrex::MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+    auto kfn = makeKernel(mfi);
+    amrex::ParallelFor(mfi.validbox(),
+                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                         const int b = kfn(i, j, k);
+                         if (b >= 0 && b < nBins) {
+                           amrex::Gpu::Atomic::AddNoRet(&dPtr[b], 1ULL);
+                         }
+                       });
+  }
+  amrex::Gpu::PinnedVector<unsigned long long> hBins(nBins, 0ULL);
+  amrex::Gpu::dtoh_memcpy(hBins.data(), dPtr,
+                          sizeof(unsigned long long) * nBins);
+  for (int b = 0; b < nBins; ++b) {
+    bins[b] += static_cast<amrex::Long>(hBins[b]);
+  }
+#elif defined(AMREX_USE_OMP)
+  if (!use_serial_fast_path()) {
+    const int nSlots = omp_slot_count();
+    std::vector<amrex::Long> slotBins(static_cast<std::size_t>(nSlots) * nBins,
+                                      0);
+    amrex::Long* const slotData = slotBins.data();
+    parallel_for_mf_omp(
+        mf, [](const amrex::MFIter& mfi) { return mfi.validbox(); },
+        [&](const amrex::MFIter& mfi) {
+          auto kfn = makeKernel(mfi);
+          return [=](int i, int j, int k) noexcept {
+            const int b = kfn(i, j, k);
+            if (b >= 0 && b < nBins) {
+              ++slotData[static_cast<std::size_t>(omp_slot_id()) * nBins + b];
+            }
+          };
+        });
+    for (int s = 0; s < nSlots; ++s) {
+      const amrex::Long* const pSlot =
+          slotBins.data() + static_cast<std::size_t>(s) * nBins;
+      for (int b = 0; b < nBins; ++b) {
+        bins[b] += pSlot[b];
+      }
+    }
+    return;
+  }
+  for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
+    auto kfn = makeKernel(mfi);
+    fleks_omp_detail::eval_simd_box(mfi.validbox(),
+                                    [&](int i, int j, int k) noexcept {
+                                      const int b = kfn(i, j, k);
+                                      if (b >= 0 && b < nBins) {
+                                        ++bins[b];
+                                      }
+                                    });
+  }
+#else
+  for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
+    auto kfn = makeKernel(mfi);
+    fleks_omp_detail::eval_simd_box(mfi.validbox(),
+                                    [&](int i, int j, int k) noexcept {
+                                      const int b = kfn(i, j, k);
+                                      if (b >= 0 && b < nBins) {
+                                        ++bins[b];
+                                      }
+                                    });
+  }
+#endif
+}
+
 #endif

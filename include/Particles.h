@@ -94,7 +94,7 @@ public:
   amrex::Real mergeThresholdDistance = 0.6;
   amrex::Real velBinBufferSize = 0.125;
 
-  amrex::Real mergeRatioMax = 1.5;
+  amrex::Real mergeRatioMax = 4.0;
   amrex::Real pLevRatio = 1.2;
 
   amrex::Real mergePartRatioMax = 10;
@@ -394,7 +394,7 @@ protected:
   int nPartCombine = 6;
   int nPartNew = 5;
   int nMergeTry = 3;
-  amrex::Real mergeRatioMax = 1.5;
+  amrex::Real mergeRatioMax = 4.0;
 
   bool mergeLight = false;
   amrex::Real mergePartRatioMax = 10;
@@ -647,6 +647,27 @@ public:
 
   // It is real 'thermal velocity'. It is sqrt(sum(q*v2)/sum(q)).
   amrex::Real calc_max_thermal_velocity(amrex::MultiFab& momentsMF);
+
+  std::pair<amrex::Real, amrex::Long> calc_active_number_density_sum(
+      const amrex::MultiFab& momentsMF, bool isFluidMoments,
+      const amrex::iMultiFab* cellStat, const amrex::iMultiFab* nodeStat,
+      bool hasBody, bool hasFiner) const;
+
+  amrex::Real calc_max_thermal_velocity(const amrex::MultiFab& momentsMF,
+                                        amrex::Real nFloor, bool isFluidMoments,
+                                        const amrex::iMultiFab* cellStat,
+                                        const amrex::iMultiFab* nodeStat,
+                                        bool hasBody, bool hasFiner,
+                                        amrex::Real* uFallbackOut = nullptr,
+                                        bool* hasAboveFloorOut = nullptr) const;
+
+  void accum_thermal_velocity_hist(const amrex::MultiFab& momentsMF,
+                                   amrex::Real nFloor, bool isFluidMoments,
+                                   const amrex::iMultiFab* cellStat,
+                                   const amrex::iMultiFab* nodeStat,
+                                   bool hasBody, bool hasFiner,
+                                   amrex::Real uMin, amrex::Real uMax,
+                                   amrex::Long* bins, int nBins) const;
 
   void sum_to_center(amrex::MultiFab& netChargeMF, CenterMMFab& centerMM,
                      bool doNetChargeOnly, int iLev);
@@ -1632,6 +1653,7 @@ public:
   int get_speciesID() const { return speciesID; }
   amrex::Real get_charge() const { return charge; }
   amrex::Real get_mass() const { return mass; }
+  amrex::Real get_vacuum() const { return vacuum; }
 
   // Particle budget per face (2*d + {0=lo,1=hi}).
   amrex::Real get_face_in_mass(int face) const { return faceInMass[face]; }

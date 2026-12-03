@@ -546,6 +546,14 @@ private:
   // velocity.
   amrex::Real fixedUMax = -1.0;
 
+  // Adaptive CFL controls (#CFLCONTROL). Default relies purely on #VACUUM
+  // (cflDensityFloorRatio == 0.0) with smoothed upward dt growth (1.10x),
+  // exact maximum (100th percentile), and no speed cap (uMaxCap < 0).
+  amrex::Real cflDensityFloorRatio = 0.0;
+  amrex::Real dtGrowthMax = 1.10;
+  amrex::Real cflPercentile = 100.0;
+  amrex::Real uMaxCap = -1.0;
+
   bool doSmoothJ = false;
   int nSmoothJ = 0;
   amrex::Real coefSmoothJ = 0.5;
@@ -1124,6 +1132,9 @@ public:
   //----------------Initialization end-------------------------------
 
   void charge_exchange();
+
+  amrex::Vector<amrex::Real> compute_species_cfl_nfloors(
+      bool isFluidMoments) const;
 
   void sum_moments(bool updateDt = false, bool seedHybridPrev = false);
 
