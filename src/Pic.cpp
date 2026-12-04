@@ -2408,8 +2408,9 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
     calc_mach_number();
   };
 
+  convert_and_sum_moments();
+
   if (useHybridPIC) {
-    convert_and_sum_moments();
     if (updateDt) {
       smooth_moments();
     }
@@ -2420,14 +2421,15 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
 
   if (updateDt) {
     const int nLev = n_lev();
+    const bool usePhysicsDt = use_physics_adaptive_dt();
     Vector<Real> uMax(nLev, 0.0);
     Vector<Real> dxMin(nLev);
-    Vector<Real> dtMax(nLev);
+    Vector<Real> dtMax(nLev, std::numeric_limits<Real>::max());
 
-    // Only compute thermal velocity if CFL is active or if this step reports
-    // monitor output. Avoids unnecessary grid-moment reductions and MPI
-    // collectives on non-report steps of fixed-dt runs.
-    const bool needThermalSpeed = (tc->get_cfl() > 0) || doReport;
+    // Only compute thermal velocity if legacy CFL is active or if this step
+    // reports monitor output (physics adaptive dt computes it in Pass 1).
+    const bool needThermalSpeed =
+        !usePhysicsDt && ((tc->get_cfl() > 0) || doReport);
 
     if (needThermalSpeed) {
       if (fixedUMax >= 0) {
@@ -2441,7 +2443,7 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
           for (int i = 0; i < nSpecies; ++i) {
             amrex::MultiFab& momMF = nodePlasma[i][iLev];
             uMaxAll[iLev * nSpecies + i] =
-                parts[i]->calc_max_thermal_velocity(momMF);
+                parts[i]->calc_max_thermal_velocity(momMF, true, true);
           }
         }
         // Reduce all levels and species in a single MPI collective.
@@ -2471,8 +2473,10 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
     for (int iLev = 0; iLev < nLev; ++iLev) {
       const auto& dx = Geom(iLev).CellSize();
       dxMin[iLev] = min(AMREX_D_DECL(dx[ix_], dx[iy_], dx[iz_]));
-      dtMax[iLev] = (uMax[iLev] > 0.0) ? dxMin[iLev] / uMax[iLev]
-                                       : std::numeric_limits<Real>::max();
+      if (!usePhysicsDt) {
+        dtMax[iLev] = (uMax[iLev] > 0.0) ? dxMin[iLev] / uMax[iLev]
+                                         : std::numeric_limits<Real>::max();
+      }
     }
 
     if (useHybridPIC && (tc->get_cfl() > 0 || isAutoSubcycle)) {
@@ -2489,6 +2493,14 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
         nBSubcycle = nSubNext;
         nSubcycle = nSubNext;
       }
+    } else if (usePhysicsDt) {
+      Real dtNext = tc->get_next_dt();
+      bool doImmediateCut = false;
+      calc_fullpic_dt(dtNext, doImmediateCut, doReport);
+      tc->set_next_dt(dtNext);
+      if (tc->get_dt() < 0 || doImmediateCut) {
+        tc->set_dt(dtNext);
+      }
     } else if (tc->get_cfl() > 0) {
       Real dt0 = *std::min_element(dtMax.begin(), dtMax.end());
       Real dt = tc->get_cfl() * dt0;
@@ -2499,30 +2511,35 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
       }
     }
 
-    maxCFL = 0.0;
-    for (int iLev = 0; iLev < n_lev(); iLev++) {
-      if (dtMax[iLev] > 0.0 && dtMax[iLev] < std::numeric_limits<Real>::max()) {
-        Real cflLev = tc->get_next_dt() / dtMax[iLev];
-        if (cflLev > maxCFL)
-          maxCFL = cflLev;
+    if (!usePhysicsDt) {
+      maxCFL = 0.0;
+      for (int iLev = 0; iLev < n_lev(); iLev++) {
+        if (dtMax[iLev] > 0.0 &&
+            dtMax[iLev] < std::numeric_limits<Real>::max()) {
+          Real cflLev = tc->get_next_dt() / dtMax[iLev];
+          if (cflLev > maxCFL)
+            maxCFL = cflLev;
+        }
       }
     }
 
     if (doReport && !doCompact) {
       Print() << printPrefix << std::setprecision(5)
               << "dt = " << tc->get_dt_si()
-              << " dtNext = " << tc->get_next_dt_si() << std::endl;
+              << " dtNext = " << tc->get_next_dt_si();
+      if (usePhysicsDt && !dtLimitingReason.empty()) {
+        Print() << " (limited by: " << dtLimitingReason << ")";
+      }
+      Print() << std::endl;
 
-      for (int iLev = 0; iLev < n_lev(); iLev++) {
-        Print() << printPrefix << std::setprecision(5) << "iLev = " << iLev
-                << " : CFL(dtNext) = " << tc->get_next_dt() / dtMax[iLev]
-                << std::endl;
+      if (!usePhysicsDt) {
+        for (int iLev = 0; iLev < n_lev(); iLev++) {
+          Print() << printPrefix << std::setprecision(5) << "iLev = " << iLev
+                  << " : CFL(dtNext) = " << tc->get_next_dt() / dtMax[iLev]
+                  << std::endl;
+        }
       }
     }
-  }
-
-  if (!useHybridPIC) {
-    convert_and_sum_moments();
   }
 
   isMomentsUpdated = true;
@@ -2854,6 +2871,9 @@ void Pic::update(bool doReportIn) {
   const Real dtStep = tc->get_dt();
 #endif
   const Real dtStepSI = tc->get_dt_si();
+  lastFullPicStepDt = tc->get_dt();
+  wasStepDtTruncated = tc->is_dt_limited() || swmfDtClamped_;
+  swmfDtClamped_ = false;
   tc->restore_unconstrained_dt();
 
 #ifdef _PC_COMPONENT_
@@ -2883,7 +2903,8 @@ void Pic::update(bool doReportIn) {
         for (int iLev = 0; iLev < nLev; ++iLev) {
           for (int i = 0; i < nSpecies; ++i) {
             maxUthSpecies[iLev * nSpecies + i] =
-                parts[i]->calc_max_thermal_velocity(nodePlasma[i][iLev]);
+                parts[i]->calc_max_thermal_velocity(nodePlasma[i][iLev], true,
+                                                    false);
           }
         }
         ParallelDescriptor::ReduceRealMax(maxUthSpecies.data(),
@@ -2952,6 +2973,9 @@ void Pic::update(bool doReportIn) {
         << " (s) | dt = " << std::setprecision(5) << dtStepSI << " (s)";
       if (maxCFL > 0.0) {
         p << " | CFL = " << std::setprecision(4) << maxCFL;
+        if (use_physics_adaptive_dt() && !dtLimitingReason.empty()) {
+          p << " (" << dtLimitingReason << ")";
+        }
       }
       if (!maxUthSpecies.empty() &&
           static_cast<int>(maxUthSpecies.size()) == n_lev() * nSpecies) {

@@ -1240,6 +1240,14 @@ void Domain::read_param() {
         Real cfl;
         readParam.read_var("cfl", cfl);
         tc->set_cfl(cfl);
+        std::string dtMode;
+        if (readParam.read_optional("dtMode", dtMode)) {
+          tc->set_dt_mode(dtMode);
+        }
+        Real cLightMax;
+        if (readParam.read_optional("cLightMax", cLightMax)) {
+          tc->set_c_light_max(cLightMax);
+        }
       }
     } else if (command == "#SAVERESTART") {
       bool doSaveRestart = false;

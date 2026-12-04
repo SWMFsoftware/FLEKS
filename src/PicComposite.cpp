@@ -874,6 +874,11 @@ void Pic::update_E_composite() {
     BL_PROFILE_VAR_STOP(eSolverComp);
   }
 
+  lastESolverMaxIter = eSolver.get_actual_nIter();
+  lastESolverMaxRelErr = eSolver.get_achieved_error();
+  lastESolverFailed = (!std::isfinite(lastESolverMaxRelErr) ||
+                       lastESolverMaxRelErr > eSolver.get_tol());
+
   // E^{n+theta} and E^{n+1} = (E^{n+theta} - (1 - theta) E^n) / theta
   std::vector<double> eNew(nSolve);
   for (int i = 0; i < nSolve; ++i) {

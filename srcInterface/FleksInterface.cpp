@@ -349,8 +349,12 @@ int fleks_find_points_(int *nPoint, double *Xyz_I, int *iProc_I) {
 
 //==========================================================
 int fleks_set_dt_(double *DtSi) {
-  for (int i = 0; i < fleksDomains.size(); ++i)
+  for (int i = 0; i < fleksDomains.size(); ++i) {
     fleksDomains(i).tc->set_dt_si(*DtSi);
+    if (fleksDomains(i).pic) {
+      fleksDomains(i).pic->set_swmf_dt_clamped(true);
+    }
+  }
   return 0;
 }
 

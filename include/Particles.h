@@ -645,8 +645,13 @@ public:
   // The mirror condition of apply_jhat_mirror for the rows of the mass matrix.
   void apply_mass_matrix_mirror(NodeMMFab& nodeMM, int iLev = 0);
 
-  // It is real 'thermal velocity'. It is sqrt(sum(q*v2)/sum(q)).
-  amrex::Real calc_max_thermal_velocity(amrex::MultiFab& momentsMF);
+  // It is real 'thermal velocity'. When isFluidMoments is false, computes
+  // sqrt(sum(q*v2)/sum(q)) from raw velocity-squared moments. When
+  // isFluidMoments is true, computes thermal speed (plus bulk speed if
+  // includeBulk is true) from fluid moments.
+  amrex::Real calc_max_thermal_velocity(const amrex::MultiFab& momentsMF,
+                                        bool isFluidMoments = false,
+                                        bool includeBulk = true) const;
 
   void sum_to_center(amrex::MultiFab& netChargeMF, CenterMMFab& centerMM,
                      bool doNetChargeOnly, int iLev);
@@ -1625,13 +1630,16 @@ public:
                                 amrex::Real velNorm);
 
   void divE_correct_position(const amrex::Vector<amrex::MultiFab>& phiMF,
-                             int iLev);
+                             int iLev, amrex::Long* nClampedOut = nullptr,
+                             amrex::Long* nCheckedOut = nullptr);
 
   bool is_neutral() const { return charge == 0; };
 
   int get_speciesID() const { return speciesID; }
   amrex::Real get_charge() const { return charge; }
   amrex::Real get_mass() const { return mass; }
+  amrex::Real get_vacuum() const { return vacuum; }
+  const BoxBC<ParticleBC::Type>& get_bc() const { return bc; }
 
   // Particle budget per face (2*d + {0=lo,1=hi}).
   amrex::Real get_face_in_mass(int face) const { return faceInMass[face]; }

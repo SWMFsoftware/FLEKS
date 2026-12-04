@@ -920,16 +920,29 @@ this command sets useSource to false.
   <parameter name="useFixedDt" type="logical" default="F"/>
   <parameter name="dt" type="real" if="$useFixedDt"/>
   <parameter name="cfl" type="real" default="0.2" if="not $useFixedDt"/>
+  <parameter name="dtMode" type="string" input="select" default="auto" if="not $useFixedDt">
+    <option name="auto" default="T"/>
+    <option name="physics"/>
+    <option name="legacy"/>
+  </parameter>
+  <parameter name="cLightMax" type="real" min="0" default="2.0" if="not $useFixedDt"/>
 
 #TIMESTEPPING
 F                  useFixedDt
 0.1                cfl (if useFixedDt is false)
+auto               dtMode (optional: auto, physics, legacy)
+2.0                cLightMax (optional: max c'*dt/dx_min in physics mode)
 
 #TIMESTEPPING_FLEKS1
 T                  useFixedDt
 0.01               dt  (if useFixedDt is true)
 
 Setting the CFL or fixed time step. The typical CFL number is 0.1~0.4.
+When useFixedDt is F, optional lines 'dtMode' and 'cLightMax' configure
+adaptive timestepping: 'auto' uses the physics- and solver-based controller
+for standalone semi-implicit full-PIC runs and 'legacy' (maximum thermal speed)
+for SWMF coupled runs; 'cLightMax' caps the reduced-light-speed CFL
+c'*dt/dx_min in 'physics' mode (default 2.0).
 </command>
 
 <command name="CONSTANTPPV" alias="CONSTANTPPV_FLEKS0,CONSTANTPPV_FLEKS1,CONSTANTPPV_FLEKS2" multiple="T">

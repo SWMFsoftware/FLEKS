@@ -94,6 +94,10 @@ void Pic::update_E_impl() {
     return;
   }
 
+  lastESolverMaxIter = 0;
+  lastESolverMaxRelErr = 0.0;
+  lastESolverFailed = false;
+
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (fsolver.solverBackend == ESolverBackend::AmrexGMRES) {
       solve_E_gmres_amrex(iLev);
@@ -113,6 +117,14 @@ void Pic::update_E_impl() {
       convert_1d_to_3d(eSolver.xLeft, nodeEth[iLev], iLev);
       nodeEth[iLev].SumBoundary(Geom(iLev).periodicity());
       nodeEth[iLev].FillBoundary(Geom(iLev).periodicity());
+    }
+
+    const int nIterLev = eSolver.get_actual_nIter();
+    const Real relErrLev = eSolver.get_achieved_error();
+    lastESolverMaxIter = std::max(lastESolverMaxIter, nIterLev);
+    lastESolverMaxRelErr = std::max(lastESolverMaxRelErr, relErrLev);
+    if (!std::isfinite(relErrLev) || relErrLev > eSolver.get_tol()) {
+      lastESolverFailed = true;
     }
 
     if (doSmoothE) {

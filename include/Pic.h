@@ -885,6 +885,14 @@ private:
   amrex::Real maxCFL = 0.0;
   // Latest max(uth) per level and species, indexed as [iLev * nSpecies + iSp].
   amrex::Vector<amrex::Real> maxUthSpecies;
+  // Per-step telemetry for physics-based full-PIC adaptive timestep control.
+  int lastESolverMaxIter = 0;
+  amrex::Real lastESolverMaxRelErr = 0.0;
+  bool lastESolverFailed = false;
+  amrex::Real lastDivEClampFrac = 0.0;
+  amrex::Real lastFullPicStepDt = -1.0;
+  bool wasStepDtTruncated = false;
+  bool swmfDtClamped_ = false;
   int dnMemory = -1;
 
   std::string logFile;
@@ -1339,6 +1347,11 @@ public:
                        amrex::Real coef = 0.5);
 
   void update_U0_E0();
+
+  void set_swmf_dt_clamped(bool in) { swmfDtClamped_ = in; }
+  bool use_physics_adaptive_dt() const;
+  void calc_fullpic_dt(amrex::Real &dtNext, bool &doImmediateCut,
+                       bool doReport);
 
   //-------------Hybrid PIC solver (kinetic ions + fluid electrons)-------------
   void smooth_moments();
