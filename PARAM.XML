@@ -920,12 +920,6 @@ this command sets useSource to false.
   <parameter name="useFixedDt" type="logical" default="F"/>
   <parameter name="dt" type="real" if="$useFixedDt"/>
   <parameter name="cfl" type="real" default="0.2" if="not $useFixedDt"/>
-  <parameter name="dtMode" type="string" input="select" default="auto" if="not $useFixedDt">
-    <option name="auto" default="T"/>
-    <option name="physics"/>
-    <option name="legacy"/>
-  </parameter>
-  <parameter name="cLightMax" type="real" min="0" default="2.0" if="not $useFixedDt"/>
 
 #TIMESTEPPING
 F                  useFixedDt
