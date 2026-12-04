@@ -64,10 +64,14 @@ void Pic::calc_fullpic_dt(Real& dtNext, bool& doImmediateCut, bool doReport) {
   }
 
   const int nPair = nLev * nSpecies;
-  // 5 values per (iLev, iSpecies):
-  //   0: maxIonSpFilt, 1: maxIonSpFallback,
-  //   2: maxUthFilt,   3: maxUthFallback, 4: hasAboveFloor
-  Vector<Real> pass1Max(5 * nPair, 0.0);
+  const int pass2Offset = 5 * nPair;
+  const int bndOffset = pass2Offset + 5;
+  // Packed MPI max buffer across Pass 1, Pass 2, and Pass 3:
+  //   [0 .. 5*nPair-1]    : per-(iLev, iSpecies) {ionFilt, ionFB, uthFilt,
+  //                         uthFB, aboveFloor}
+  //   [pass2Offset + 0..4]: {maxB, waveFilt, waveFB, waveAbove, upwindB}
+  //   [bndOffset]         : maxBndInvDt
+  Vector<Real> allMax(bndOffset + 1, 0.0);
   Vector<Real> ionMassFloors(nSpecies, 0.0);
   Real minPositiveIonMassFloor = std::numeric_limits<Real>::max();
   Real maxIonAbsQom = 0.0;
@@ -119,6 +123,8 @@ void Pic::calc_fullpic_dt(Real& dtNext, bool& doImmediateCut, bool doReport) {
     for (int i = 0; i < nSpecies; ++i) {
       const bool isIon =
           (parts[i]->get_charge() > 0.0 && parts[i]->get_mass() > 0.0);
+      if (!isIon && !doReport)
+        continue;
       const Real rhoFloor = ionMassFloors[i];
       const MultiFab& momMF = nodePlasma[i][iLev];
       auto const& ma = momMF.const_arrays();
@@ -159,41 +165,11 @@ void Pic::calc_fullpic_dt(Real& dtNext, bool& doImmediateCut, bool doReport) {
           });
 
       const int idx = iLev * nSpecies + i;
-      pass1Max[5 * idx + 0] = amrex::get<0>(red);
-      pass1Max[5 * idx + 1] = amrex::get<1>(red);
-      pass1Max[5 * idx + 2] = amrex::get<2>(red);
-      pass1Max[5 * idx + 3] = amrex::get<3>(red);
-      pass1Max[5 * idx + 4] = amrex::get<4>(red);
-    }
-  }
-
-  ParallelDescriptor::ReduceRealMax(pass1Max.data(), pass1Max.size());
-
-  if (doReport) {
-    maxUthSpecies.assign(nPair, 0.0);
-  }
-
-  Real dtIonAdv = std::numeric_limits<Real>::max();
-  for (int iLev = 0; iLev < nLev; ++iLev) {
-    Real maxIonSpeedLev = 0.0;
-    for (int i = 0; i < nSpecies; ++i) {
-      const int idx = iLev * nSpecies + i;
-      const bool useFiltered = (pass1Max[5 * idx + 4] > 0.0);
-      const Real ionSp =
-          useFiltered ? pass1Max[5 * idx + 0] : pass1Max[5 * idx + 1];
-      const Real uthSp =
-          useFiltered ? pass1Max[5 * idx + 2] : pass1Max[5 * idx + 3];
-      maxIonSpeedLev = amrex::max(maxIonSpeedLev, ionSp);
-      if (doReport) {
-        maxUthSpecies[idx] = uthSp;
-        if (!doCompact) {
-          Print() << printPrefix << std::setprecision(5) << "lev " << iLev
-                  << " Species " << i << ": max(uth) = " << uthSp << std::endl;
-        }
-      }
-    }
-    if (maxIonSpeedLev > 0.0) {
-      dtIonAdv = amrex::min(dtIonAdv, cfl * dxMin[iLev] / maxIonSpeedLev);
+      allMax[5 * idx + 0] = amrex::get<0>(red);
+      allMax[5 * idx + 1] = amrex::get<1>(red);
+      allMax[5 * idx + 2] = amrex::get<2>(red);
+      allMax[5 * idx + 3] = amrex::get<3>(red);
+      allMax[5 * idx + 4] = amrex::get<4>(red);
     }
   }
 
@@ -434,28 +410,11 @@ void Pic::calc_fullpic_dt(Real& dtNext, bool& doImmediateCut, bool doReport) {
     sumB2Vol += amrex::get<6>(redLev) * cellVol;
   }
 
-  Real pass2Max[5] = { maxBAll, maxWaveInvDtFilt, maxWaveInvDtFallback,
-                       hasWaveAboveFloor, maxUpwindBInvDt };
-  ParallelDescriptor::ReduceRealMax(pass2Max, 5);
-  maxBAll = pass2Max[0];
-  const Real maxWaveInvDt = (pass2Max[3] > 0.0) ? pass2Max[1] : pass2Max[2];
-  maxUpwindBInvDt = pass2Max[4];
-
-  Real pass2Sum[2] = { sumDB2Vol, sumB2Vol };
-  if (useTier3) {
-    ParallelDescriptor::ReduceRealSum(pass2Sum, 2);
-  }
-  sumDB2Vol = pass2Sum[0];
-  sumB2Vol = pass2Sum[1];
-
-  const Real dtIonGyro = (maxIonAbsQom > 0.0 && maxBAll > 0.0)
-                             ? thetaGyroIon / (maxIonAbsQom * maxBAll)
-                             : std::numeric_limits<Real>::max();
-  const Real dtWave = (maxWaveInvDt > 0.0) ? (Real(1.0) / maxWaveInvDt)
-                                           : std::numeric_limits<Real>::max();
-  const Real dtUpwindB = (doUpwindB && maxUpwindBInvDt > 0.0)
-                             ? (cflUpwindB / maxUpwindBInvDt)
-                             : std::numeric_limits<Real>::max();
+  allMax[pass2Offset + 0] = maxBAll;
+  allMax[pass2Offset + 1] = maxWaveInvDtFilt;
+  allMax[pass2Offset + 2] = maxWaveInvDtFallback;
+  allMax[pass2Offset + 3] = hasWaveAboveFloor;
+  allMax[pass2Offset + 4] = maxUpwindBInvDt;
 
   //----------------------------------------------------------------------
   // Pass 3: Open / inflow boundary-face injection guard (on by default).
@@ -543,9 +502,63 @@ void Pic::calc_fullpic_dt(Real& dtNext, bool& doImmediateCut, bool doReport) {
         }
       }
     }
-    ParallelDescriptor::ReduceRealMax(maxBndInvDt);
+    allMax[bndOffset] = maxBndInvDt;
   }
 
+  // Single MPI max collective for Pass 1, Pass 2, and Pass 3, plus optional
+  // Tier 3 L2 sum collective.
+  ParallelDescriptor::ReduceRealMax(allMax.data(), allMax.size());
+
+  Real pass2Sum[2] = { sumDB2Vol, sumB2Vol };
+  if (useTier3) {
+    ParallelDescriptor::ReduceRealSum(pass2Sum, 2);
+  }
+  sumDB2Vol = pass2Sum[0];
+  sumB2Vol = pass2Sum[1];
+
+  if (doReport) {
+    maxUthSpecies.assign(nPair, 0.0);
+  }
+
+  Real dtIonAdv = std::numeric_limits<Real>::max();
+  for (int iLev = 0; iLev < nLev; ++iLev) {
+    Real maxIonSpeedLev = 0.0;
+    for (int i = 0; i < nSpecies; ++i) {
+      const int idx = iLev * nSpecies + i;
+      const bool useFiltered = (allMax[5 * idx + 4] > 0.0);
+      const Real ionSp =
+          useFiltered ? allMax[5 * idx + 0] : allMax[5 * idx + 1];
+      const Real uthSp =
+          useFiltered ? allMax[5 * idx + 2] : allMax[5 * idx + 3];
+      maxIonSpeedLev = amrex::max(maxIonSpeedLev, ionSp);
+      if (doReport) {
+        maxUthSpecies[idx] = uthSp;
+        if (!doCompact) {
+          Print() << printPrefix << std::setprecision(5) << "lev " << iLev
+                  << " Species " << i << ": max(uth) = " << uthSp << std::endl;
+        }
+      }
+    }
+    if (maxIonSpeedLev > 0.0) {
+      dtIonAdv = amrex::min(dtIonAdv, cfl * dxMin[iLev] / maxIonSpeedLev);
+    }
+  }
+
+  maxBAll = allMax[pass2Offset + 0];
+  const Real maxWaveInvDt = (allMax[pass2Offset + 3] > 0.0)
+                                ? allMax[pass2Offset + 1]
+                                : allMax[pass2Offset + 2];
+  maxUpwindBInvDt = allMax[pass2Offset + 4];
+  maxBndInvDt = allMax[bndOffset];
+
+  const Real dtIonGyro = (maxIonAbsQom > 0.0 && maxBAll > 0.0)
+                             ? thetaGyroIon / (maxIonAbsQom * maxBAll)
+                             : std::numeric_limits<Real>::max();
+  const Real dtWave = (maxWaveInvDt > 0.0) ? (Real(1.0) / maxWaveInvDt)
+                                           : std::numeric_limits<Real>::max();
+  const Real dtUpwindB = (doUpwindB && maxUpwindBInvDt > 0.0)
+                             ? (cflUpwindB / maxUpwindBInvDt)
+                             : std::numeric_limits<Real>::max();
   const Real dtBnd = (maxBndInvDt > 0.0) ? (cflBnd / maxBndInvDt)
                                          : std::numeric_limits<Real>::max();
 
