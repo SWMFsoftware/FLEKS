@@ -794,6 +794,107 @@ void Pic::fill_new_center_B(bool fillAll, const int iLevFill) {
 }
 
 //==========================================================
+// Subtract curl((1 - W(r)) A0) from initial B1 in standalone #DIPOLE runs
+// with outer inflow/wave boundaries so B_total = B_sw at the inflow face while
+// keeping div(B1) = 0 to machine precision and leaving the inner magnetosphere
+// (r <= rIn) intact.
+void Pic::shield_initial_dipole_B(const int iLev) {
+  if (fi->is_init_from_swmf() || !use_intrinsic_B() ||
+      !intrinsicB_->use_dipole() ||
+      (!bcField.has(FieldBC::inflow) && !bcField.has(FieldBC::wave)))
+    return;
+
+  const B0Params b0p = intrinsicB_->get_params();
+  const int activeDim = (b0p.isLine2D || nDim == 2) ? 2 : nDim;
+
+  const auto plo = Geom(iLev).ProbLoArray();
+  const auto phi = Geom(iLev).ProbHiArray();
+  const auto dx = Geom(iLev).CellSizeArray();
+
+  Real dInflow = std::numeric_limits<Real>::max();
+  Real dxMax = 0.0;
+  bool hasInflowOnActiveDim = false;
+  for (int d = 0; d < activeDim; ++d) {
+    dxMax = std::max(dxMax, dx[d]);
+    if (bcField.face(d, 0) == FieldBC::inflow ||
+        bcField.face(d, 0) == FieldBC::wave) {
+      hasInflowOnActiveDim = true;
+      dInflow = std::min(dInflow, b0p.center[d] - plo[d]);
+    }
+    if (bcField.face(d, 1) == FieldBC::inflow ||
+        bcField.face(d, 1) == FieldBC::wave) {
+      hasInflowOnActiveDim = true;
+      dInflow = std::min(dInflow, phi[d] - b0p.center[d]);
+    }
+  }
+  if (!hasInflowOnActiveDim || dInflow <= Real(0.0))
+    return;
+
+  const Real rBodySafe =
+      (use_body() ? get_body_radius() : Real(0.0)) + Real(2.0) * dxMax;
+  const Real rOut = std::min(Real(0.85) * dInflow, dInflow - Real(2.0) * dxMax);
+  const Real rIn = std::max(rBodySafe, Real(0.5) * rOut);
+  if (rOut <= rIn + dxMax)
+    return;
+
+  MultiFab nodeA(node_box_array(iLev), DistributionMap(iLev), nDim3,
+                 centerB[iLev].nGrow() + 1);
+  MultiFab dB(boxArray(iLev), DistributionMap(iLev), nDim3,
+              centerB[iLev].nGrow());
+
+  const Real invSpan = Real(1.0) / (rOut - rIn);
+  parallel_for_mf_omp(
+      nodeA, [](const MFIter& mfi) { return mfi.fabbox(); },
+      [&](const MFIter& mfi) {
+        const Array4<Real>& arrA = nodeA[mfi].array();
+        return [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+          const Real x = plo[ix_] + i * dx[ix_];
+          const Real y = (activeDim > 1) ? (plo[iy_] + j * dx[iy_]) : Real(0.0);
+#if (AMREX_SPACEDIM > 2)
+          const Real z =
+              (activeDim > 2) ? (plo[iz_] + k * dx[iz_]) : b0p.center[2];
+#else
+          const Real z = b0p.center[2];
+#endif
+          const Real xc = x - b0p.center[0];
+          const Real yc = (activeDim > 1) ? (y - b0p.center[1]) : Real(0.0);
+          const Real zc = (activeDim > 2) ? (z - b0p.center[2]) : Real(0.0);
+          const Real r = std::sqrt(xc * xc + yc * yc + zc * zc);
+
+          Real oneMinusW = Real(0.0);
+          if (r >= rOut) {
+            oneMinusW = Real(1.0);
+          } else if (r > rIn) {
+            const Real s = (r - rIn) * invSpan;
+            oneMinusW =
+                s * s * s * (Real(10.0) - s * (Real(15.0) - Real(6.0) * s));
+          }
+
+          Real a0[3] = { 0.0, 0.0, 0.0 };
+          if (oneMinusW > Real(0.0)) {
+            eval_dipole_a_dev(b0p, x, y, z, a0);
+          }
+          arrA(i, j, k, ix_) = oneMinusW * a0[0];
+          arrA(i, j, k, iy_) = oneMinusW * a0[1];
+          arrA(i, j, k, iz_) = oneMinusW * a0[2];
+        };
+      });
+
+  curl_node_to_center(nodeA, dB, Geom(iLev).InvCellSize());
+  MultiFab::Saxpy(centerB[iLev], Real(-1.0), dB, 0, 0, nDim3, 0);
+
+  const int ngNode = std::min(nodeB[iLev].nGrow(), std::max(0, dB.nGrow() - 1));
+  MultiFab dBNode(node_box_array(iLev), DistributionMap(iLev), nDim3, ngNode);
+  average_center_to_node(dB, dBNode);
+  MultiFab::Saxpy(nodeB[iLev], Real(-1.0), dBNode, 0, 0, nDim3, 0);
+
+  if (ParallelDescriptor::IOProcessor()) {
+    Print() << printPrefix << "shielded initial dipole B0 over r in [" << rIn
+            << ", " << rOut << "] (dInflow = " << dInflow << ")\n";
+  }
+}
+
+//==========================================================
 void Pic::fill_E_B_fields(bool fillAll) {
   // The levels are filled one after the other: a refined level is
   // interpolated from the coarser one, and next to a non-periodic boundary
@@ -806,6 +907,9 @@ void Pic::fill_E_B_fields(bool fillAll) {
   fill_new_center_B(fillAll, 0);
 
   fill_intrinsic_B();
+  if (fillAll) {
+    shield_initial_dipole_B(0);
+  }
 
   nodeE[0].FillBoundary(Geom(0).periodicity());
   nodeB[0].FillBoundary(Geom(0).periodicity());

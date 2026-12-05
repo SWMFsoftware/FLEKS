@@ -1,0 +1,197 @@
+#DESCRIPTION
+2D line dipole (#DIPOLE line2d) with tilted 45-degree solar wind inflow on +x
+and open/outflow boundaries on -x and +/-y. Verifies divergence-free initial
+dipole shielding (B_total = B_sw near inflow faces at t = 0 with div(B1) = 0,
+inner magnetosphere intact, and clean unrotated 45-degree upstream IMF on both
+quasi-perpendicular y > 0 and quasi-parallel y < 0 flanks after t = 10 s).
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-6.0                    xMin   [code units: 1 unit = 1 R_E]
+ 6.0                    xMax
+-6.0                    yMin
+ 6.0                    yMax
+-0.125                  zMin
+ 0.125                  zMax
+
+#NCELL
+48                      nCellX
+48                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+F                       isPeriodicY
+T                       isPeriodicZ
+
+#PLANETRADIUS
+6.378e6                 radius [m]
+
+#NORMALIZATION
+6.378e6                 lNormSI [m] (1 R_E)
+3.0e6                   uNormSI [m/s] (c = 3000 km/s)
+
+#DIPOLE
+-194.375                strength [nT] at rRef (scaled Earth s = 0.25)
+0.0                     theta [deg] from +y towards -x
+0.0                     phi [deg] (unused for line2d)
+6.378e6                 rRef [m] (1 R_E)
+line2d                  dipoleType
+
+#BODY
+sphere                  type
+1.25                    radius [code units = R_E]
+0.0                     center x
+0.0                     center y
+0.0                     center z
+
+#BODYBOUNDARY
+ambipolar               particleBoundary
+linetied                fieldBoundary
+
+#FIELDSOLVER
+implicit
+
+#EFIELDSOLVER
+1.0e-6                  EFieldTol
+200                     EFieldIter
+amrex                   solverType
+auto                    precondType
+
+#DIVE
+T                       doCorrectDivE
+1                       nDivECorrection
+amrex                   solverType
+jacobi                  precondType
+
+#DISCRETIZATION
+0.51                    theta
+0.1                     ratioDivC2C
+
+#COMOVING
+T                       solveFieldInCoMov
+3                       nSmoothBackGroundU
+
+#UPWINDE
+T                       useUpwindE
+1                       limiterThetaE
+
+#UPWINDB
+T                       useUpwindB
+1                       limiterThetaB
+curl                    typeUpwindB
+
+#SMOOTHJ
+T                       doSmoothJ
+2                       nSmoothJ
+0.5                     coefSmoothJ
+
+#RESAMPLING
+T                       doReSampling
+0.8                     reSamplingLowLimit
+1.8                     reSamplingHighLimit
+9.0                     maxWeightRatio
+
+#VACUUM
+1.0e-2                  vacuum [amu/cc]
+
+#FIELDBOXBOUNDARY
+outflow                 x-
+inflow                  x+
+outflow                 y-
+outflow                 y+
+periodic                z-
+periodic                z+
+
+#PARTICLEBOXBOUNDARY
+open                    x-
+coupled                 x+
+open                    y-
+open                    y+
+periodic                z-
+periodic                z+
+
+#PLASMA
+2                       nSpecies
+1.0                     mass           Species 0: ions (H+)
+1.0                     charge
+0.04                    mass           Species 1: electrons (mi/me = 25)
+-1.0                    charge
+
+#BODYRESERVOIR
+1.0205e7                outerRadius [m]  (1.60 R_E, ~1.4 cells outside R_body at dx=0.25)
+2.0                     nFloor [/cc]     Species 0: H+
+4.0e5                   T [K]
+0.0                     nFloor [/cc]     Species 1: e- (auto charge-balanced)
+4.0e5                   T [K]
+0.0                     innerRadius
+0.0                     tau
+0                       targetPPC
+isotropic               velocityMode
+
+#INFLOW
+3.0                     rho [/cc]
+-440.63821553149216     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+1.2008e5                T [K]
+3.0                     rho [/cc]
+-440.63821553149216     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+2.4017e5                T [K]
+
+#UNIFORMSTATE
+3.0                     rho [/cc]
+-440.63821553149216     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+1.2008e5                T [K]
+3.0                     rho [/cc]
+-440.63821553149216     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+2.4017e5                T [K]
+3.53553e-9              bx [T]         45 deg southward IMF, |B| = 5 nT
+-3.53553e-9             by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+-1.55789e-3             ez [V/m]       -ux * By
+
+#TIMESTEPPING
+T                       useFixedDt
+0.2                     dt [s]
+
+#MONITOR
+10                      dnReport
+100                     dnReportLB
+T                       doCompact
+
+#PARTICLES
+2                       npcelx
+2                       npcely
+1                       npcelz
+
+#SAVELOG
+5                       dnSavePic
+5                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var ascii planet    plotString
+-1                      dn
+10.0                    dt
+1                       dx
+B0x B0y B0z Bx By Bz Ex Ey Ez rhoS0 body   plotVar
+
+#STOP
+-1                      MaxIter
+10.0                    TimeMax [s]

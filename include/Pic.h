@@ -1112,6 +1112,7 @@ public:
 
   void fill_new_node_B(bool fillAll, int iLevFill);
   void fill_new_center_B(bool fillAll, int iLevFill);
+  void shield_initial_dipole_B(int iLev);
 
   void fill_particles();
 
