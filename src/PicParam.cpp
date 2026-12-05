@@ -1402,6 +1402,13 @@ void Pic::post_process_param() {
     if (hasEFieldSolver_)
       Abort("Invalid command: #EFIELDSOLVER is only valid for implicit full "
             "PIC (#FIELDSOLVER implicit).");
+  } else if (fsolver.coefDiff > 0.0 && tc &&
+             tc->get_dt_mode() == TimeCtr::AdaptiveDtMode::Physics &&
+             tc->get_cfl() > 0.0) {
+    Print() << "  Warning: physics adaptive dt assumes ratioDivC2C == 0; "
+               "nonzero ratioDivC2C ("
+            << fsolver.coefDiff
+            << ") introduces electrostatic cooling at large c'*dt/dx.\n";
   }
 
   if (fieldSolverMode != PicSolverMode::Hybrid) {

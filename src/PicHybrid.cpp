@@ -155,38 +155,6 @@ polytropic_closure(const Real rho, const Real p0, const Real invRho0,
   return (rho > 0) ? p0 * std::pow(rho * invRho0, gamma) : 0.0;
 }
 
-// True when node (i,j,k) is a corner of at least one active (in-level,
-// uncovered, outside-body) cell on this level.
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool touches_active_cell(
-    const Array4<int const>& cStat, const int i, const int j, const int k,
-    const bool hasBody, const bool hasFiner) noexcept {
-  const int kmin = (nDim > 2) ? k - 1 : k;
-  const int jmin = (nDim > 1) ? j - 1 : j;
-  for (int kk = kmin; kk <= k; ++kk) {
-    for (int jj = jmin; jj <= j; ++jj) {
-      for (int ii = i - 1; ii <= i; ++ii) {
-        const int st = cStat(ii, jj, kk);
-        if (!bit::is_lev_boundary(st) && !(hasBody && bit::is_body(st)) &&
-            !(hasFiner && bit::is_refined(st))) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-// True when node (i,j,k) lies outside #BODY and touches at least one active
-// (in-level, uncovered, outside-body) cell on this level.
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool is_active_cfl_node(
-    const Array4<int const>& cStat, const Array4<int const>& nStat, const int i,
-    const int j, const int k, const bool hasBody,
-    const bool hasFiner) noexcept {
-  if (hasBody && bit::is_body(nStat(i, j, k)))
-    return false;
-  return touches_active_cell(cStat, i, j, k, hasBody, hasFiner);
-}
-
 // Minimum positive stage density rho_q(hstep) encountered by assemble_ohm_E
 // across all stages of a hybrid step. Returns numeric_limits<Real>::max() when
 // every active stage has rho_q <= 0.

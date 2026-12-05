@@ -611,10 +611,17 @@ Real Particles<NStructReal, NStructInt>::sum_moments(
 
 template <int NStructReal, int NStructInt>
 Real Particles<NStructReal, NStructInt>::calc_max_thermal_velocity(
-    MultiFab& momentsMF) {
+    const MultiFab& momentsMF, bool isFluidMoments, bool includeBulk) const {
 
   constexpr Real c1over3 = 1.0 / 3.0;
   auto const& ma = momentsMF.const_arrays();
+  const int iRho = iRho_;
+  const int iUx = iUx_;
+  const int iUy = iUy_;
+  const int iUz = iUz_;
+  const int iPxx = iPxx_;
+  const int iPyy = iPyy_;
+  const int iPzz = iPzz_;
 
   Real uthSq3Max =
       ParReduce(TypeList<ReduceOpMax>{}, TypeList<Real>{}, momentsMF,
@@ -622,11 +629,22 @@ Real Particles<NStructReal, NStructInt>::calc_max_thermal_velocity(
                 [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
                     noexcept -> GpuTuple<Real> {
                       Array4<Real const> const& arr = ma[nb];
-                      Real rho = arr(i, j, k, iRho_);
-                      if (rho == 0)
-                        return 0.0;
-                      Real p3 = arr(i, j, k, iPxx_) + arr(i, j, k, iPyy_) +
-                                arr(i, j, k, iPzz_);
+                      Real rho = arr(i, j, k, iRho);
+                      if (isFluidMoments) {
+                        if (rho <= 0.0)
+                          return 0.0;
+                      } else {
+                        if (rho == 0.0)
+                          return 0.0;
+                      }
+                      Real p3 = arr(i, j, k, iPxx) + arr(i, j, k, iPyy) +
+                                arr(i, j, k, iPzz);
+                      if (isFluidMoments && includeBulk) {
+                        const Real mx = arr(i, j, k, iUx);
+                        const Real my = arr(i, j, k, iUy);
+                        const Real mz = arr(i, j, k, iUz);
+                        p3 += (mx * mx + my * my + mz * mz) / rho;
+                      }
                       Real uthSq3 = p3 / rho;
                       return (uthSq3 > 0.0) ? uthSq3 : 0.0;
                     });
@@ -680,5 +698,6 @@ template std::array<Real, 5> PicParticles::total_moments(bool);
 template Real PicParticles::sum_moments(Vector<MultiFab>&, Vector<MultiFab>&,
                                         Real);
 template void PicParticles::fold_wall_ghost_nodes(MultiFab&, int, bool);
-template Real PicParticles::calc_max_thermal_velocity(MultiFab&);
+template Real PicParticles::calc_max_thermal_velocity(const MultiFab&, bool,
+                                                      bool) const;
 template void PicParticles::convert_to_fluid_moments(Vector<MultiFab>&);

@@ -1,0 +1,130 @@
+#DESCRIPTION
+2D magnetized semi-implicit full-PIC test with a tenuous hot-electron cavity
+(v_th,e > c') using explicit legacy thermal-speed timestep control.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+0.0                     xMin
+32.0                    xMax
+0.0                     yMin
+16.0                    yMax
+-0.5                    zMin
+0.5                     zMax
+
+#NCELL
+32                      nCellX
+16                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#FIELDBOXBOUNDARY
+conducting              x-
+conducting              x+
+periodic                y-
+periodic                y+
+periodic                z-
+periodic                z+
+
+#PARTICLEBOXBOUNDARY
+reflect                 x-
+reflect                 x+
+periodic                y-
+periodic                y+
+periodic                z-
+periodic                z+
+
+#FIELDSOLVER
+implicit
+
+#DISCRETIZATION
+0.51                    theta
+0.0                     ratioDivC2C
+
+#EFIELDSOLVER
+1.0e-6                  tol
+100                     nIter
+amrex                   solverType
+auto                    precondType
+
+#DIVE
+F                       doCorrectDivE
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: H+
+1.0                     charge
+0.04                    mass        Species 1: e- (mi/me = 25)
+-1.0                    charge
+
+#VACUUM
+1.0e-4                  vacuum [amu/cc]
+
+#SHOCKPOSITION
+16.0                    shockPosition
+0.0                     shockSlope
+
+#SHOCKTUBE
+5.0                     LeftState rho [/cc]   Species 0: H+
+0.0                     LeftState ux [km/s]
+0.0                     LeftState uy [km/s]
+0.0                     LeftState uz [km/s]
+0.0005                  LeftState p [nPa]
+5.0                     LeftState rho [/cc]   Species 1: e-
+0.0                     LeftState ux [km/s]
+0.0                     LeftState uy [km/s]
+0.0                     LeftState uz [km/s]
+0.15                    LeftState p [nPa]
+0.0                     LeftState Bx [nT]
+0.0                     LeftState By [nT]
+20.0                    LeftState Bz [nT]
+0.05                    RightState rho [/cc]  Species 0: H+ (tenuous cavity)
+0.0                     RightState ux [km/s]
+0.0                     RightState uy [km/s]
+0.0                     RightState uz [km/s]
+0.0005                  RightState p [nPa]
+0.05                    RightState rho [/cc]  Species 1: e- (v_th,e > c')
+0.0                     RightState ux [km/s]
+0.0                     RightState uy [km/s]
+0.0                     RightState uz [km/s]
+0.15                    RightState p [nPa]
+0.0                     RightState Bx [nT]
+0.0                     RightState By [nT]
+20.0                    RightState Bz [nT]
+
+#TIMESTEPPING
+F                       useFixedDt
+0.3                     cfl
+legacy                  dtMode
+
+#NORMALIZATION
+1.0e5                   lNormSI
+2.0e6                   uNormSI
+
+#PARTICLES
+16                      npcelx
+16                      npcely
+1                       npcelz
+
+#MONITOR
+10                      dnReport
+100                     dnReportLB
+T                       doCompact
+
+#SAVELOG
+1                       dnSavePic
+10                      dnSavePT
+
+#STOP
+-1                      MaxIter
+0.8                     TimeMax

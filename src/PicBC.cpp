@@ -693,7 +693,8 @@ void Pic::apply_absorbing_wall(const iMultiFab& status, MultiFab& mf,
 
   AbsorbWeights weights;
   for (int d = 0; d < nDim; ++d) {
-    const Real drive0 = csFixed * dt / dx[d];
+    const Real drive0 =
+        amrex::min(csFixed * dt / dx[d], static_cast<Real>(1.0));
     weights.decay[d] = (1.0 - drive0) / (1.0 + drive0);
     weights.drive[d] = 2.0 * drive0 / (1.0 + drive0);
   }
@@ -2283,12 +2284,17 @@ void Pic::apply_body_E_ionosphere(amrex::MultiFab& mf, const int iLev) {
 //==========================================================
 void Pic::warn_absorb_cfl() {
   const Real cs = (absorbCharSpeed > 0.0) ? absorbCharSpeed : 1.0;
-  const Real* dx = Geom(0).CellSize();
   Real cfl = 0.0;
-  for (int d = 0; d < nDim; ++d) {
-    if (bcField.face(d, 0) == FieldBC::absorb ||
-        bcField.face(d, 1) == FieldBC::absorb)
-      cfl = std::max(cfl, cs * tc->get_dt() / dx[d]);
+  for (int iLev = 0; iLev < n_lev(); ++iLev) {
+    const Real* dx = Geom(iLev).CellSize();
+    const Box& domBox = Geom(iLev).Domain();
+    for (int d = 0; d < nDim; ++d) {
+      if (domBox.length(d) < 2)
+        continue;
+      if (bcField.face(d, 0) == FieldBC::absorb ||
+          bcField.face(d, 1) == FieldBC::absorb)
+        cfl = std::max(cfl, cs * tc->get_dt() / dx[d]);
+    }
   }
   if (cfl <= 1.0)
     return;

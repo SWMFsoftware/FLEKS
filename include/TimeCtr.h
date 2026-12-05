@@ -1,6 +1,8 @@
 #ifndef _TIMECTR_H_
 #define _TIMECTR_H_
 
+#include <algorithm>
+#include <cctype>
 #include <math.h>
 #include <string>
 
@@ -61,6 +63,9 @@ public:
 };
 
 class TimeCtr {
+public:
+  enum class AdaptiveDtMode { Auto, Physics, Legacy };
+
 private:
   amrex::Real timeNowSI;
   amrex::Real dtSI, dtMaxSI;
@@ -70,6 +75,8 @@ private:
   amrex::Real dummyDtSI;
 
   amrex::Real cfl;
+  AdaptiveDtMode dtMode = AdaptiveDtMode::Auto;
+  amrex::Real cLightMax = 2.0;
 
   amrex::Real si2no;
   amrex::Real no2si;
@@ -154,6 +161,33 @@ public:
 
   void set_cfl(amrex::Real in) { cfl = in; }
   amrex::Real get_cfl() { return cfl; }
+
+  void set_dt_mode(const std::string &modeIn) {
+    std::string mode = modeIn;
+    std::transform(mode.begin(), mode.end(), mode.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    if (mode == "auto") {
+      dtMode = AdaptiveDtMode::Auto;
+    } else if (mode == "physics") {
+      dtMode = AdaptiveDtMode::Physics;
+    } else if (mode == "legacy") {
+      dtMode = AdaptiveDtMode::Legacy;
+    } else {
+      amrex::Abort("Invalid #TIMESTEPPING dtMode: " + modeIn +
+                   " (expected auto, physics, or legacy).");
+    }
+  }
+  AdaptiveDtMode get_dt_mode() const { return dtMode; }
+
+  void set_c_light_max(amrex::Real in) {
+    if (in <= 0.0) {
+      amrex::Abort("Invalid #TIMESTEPPING cLightMax: must be > 0.");
+    }
+    cLightMax = in;
+  }
+  amrex::Real get_c_light_max() const { return cLightMax; }
+
+  bool is_dt_limited() const { return isDtLimited; }
 
   void update(amrex::Real timeLimit = -1.0);
 

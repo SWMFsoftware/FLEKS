@@ -33,6 +33,8 @@ void Pic::divE_correction() {
     logEntries.reserve(nDivECorrection);
   }
 
+  Long clampCounts[2] = { 0, 0 };
+
   for (int iIter = 0; iIter < nDivECorrection; iIter++) {
 
     sum_to_center(true);
@@ -49,8 +51,23 @@ void Pic::divE_correction() {
                              divESolver.get_achieved_error() });
     }
 
-    divE_correct_particle_position();
+    if (iIter == 0) {
+      for (int iLev = 0; iLev < n_lev(); ++iLev) {
+        for (int i = 0; i < nSpecies; ++i) {
+          parts[i]->divE_correct_position(centerPhi, iLev, &clampCounts[0],
+                                          &clampCounts[1]);
+        }
+      }
+    } else {
+      divE_correct_particle_position();
+    }
   }
+
+  ParallelDescriptor::ReduceLongSum(clampCounts, 2);
+  lastDivEClampFrac = (clampCounts[1] > 0)
+                          ? static_cast<Real>(clampCounts[0]) /
+                                static_cast<Real>(clampCounts[1])
+                          : 0.0;
 
   if (doReport && useCompactDivELog && !logEntries.empty()) {
     int totalMatVec = 0;
@@ -425,6 +442,8 @@ void Pic::amr_divE_correction() {
     logEntries.reserve(nDivECorrection * (finestLevel() + 1));
   }
 
+  Long clampCounts[2] = { 0, 0 };
+
   for (int iIter = 0; iIter < nDivECorrection; iIter++) {
     for (int iLev = finestLevel(); iLev >= 0; iLev--) {
       sum_to_center_amr(true, iLev);
@@ -444,7 +463,12 @@ void Pic::amr_divE_correction() {
       }
 
       for (int i = 0; i < nSpecies; ++i) {
-        parts[i]->divE_correct_position(centerPhi, iLev);
+        if (iIter == 0) {
+          parts[i]->divE_correct_position(centerPhi, iLev, &clampCounts[0],
+                                          &clampCounts[1]);
+        } else {
+          parts[i]->divE_correct_position(centerPhi, iLev);
+        }
       }
       if (finestLevel() > 0) {
         for (int i = 0; i < nSpecies; ++i) {
@@ -453,6 +477,12 @@ void Pic::amr_divE_correction() {
       }
     }
   }
+
+  ParallelDescriptor::ReduceLongSum(clampCounts, 2);
+  lastDivEClampFrac = (clampCounts[1] > 0)
+                          ? static_cast<Real>(clampCounts[0]) /
+                                static_cast<Real>(clampCounts[1])
+                          : 0.0;
 
   if (doReport && useCompactDivELog && !logEntries.empty()) {
     int totalMatVec = 0;

@@ -629,7 +629,8 @@ void Particles<NStructReal, NStructInt>::neutral_mover(Real dt) {
 
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::divE_correct_position(
-    const amrex::Vector<MultiFab>& phiMF, int iLev) {
+    const amrex::Vector<MultiFab>& phiMF, int iLev, amrex::Long* nClampedOut,
+    amrex::Long* nCheckedOut) {
   timing_func("Pts:divE_correct_position");
 
   const Real sign = charge / fabs(charge);
@@ -664,6 +665,10 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
                            cell_status(iLev)[mfi].const_array() };
       });
 
+  const bool countClamps = (nClampedOut != nullptr || nCheckedOut != nullptr);
+  std::atomic<amrex::Long> nClampedTot{ 0 };
+  std::atomic<amrex::Long> nCheckedTot{ 0 };
+
   parallel_for_cell_tiles(*this, iLev, [&](const auto& item, int /*ord*/) {
     const auto& ctx = fabTable[item.grid];
     const Array4<Real const>& phiArr = ctx.phiArr;
@@ -671,6 +676,8 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
     const ActiveRegionBox& ab = ctx.ab;
 
     AoS& particles = item.ptile->GetArrayOfStructs();
+    amrex::Long tileClamped = 0;
+    amrex::Long tileChecked = 0;
 
     for (auto& p : particles) {
       if (p.id() == -1 || is_outside_active_region(p, status, ab)) {
@@ -795,7 +802,13 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
           }
         }
 
+        if (countClamps) {
+          ++tileChecked;
+        }
         if (eps_D_dot_invDx_Max > epsLimit) {
+          if (countClamps) {
+            ++tileClamped;
+          }
           // If eps_D is too large, the underlying assumption of the particle
           // correction method will be not valid. Comparing each exp_D
           // component instead of the length dl saves the computational time.
@@ -848,7 +861,17 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
         }
       }
     } // for p
+    if (countClamps) {
+      nClampedTot.fetch_add(tileClamped, std::memory_order_relaxed);
+      nCheckedTot.fetch_add(tileChecked, std::memory_order_relaxed);
+    }
   });
+  if (nClampedOut) {
+    *nClampedOut += nClampedTot.load(std::memory_order_relaxed);
+  }
+  if (nCheckedOut) {
+    *nCheckedOut += nCheckedTot.load(std::memory_order_relaxed);
+  }
 }
 
 //==========================================================
@@ -865,7 +888,8 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
       const Vector<MultiFab>&, const Vector<MultiFab>&,                        \
       const Vector<MultiFab>&, Real, Real, int, Vector<MultiFab>*, bool);      \
   template void T::neutral_mover(Real);                                        \
-  template void T::divE_correct_position(const Vector<MultiFab>&, int);
+  template void T::divE_correct_position(const Vector<MultiFab>&, int,         \
+                                         amrex::Long*, amrex::Long*);
 
 INSTANTIATE_PARTICLES_MOVER(PicParticles)
 #undef INSTANTIATE_PARTICLES_MOVER
