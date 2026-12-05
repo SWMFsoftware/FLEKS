@@ -305,6 +305,18 @@ def validate_log(pic_diags=None, test_name=None):
             if not math.isfinite(entry.get(key, 0.0)):
                 return False, f"Non-finite {key} (NaN/Inf)"
 
+    if test_name == "intrinsic_field_line2d_inflow":
+        e0, e1 = pic_diags[0]["Etot"], pic_diags[-1]["Etot"]
+        ee0 = max(pic_diags[0]["Ee"], 1e-6)
+        max_ee = max(e["Ee"] for e in pic_diags)
+        if e0 <= 0.0 or abs(e1 - e0) > 0.05 * abs(e0):
+            return False, (f"Etot drifted from {e0:.4e} to {e1:.4e} "
+                           "(> 5% limit)")
+        if max_ee > 50.0 * ee0 + 1.0:
+            return False, f"Electric energy Ee grew excessively to {max_ee:.3e}"
+        return True, (f"Passed (energies finite, Etot {e0:.3e}->{e1:.3e}, "
+                      f"max Ee={max_ee:.3e})")
+
     b0, b1 = pic_diags[0]["Eb"], pic_diags[-1]["Eb"]
     logger.debug("    Eb %.6e -> %.6e", b0, b1)
     if abs(b0) > 0 and abs(b1 - b0) > STATIC_TOL * abs(b0):
@@ -363,6 +375,13 @@ def validate_plot(test_name):
                                "intrinsic field must not evolve")
 
     # -- 3. total == B0 ------------------------------------------------------
+    # On the inflow deck (#SOLVEEM T, 45 deg IMF), B1 is non-zero; verify
+    # shielded t = 0 initialization and clean unrotated t = 10 s upstream IMF.
+    if test_name == "intrinsic_field_line2d_inflow":
+        if fcols is None:
+            return False, "Missing initial t = 0 plot frame for line2d_inflow"
+        return _check_line2d_inflow(cols, rows, fcols, frows)
+
     # On a 'conducting' surface the total field is deliberately NOT B0: the
     # evolved field picks up exactly the normal component that cancels B0, so
     # the shell is excluded here and checked separately below.
@@ -759,3 +778,119 @@ def _check_superposition(cols, rows, first_cols=None):
 
     return _compare_regions(cols, rows, reference, ANALYTIC_TOL,
                             "dipole + crustal superposition")
+
+
+def _check_line2d_inflow(cols, rows, fcols, frows):
+    """Verify divergence-free t = 0 dipole shielding and unrotated 45-deg upstream IMF."""
+    bx_sw = 3.53553
+    by_sw = -3.53553
+    b_eq = -194.375
+    r_ref = 1.0
+
+    # 1. t = 0 analytic B0, exterior shielding (B_total = B_sw), interior B0 intact
+    b0_errs = []
+    up_err_t0 = 0.0
+    n_up_t0 = 0
+    in_err_t0 = 0.0
+    n_in_t0 = 0
+    for i in range(len(frows)):
+        x, y, _ = _xyz(fcols, i)
+        r = math.hypot(x, y)
+        b0 = _field(fcols, "B0", i)
+        btot = _field(fcols, "B", i)
+        if 1.4 <= r <= 5.5:
+            m = b_eq * r_ref * r_ref
+            r2 = x * x + y * y
+            b0x_an = (2.0 * m * y * x / r2) / r2
+            b0y_an = (2.0 * m * y * y / r2 - m) / r2
+            scale = abs(b_eq) * (r_ref / r) ** 2
+            b0_errs.append(_mag((b0[0] - b0x_an, b0[1] - b0y_an, b0[2])) / scale)
+        if x >= 5.35 and abs(y) <= 5.5:
+            up_err_t0 = max(up_err_t0, abs(btot[0] - bx_sw), abs(btot[1] - by_sw))
+            n_up_t0 += 1
+        if 1.5 <= r <= 2.25:
+            exp_x = b0[0] + bx_sw
+            exp_y = b0[1] + by_sw
+            in_err_t0 = max(in_err_t0, abs(btot[0] - exp_x), abs(btot[1] - exp_y))
+            n_in_t0 += 1
+
+    if not b0_errs or n_up_t0 == 0 or n_in_t0 == 0:
+        return False, "Missing expected points in t = 0 comparison zones"
+    b0_errs.sort()
+    b0_med = b0_errs[len(b0_errs) // 2]
+    if b0_med > ANALYTIC_TOL:
+        return False, f"t=0 B0 mismatch vs analytic line2d (med err {b0_med:.3e})"
+    if up_err_t0 > 0.05:
+        return False, f"t=0 upstream not shielded to B_sw: max err = {up_err_t0:.3f} nT"
+    if in_err_t0 > 0.05:
+        return False, f"t=0 inner dipole modified inside rIn: max err = {in_err_t0:.3f} nT"
+
+    # 2. Discrete divergence of shielded B1 = B_total - B0 at t = 0
+    dx = _grid_spacing(fcols)
+    xs_u = sorted({round(fcols["X"][i], 6) for i in range(len(frows))})
+    ys_u = sorted({round(fcols["Y"][i], 6) for i in range(len(frows))})
+    x_idx = {xv: k for k, xv in enumerate(xs_u)}
+    y_idx = {yv: k for k, yv in enumerate(ys_u)}
+    grid_b1 = {}
+    for i in range(len(frows)):
+        ix = x_idx[round(fcols["X"][i], 6)]
+        iy = y_idx[round(fcols["Y"][i], 6)]
+        grid_b1[(ix, iy)] = (
+            fcols["X"][i], fcols["Y"][i],
+            fcols["BX"][i] - fcols["B0X"][i],
+            fcols["BY"][i] - fcols["B0Y"][i],
+        )
+    max_div_box = 0.0
+    n_div = 0
+    b_sw_mag = math.hypot(bx_sw, by_sw)
+    for (ix, iy), (x, y, bx00, by00) in grid_b1.items():
+        if math.hypot(x, y) < 1.75:
+            continue
+        if abs(x) >= 5.5 or abs(y) >= 5.5:
+            continue
+        p10 = grid_b1.get((ix + 1, iy))
+        p01 = grid_b1.get((ix, iy + 1))
+        p11 = grid_b1.get((ix + 1, iy + 1))
+        if not (p10 and p01 and p11):
+            continue
+        div_box = (
+            (p11[2] + p10[2] - p01[2] - bx00) +
+            (p11[3] + p01[3] - p10[3] - by00)
+        ) / (2.0 * dx)
+        max_div_box = max(max_div_box, abs(div_box) * dx / b_sw_mag)
+        n_div += 1
+    logger.debug(
+        "    line2d_inflow t=0: up_err=%.3e nT, in_err=%.3e nT, div_box*dx/Bsw=%.3e (n=%d)",
+        up_err_t0, in_err_t0, max_div_box, n_div,
+    )
+    if n_div == 0 or max_div_box > 1e-3:
+        return False, (f"t=0 shielded B1 discrete divergence too large: "
+                       f"{max_div_box:.3e} (n={n_div})")
+
+    # 3. t = 10 s upstream IMF stays unrotated (-45 deg) on both y > 0 and y < 0
+    max_bx_err = 0.0
+    max_by_err = 0.0
+    max_ang_err = 0.0
+    n_up = 0
+    for i in range(len(rows)):
+        x, y, _ = _xyz(cols, i)
+        if 4.2 <= x <= 5.9 and 3.0 <= abs(y) <= 5.5:
+            bx = cols["BX"][i]
+            by = cols["BY"][i]
+            ang = math.degrees(math.atan2(by, bx))
+            max_bx_err = max(max_bx_err, abs(bx - bx_sw))
+            max_by_err = max(max_by_err, abs(by - by_sw))
+            max_ang_err = max(max_ang_err, abs(ang - (-45.0)))
+            n_up += 1
+    logger.debug(
+        "    line2d_inflow t=10s (n=%d): max|dBx|=%.3f nT, max|dBy|=%.3f nT, max|dang|=%.2f deg",
+        n_up, max_bx_err, max_by_err, max_ang_err,
+    )
+    if n_up == 0 or max_bx_err > 0.25 or max_by_err > 0.25 or max_ang_err > 3.0:
+        return False, (f"t=10 s upstream IMF distorted: max|dBx|={max_bx_err:.3f} nT, "
+                       f"max|dBy|={max_by_err:.3f} nT, max|dang|={max_ang_err:.2f} deg")
+
+    return True, (
+        f"Passed (t=0 shielded err={up_err_t0:.2e} nT, div_box={max_div_box:.2e}; "
+        f"t=10s upstream max|dBx|={max_bx_err:.3f} nT, max|dang|={max_ang_err:.2f} deg)"
+    )

@@ -81,6 +81,36 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void eval_dipole_b(const B0Params &p,
   b[2] += (term * zc - p.moment[2]) * invR3;
 }
 
+// Dipole vector potential A0 at the code-unit position (x, y, z), added into
+// a[], such that curl(A0) = eval_dipole_b(p, x, y, z).
+// 2D line dipole: A0 = (0, 0, (m_x y - m_y x) / r^2).
+// 3D point dipole: A0 = (m x r) / r^3.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void eval_dipole_a_dev(
+    const B0Params &p, amrex::Real x, amrex::Real y, amrex::Real z,
+    amrex::Real a[3]) {
+  const amrex::Real xc = x - p.center[0];
+  const amrex::Real yc = y - p.center[1];
+
+  if (p.isLine2D) {
+    const amrex::Real r2 = xc * xc + yc * yc;
+    if (r2 <= amrex::Real(1.0e-12))
+      return;
+
+    a[2] += (p.moment[0] * yc - p.moment[1] * xc) / r2;
+    return;
+  }
+
+  const amrex::Real zc = z - p.center[2];
+  const amrex::Real r2 = xc * xc + yc * yc + zc * zc;
+  if (r2 <= amrex::Real(1.0e-12))
+    return;
+
+  const amrex::Real invR3 = 1.0 / (r2 * std::sqrt(r2));
+  a[0] += (p.moment[1] * zc - p.moment[2] * yc) * invR3;
+  a[1] += (p.moment[2] * xc - p.moment[0] * zc) * invR3;
+  a[2] += (p.moment[0] * yc - p.moment[1] * xc) * invR3;
+}
+
 // Add all GPU-callable intrinsic B0 contributions (dipole + external coils /
 // toroidal fields) at (x, y, z) into b[].
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void eval_intrinsic_b_dev(
