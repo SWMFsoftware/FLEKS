@@ -12,6 +12,32 @@
 
 using namespace amrex;
 
+namespace {
+
+template <class AoSType>
+bool validate_merged_weights(const AoSType& particles, const Vector<int>& idx_I,
+                             const Vector<Real>& x, int nPartCombine,
+                             int nPartNew, Real mergeRatioMax) {
+  const Real c0 = Real(nPartCombine) / nPartNew * mergeRatioMax;
+  for (int ip = 0; ip < nPartNew; ip++) {
+    const Real pold = particles[idx_I[ip]].rdata(PicParticles::iqp_);
+    const Real pnew = x[ip];
+    const bool sameSign =
+        (pold > 0.0 && pnew > 0.0) || (pold < 0.0 && pnew < 0.0);
+    if (!std::isfinite(pnew) || !sameSign) {
+      return false;
+    }
+    const Real apold = std::abs(pold);
+    const Real apnew = std::abs(pnew);
+    if (apnew > c0 * apold || apold > c0 * apnew) {
+      return false;
+    }
+  }
+  return true;
+}
+
+} // namespace
+
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
                                                       bool seperateVelocity,
@@ -31,6 +57,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
     if (nTiles == 0)
       continue;
 
+    const amrex::Real vacuumMass = vacuum * dx[iLev].product();
     const auto tppcFab = useTargetPPC ? &target_PPC(iLev) : nullptr;
     Vector<Vector<ParticleType> > tileNewParticles(nTiles);
 
@@ -43,6 +70,8 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
       for (const auto& p : particles) {
         totalMass += fabs(p.rdata(iqp_));
       }
+      if (vacuumMass > 0.0 && totalMass < vacuumMass)
+        return;
 
       Real avg = 0;
       Real dl = 0;
@@ -508,10 +537,11 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
 
       Real totalMass = 0;
       for (auto& p : particles) {
-        // So far, the vacuum limit is designed for OH-PT neutrals only.
+        // Both totalMass and vacuumMass represent normalized species number
+        // times cell volume (n * vol).
         totalMass += qomSign * p.rdata(iqp_);
       }
-      if (totalMass < vacuumMass)
+      if (vacuumMass > 0.0 && totalMass < vacuumMass)
         return;
 
       Vector<ParticleType>& newparticles = tileNewParticles[ord];
@@ -822,14 +852,10 @@ bool Particles<NStructReal, NStructInt>::merge_particles_accurate(
       nVar, nVar + 1, a, x, ref);
 
   if (isSolved) {
-    // All the particle weights should have the same sign.
-    Real qt = x[0];
-    for (int ip = 0; ip < nPartNew; ip++) {
-      if (qt * x[ip] <= 0) {
-        isSolved = false;
-        break;
-      }
-    }
+    // Reject non-finite weights, sign flips, or extreme weight ratios so
+    // accurate merges cannot create near-zero-weight "dust" particles.
+    isSolved = validate_merged_weights(particles, idx_I, x, nPartCombine,
+                                       nPartNew, mergeRatioMax);
   }
 
   return isSolved;
@@ -965,27 +991,8 @@ bool Particles<NStructReal, NStructInt>::merge_particles_fast(
       nVar, nVar + 1, a, x, ref);
 
   if (isSolved) {
-    // All the particle weights should have the same sign.
-    Real qt = x[0];
-    for (int ip = 0; ip < nPartNew; ip++) {
-      if (qt * x[ip] <= 0) {
-        isSolved = false;
-        break;
-      }
-    }
-  }
-
-  if (isSolved) {
-    for (int ip = 0; ip < nPartNew; ip++) {
-      Real pold = particles[idx_I[ip]].rdata(iqp_);
-      Real pnew = x[ip];
-
-      Real c0 = Real(nPartCombine) / nPartNew * mergeRatioMax;
-      if (pnew / pold > c0 || pold / pnew > c0) {
-        isSolved = false;
-        break;
-      }
-    }
+    isSolved = validate_merged_weights(particles, idx_I, x, nPartCombine,
+                                       nPartNew, mergeRatioMax);
   }
 
   return isSolved;

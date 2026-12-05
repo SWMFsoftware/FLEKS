@@ -2542,24 +2542,43 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
           maxUthSpecies.clear();
         }
       } else {
-        Vector<Real> uMaxAll(nLev * nSpecies, 0.0);
+        const bool hasBody = use_body();
+        const int nPair = nLev * nSpecies;
+        // Pack filtered max, fallback max, and any-above-floor flag into a
+        // single MPI reduction across all levels and species.
+        Vector<Real> redMax(3 * nPair, 0.0);
         for (int iLev = 0; iLev < nLev; ++iLev) {
+          const bool hasFiner = (iLev < finestLevel());
           for (int i = 0; i < nSpecies; ++i) {
-            amrex::MultiFab& momMF = nodePlasma[i][iLev];
-            uMaxAll[iLev * nSpecies + i] =
-                parts[i]->calc_max_thermal_velocity(momMF, true, true);
+            const int idx = iLev * nSpecies + i;
+            Real uFallback = 0.0;
+            bool hasAbove = false;
+            const Real uFilt = parts[i]->calc_max_thermal_velocity(
+                nodePlasma[i][iLev], true, true, parts[i]->get_vacuum(),
+                &cell_status(iLev), &node_status(iLev), hasBody, hasFiner,
+                &uFallback, &hasAbove);
+            redMax[idx] = uFilt;
+            redMax[nPair + idx] = uFallback;
+            redMax[2 * nPair + idx] = hasAbove ? Real(1.0) : Real(0.0);
           }
         }
         // Reduce all levels and species in a single MPI collective.
-        ParallelDescriptor::ReduceRealMax(uMaxAll.data(), uMaxAll.size());
+        ParallelDescriptor::ReduceRealMax(redMax.data(), redMax.size());
+
+        Vector<Real> uSelected(nPair, 0.0);
+        for (int idx = 0; idx < nPair; ++idx) {
+          uSelected[idx] = (redMax[2 * nPair + idx] > 0.0)
+                               ? redMax[idx]
+                               : redMax[nPair + idx];
+        }
 
         if (doReport) {
-          maxUthSpecies = uMaxAll;
+          maxUthSpecies = uSelected;
         }
 
         for (int iLev = 0; iLev < nLev; ++iLev) {
           for (int i = 0; i < nSpecies; ++i) {
-            const Real uSp = uMaxAll[iLev * nSpecies + i];
+            const Real uSp = uSelected[iLev * nSpecies + i];
             if (doReport && !doCompact) {
               Print() << printPrefix << std::setprecision(5) << "lev " << iLev
                       << " Species " << i << ": max(uth) = " << uSp
@@ -2607,10 +2626,17 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
       }
     } else if (tc->get_cfl() > 0) {
       Real dt0 = *std::min_element(dtMax.begin(), dtMax.end());
-      Real dt = tc->get_cfl() * dt0;
+      if (dt0 == std::numeric_limits<Real>::max() && !dxMin.empty()) {
+        dt0 = *std::min_element(dxMin.begin(), dxMin.end());
+      }
+      const Real dtTarget = tc->get_cfl() * dt0;
+      const Real dtOld = tc->get_dt();
+      constexpr Real dtGrowthMax = 1.10;
+      const Real dt =
+          (dtOld > 0.0) ? std::min(dtTarget, dtGrowthMax * dtOld) : dtTarget;
       tc->set_next_dt(dt);
 
-      if (tc->get_dt() < 0) {
+      if (dtOld < 0) {
         tc->set_dt(dt);
       }
     }
@@ -3003,16 +3029,31 @@ void Pic::update(bool doReportIn) {
         maxUthSpecies.clear();
       } else {
         const int nLev = n_lev();
-        maxUthSpecies.assign(nLev * nSpecies, 0.0);
+        const bool hasBody = use_body();
+        const int nPair = nLev * nSpecies;
+        Vector<Real> redMax(3 * nPair, 0.0);
         for (int iLev = 0; iLev < nLev; ++iLev) {
+          const bool hasFiner = (iLev < finestLevel());
           for (int i = 0; i < nSpecies; ++i) {
-            maxUthSpecies[iLev * nSpecies + i] =
-                parts[i]->calc_max_thermal_velocity(nodePlasma[i][iLev], true,
-                                                    false);
+            const int idx = iLev * nSpecies + i;
+            Real uFallback = 0.0;
+            bool hasAbove = false;
+            const Real uFilt = parts[i]->calc_max_thermal_velocity(
+                nodePlasma[i][iLev], true, false, parts[i]->get_vacuum(),
+                &cell_status(iLev), &node_status(iLev), hasBody, hasFiner,
+                &uFallback, &hasAbove);
+            redMax[idx] = uFilt;
+            redMax[nPair + idx] = uFallback;
+            redMax[2 * nPair + idx] = hasAbove ? Real(1.0) : Real(0.0);
           }
         }
-        ParallelDescriptor::ReduceRealMax(maxUthSpecies.data(),
-                                          maxUthSpecies.size());
+        ParallelDescriptor::ReduceRealMax(redMax.data(), redMax.size());
+        maxUthSpecies.assign(nPair, 0.0);
+        for (int idx = 0; idx < nPair; ++idx) {
+          maxUthSpecies[idx] = (redMax[2 * nPair + idx] > 0.0)
+                                   ? redMax[idx]
+                                   : redMax[nPair + idx];
+        }
         if (!doCompact) {
           for (int iLev = 0; iLev < nLev; ++iLev) {
             for (int i = 0; i < nSpecies; ++i) {

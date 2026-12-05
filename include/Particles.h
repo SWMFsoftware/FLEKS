@@ -94,7 +94,7 @@ public:
   amrex::Real mergeThresholdDistance = 0.6;
   amrex::Real velBinBufferSize = 0.125;
 
-  amrex::Real mergeRatioMax = 1.5;
+  amrex::Real mergeRatioMax = 4.0;
   amrex::Real pLevRatio = 1.2;
 
   amrex::Real mergePartRatioMax = 10;
@@ -394,7 +394,7 @@ protected:
   int nPartCombine = 6;
   int nPartNew = 5;
   int nMergeTry = 3;
-  amrex::Real mergeRatioMax = 1.5;
+  amrex::Real mergeRatioMax = 4.0;
 
   bool mergeLight = false;
   amrex::Real mergePartRatioMax = 10;
@@ -648,10 +648,15 @@ public:
   // It is real 'thermal velocity'. When isFluidMoments is false, computes
   // sqrt(sum(q*v2)/sum(q)) from raw velocity-squared moments. When
   // isFluidMoments is true, computes thermal speed (plus bulk speed if
-  // includeBulk is true) from fluid moments.
-  amrex::Real calc_max_thermal_velocity(const amrex::MultiFab& momentsMF,
-                                        bool isFluidMoments = false,
-                                        bool includeBulk = true) const;
+  // includeBulk is true) from fluid moments, optionally masking to active CFL
+  // nodes above nFloor with all-below-floor fallback.
+  amrex::Real calc_max_thermal_velocity(
+      const amrex::MultiFab& momentsMF, bool isFluidMoments = false,
+      bool includeBulk = true, amrex::Real nFloor = 0.0,
+      const amrex::iMultiFab* cellStat = nullptr,
+      const amrex::iMultiFab* nodeStat = nullptr, bool hasBody = false,
+      bool hasFiner = false, amrex::Real* uFallbackOut = nullptr,
+      bool* hasAboveFloorOut = nullptr) const;
 
   void sum_to_center(amrex::MultiFab& netChargeMF, CenterMMFab& centerMM,
                      bool doNetChargeOnly, int iLev);

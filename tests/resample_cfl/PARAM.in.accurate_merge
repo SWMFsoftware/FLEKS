@@ -1,0 +1,137 @@
+#DESCRIPTION
+1D full-PIC reflecting-wall compression test triggering merge_particles_accurate()
+(fastMerge = F) to verify bounded surviving particle weights (no dust collapse).
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+0.0                     xMin
+16.0                    xMax
+-0.5                    yMin
+ 0.5                    yMax
+-0.5                    zMin
+ 0.5                    zMax
+
+#NCELL
+16                      nCellX
+1                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+8                       maxBlockSizeX
+1                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+1.0e5                   lNormSI
+3.0e6                   uNormSI
+
+#FIELDSOLVER
+implicit                fieldSolverMode
+
+#EFIELDSOLVER
+1.0e-6                  EFieldTol
+50                      EFieldIter
+amrex                   solverType
+auto                    precondType
+
+#DIVE
+T                       doCorrectDivE
+1                       nDivECorrection
+amrex                   solverType
+jacobi                  precondType
+
+#FIELDBOXBOUNDARY
+conducting              fieldBoxBoundaryLo
+inflow                  fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+
+#PARTICLEBOXBOUNDARY
+reflect                 particleBoxBoundaryLo
+inflow                  particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: H+
+1.0                     charge
+0.04                    mass        Species 1: e-
+-1.0                    charge
+
+#INFLOW
+5.0                     rho [/cc]
+-600.0                  ux [km/s]
+0.0                     uy
+0.0                     uz
+2.0e5                   T [K]
+5.0                     rho [/cc]
+-600.0                  ux [km/s]
+0.0                     uy
+0.0                     uz
+2.0e5                   T [K]
+
+#UNIFORMSTATE
+5.0                     rho [/cc]
+-600.0                  ux [km/s]
+0.0                     uy
+0.0                     uz
+2.0e5                   T [K]
+5.0                     rho [/cc]
+-600.0                  ux [km/s]
+0.0                     uy
+0.0                     uz
+2.0e5                   T [K]
+0.0                     bx
+0.0                     by
+5.0e-9                  bz
+0.0                     ex
+-3.0e-3                 ey
+0.0                     ez
+
+#RESAMPLING
+T                       doReSampling
+0.8                     reSamplingLowLimit
+1.2                     reSamplingHighLimit
+4.0                     maxWeightRatio
+
+#TIMESTEPPING
+F                       useFixedDt
+0.2                     cfl
+
+#PARTICLES
+12                      npcelx
+1                       npcely
+1                       npcelz
+
+#MONITOR
+1                       dnReport
+100                     dnReportLB
+T                       doCompact
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+0                       nPlot
+
+#SAVERESTART
+T                       DoSaveRestart
+60                      DnSaveRestart
+-1.0                    DtSaveRestart
+
+#STOP
+60                      MaxIter
+-1.0                    TimeMax
