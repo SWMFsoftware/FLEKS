@@ -70,7 +70,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
       for (const auto& p : particles) {
         totalMass += fabs(p.rdata(iqp_));
       }
-      if (vacuumMass > 0.0 && totalMass < vacuumMass)
+      if (!is_neutral() && vacuumMass > 0.0 && totalMass < vacuumMass)
         return;
 
       Real avg = 0;
@@ -852,10 +852,12 @@ bool Particles<NStructReal, NStructInt>::merge_particles_accurate(
       nVar, nVar + 1, a, x, ref);
 
   if (isSolved) {
-    // Reject non-finite weights, sign flips, or extreme weight ratios so
-    // accurate merges cannot create near-zero-weight "dust" particles.
+    // Reject non-finite weights, sign flips, or severe weight ratios so
+    // accurate merges cannot create near-zero-weight "dust" particles, while
+    // allowing the broader weight spread intrinsic to a determined 5x5 solve.
+    constexpr Real accurateMergeRatioMax = 1.0e6;
     isSolved = validate_merged_weights(particles, idx_I, x, nPartCombine,
-                                       nPartNew, mergeRatioMax);
+                                       nPartNew, accurateMergeRatioMax);
   }
 
   return isSolved;

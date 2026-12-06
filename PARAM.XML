@@ -1077,10 +1077,10 @@ another set of 'nOld - nNew' particles for deletion until it succeeds.
 
 For simulations involving particle sources, it's recommended to use
  the following parameters: 'nOld = 16', 'nNew = 10', 'nTry = 3', 
- and '2 .le. mergeRatioMax .le. 4'. Both #FASTMERGE and the default
- accurate-merge solver reject candidate merges whose weight ratios violate
- (nOld / nNew) * mergeRatioMax (default mergeRatioMax = 4.0 when #FASTMERGE
- is omitted).
+ and '2 .le. mergeRatioMax .le. 4'. #FASTMERGE rejects candidate merges whose
+ weight ratios violate (nOld / nNew) * mergeRatioMax (default
+ mergeRatioMax = 1.5), while the default accurate-merge solver enforces
+ charge-sign preservation, finiteness, and a broad anti-collapse ratio guard.
 
 </command>
 
@@ -1108,11 +1108,12 @@ otherwise, the merging will not be performed.
 
 If the mass density of a cell is below the 'vacuum' threshold (interpreted
 as proton-equivalent number density in 'amu/cc'), no macro particles are
-initially launched from that cell, #RESAMPLING split() and weight-limiting skip
-cells below vacuum * vol, #PARTICLEBOXBOUNDARY open faces skip re-injection on
-evacuated boundary faces below 'vacuum', and adaptive CFL / diagnostic velocity
-checks ignore nodes below 'vacuum' (falling back to all positive-density
-active nodes if none exceed it). The unit of 'vacuum' is 'amu/cc'.
+initially launched from that cell, #RESAMPLING split() and charged-species
+weight-limiting skip cells below vacuum * vol, #PARTICLEBOXBOUNDARY open faces
+skip re-injection on evacuated boundary faces below 'vacuum', and adaptive CFL
+/ diagnostic velocity checks ignore nodes below 'vacuum' (falling back to all
+positive-density active nodes if none exceed it). The unit of 'vacuum' is
+'amu/cc'.
 
 </command>
 

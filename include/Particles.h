@@ -94,7 +94,7 @@ public:
   amrex::Real mergeThresholdDistance = 0.6;
   amrex::Real velBinBufferSize = 0.125;
 
-  amrex::Real mergeRatioMax = 4.0;
+  amrex::Real mergeRatioMax = 1.5;
   amrex::Real pLevRatio = 1.2;
 
   amrex::Real mergePartRatioMax = 10;
@@ -394,7 +394,7 @@ protected:
   int nPartCombine = 6;
   int nPartNew = 5;
   int nMergeTry = 3;
-  amrex::Real mergeRatioMax = 4.0;
+  amrex::Real mergeRatioMax = 1.5;
 
   bool mergeLight = false;
   amrex::Real mergePartRatioMax = 10;

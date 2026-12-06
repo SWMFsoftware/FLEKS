@@ -14,9 +14,10 @@ Regression tests for:
    - Electron particle weights in `PC/restartOUT/FLEKS1_particles1` stay bounded.
 
 2. **`PARAM.in.accurate_merge` (`resample_cfl_accurate_merge`)**: 1D full-PIC
-   reflecting-wall compression run (`#RESAMPLING`, `fastMerge = F`) that actively calls
-   `Pts::merge_particles_accurate` (`> 0` calls) and verifies surviving ion and electron
-   macroparticle weights remain tightly bounded (`min(|q|) / median(|q|) > 1e-2`).
+   reflecting-wall compression run (`#RESAMPLING`, `fastMerge = F`) that triggers
+   `Pts::merge_particles_accurate` and verifies from restart weights that merging
+   occurred (`max(|q|) > 1.05 * median(|q|)` for ions) while surviving ion and
+   electron weights remain tightly bounded (`min(|q|) / median(|q|) > 1e-2`).
 
 3. **`PARAM.in.legacy_vacuum` (`resample_cfl_legacy_vacuum`)**: Same `#BODY` +
    `#BODYRESERVOIR` + sub-vacuum `#UNIFORMSTATE` + `open` boundary setup with

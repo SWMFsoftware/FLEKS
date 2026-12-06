@@ -18,16 +18,14 @@ _CYCLE_RE = re.compile(
     r"Cycle\s+(\d+)\s+\|\s+t\s*=\s*([0-9.eE+-]+)\s*\(s\)\s*\|\s+"
     r"dt\s*=\s*([0-9.eE+-]+)\s*\(s\).*?max\(uth\)\s*=\s*\[([^\]]+)\]"
 )
-_MERGE_ACC_RE = re.compile(r"Pts::merge_particles_accurate\s+(\d+)")
 
 
 def _read_stdout_info():
     run_dir = _run_dir.RUN_DIR
     log_path = os.path.join(run_dir, "fleks_stdout.log")
     if not os.path.isfile(log_path):
-        return [], 0
+        return []
     cycles = []
-    merge_calls = 0
     with open(log_path, "r", errors="replace") as f:
         for line in f:
             m = _CYCLE_RE.search(line)
@@ -36,10 +34,7 @@ def _read_stdout_info():
                 cycles.append(
                     (int(m.group(1)), float(m.group(2)), float(m.group(3)), uth)
                 )
-            m2 = _MERGE_ACC_RE.search(line)
-            if m2:
-                merge_calls = max(merge_calls, int(m2.group(1)))
-    return cycles, merge_calls
+    return cycles
 
 
 def _read_restart_species_weights(species_idx):
@@ -91,7 +86,7 @@ def validate_log(pic_diags=None, test_name=None):
             if isinstance(v, float) and not math.isfinite(v):
                 return False, f"non-finite log entry in {k}"
 
-    cycles, merge_calls = _read_stdout_info()
+    cycles = _read_stdout_info()
     if len(cycles) < 5:
         return False, f"expected >= 5 reported cycles in stdout.log, got {len(cycles)}"
 
@@ -117,20 +112,22 @@ def validate_log(pic_diags=None, test_name=None):
 
     tname = test_name or ""
     if tname.endswith("accurate_merge"):
-        check(
-            merge_calls > 0,
-            f"expected Pts::merge_particles_accurate calls > 0, got {merge_calls}",
-        )
         for sp in (0, 1):
             weights = _read_restart_species_weights(sp)
             check(len(weights) > 0, f"missing restart weights for species {sp}")
             if weights:
                 w_min = min(weights)
                 w_med = statistics.median(weights)
+                w_max = max(weights)
                 check(
                     w_med > 0.0 and (w_min / w_med) > 1.0e-2,
                     f"species {sp} dust weight collapse: min={w_min:.3e}, median={w_med:.3e}",
                 )
+                if sp == 0:
+                    check(
+                        w_max > 1.05 * w_med,
+                        f"expected merged heavy weights > 1.05*median for species 0: max={w_max:.3e}, median={w_med:.3e}",
+                    )
     elif tname.endswith("hybrid_vacuum"):
         # From Cycle 2 onward, the T = 1e5 K reservoir (n = 2.0 > #VACUUM = 0.05)
         # masks out sub-vacuum T = 5e7 K ambient ions (uth_i ~ 6.43 uNorm).
@@ -184,5 +181,5 @@ def validate_log(pic_diags=None, test_name=None):
     return (
         True,
         f"Passed ({len(cycles)} cycles, dt=[{min(dts):.4g}, {max(dts):.4g}]s, "
-        f"max_growth={max_ratio:.4f}x, merge_calls={merge_calls})",
+        f"max_growth={max_ratio:.4f}x)",
     )
