@@ -855,7 +855,7 @@ bool Particles<NStructReal, NStructInt>::merge_particles_accurate(
     // Reject non-finite weights, sign flips, or severe weight ratios so
     // accurate merges cannot create near-zero-weight "dust" particles, while
     // allowing the broader weight spread intrinsic to a determined 5x5 solve.
-    constexpr Real accurateMergeRatioMax = 1.0e6;
+    constexpr Real accurateMergeRatioMax = 2000.0;
     isSolved = validate_merged_weights(particles, idx_I, x, nPartCombine,
                                        nPartNew, accurateMergeRatioMax);
   }
