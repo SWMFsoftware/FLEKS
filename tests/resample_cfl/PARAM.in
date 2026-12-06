@@ -1,0 +1,152 @@
+#DESCRIPTION
+Resampling weight-guard (merge_particles_accurate), #VACUUM open-BC & CFL
+filtering, and #BODYRESERVOIR smooth dt startup with default physics dt.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-4.0                    xMin
+ 4.0                    xMax
+-2.0                    yMin
+ 2.0                    yMax
+-0.25                   zMin
+ 0.25                   zMax
+
+#NCELL
+16                      nCellX
+8                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+8                       maxBlockSizeX
+8                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+F                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+1.0e5                   lNormSI
+3.0e6                   uNormSI
+
+#BODY
+sphere                  type
+1.5                     radius
+0.0                     center x
+0.0                     center y
+0.0                     center z
+
+#BODYBOUNDARY
+absorb                  particleBoundary
+linetied                fieldBoundary
+
+#FIELDSOLVER
+implicit                fieldSolverMode
+
+#EFIELDSOLVER
+1.0e-6                  EFieldTol
+50                      EFieldIter
+amrex                   solverType
+auto                    precondType
+
+#DIVE
+T                       doCorrectDivE
+1                       nDivECorrection
+amrex                   solverType
+jacobi                  precondType
+
+#DISCRETIZATION
+0.51                    theta
+0.0                     ratioDivC2C
+
+#FIELDBOXBOUNDARY
+outflow                 x-
+outflow                 x+
+conducting              y-
+conducting              y+
+periodic                z-
+periodic                z+
+
+#PARTICLEBOXBOUNDARY
+open                    x-
+open                    x+
+reflect                 y-
+reflect                 y+
+periodic                z-
+periodic                z+
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: H+
+1.0                     charge
+0.04                    mass        Species 1: e- (mi/me = 25)
+-1.0                    charge
+
+#UNIFORMSTATE
+0.002                   rho [/cc]   sub-vacuum hot ambient ions (< #VACUUM)
+0.0                     ux
+0.0                     uy
+0.0                     uz
+5.0e7                   T [K]
+0.002                   rho [/cc]   sub-vacuum hot ambient electrons (> 1 c)
+0.0                     ux
+0.0                     uy
+0.0                     uz
+5.0e7                   T [K]
+0.0                     bx
+0.0                     by
+5.0e-9                  bz
+0.0                     ex
+0.0                     ey
+0.0                     ez
+
+#BODYRESERVOIR
+2.1e5                   outerRadius [m] (2.1 code units)
+2.0                     nFloor [/cc]    Species 0: H+
+1.0e5                   T [K]
+0.0                     nFloor [/cc]    Species 1: e- (auto charge-balanced)
+1.0e5                   T [K]
+0.0                     innerRadius
+0.0                     tau
+
+#VACUUM
+0.05                    vacuum [amu/cc]
+
+#RESAMPLING
+T                       doReSampling
+0.8                     reSamplingLowLimit
+1.25                    reSamplingHighLimit
+4.0                     maxWeightRatio
+
+#TIMESTEPPING
+F                       useFixedDt
+0.2                     cfl
+
+#PARTICLES
+4                       npcelx
+4                       npcely
+1                       npcelz
+
+#MONITOR
+1                       dnReport
+100                     dnReportLB
+T                       doCompact
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+0                       nPlot
+
+#SAVERESTART
+T                       DoSaveRestart
+30                      DnSaveRestart
+-1.0                    DtSaveRestart
+
+#STOP
+30                      MaxIter
+-1.0                    TimeMax

@@ -5,6 +5,7 @@
 #include <AMReX_ParticleReduce.H>
 
 #include "GpuBackend.h"
+#include "GridUtility.h"
 #include "InitialCondition.h"
 #include "Morton.h"
 #include "Particles.h"
@@ -611,10 +612,28 @@ Real Particles<NStructReal, NStructInt>::sum_moments(
 
 template <int NStructReal, int NStructInt>
 Real Particles<NStructReal, NStructInt>::calc_max_thermal_velocity(
-    const MultiFab& momentsMF, bool isFluidMoments, bool includeBulk) const {
+    const MultiFab& momentsMF, bool isFluidMoments, bool includeBulk,
+    Real nFloor, const iMultiFab* cellStat, const iMultiFab* nodeStat,
+    bool hasBody, bool hasFiner, Real* uFallbackOut,
+    bool* hasAboveFloorOut) const {
+
+  if (momentsMF.empty()) {
+    if (uFallbackOut)
+      *uFallbackOut = 0.0;
+    if (hasAboveFloorOut)
+      *hasAboveFloorOut = false;
+    return 0.0;
+  }
 
   constexpr Real c1over3 = 1.0 / 3.0;
+  const bool useMask = (cellStat != nullptr && nodeStat != nullptr &&
+                        !cellStat->empty() && !nodeStat->empty());
+  const Real invMass = (get_mass() > 0.0) ? Real(1.0) / get_mass() : Real(1.0);
   auto const& ma = momentsMF.const_arrays();
+  auto const& ca =
+      useMask ? cellStat->const_arrays() : decltype(cellStat->const_arrays()){};
+  auto const& na =
+      useMask ? nodeStat->const_arrays() : decltype(nodeStat->const_arrays()){};
   const int iRho = iRho_;
   const int iUx = iUx_;
   const int iUy = iUy_;
@@ -623,35 +642,76 @@ Real Particles<NStructReal, NStructInt>::calc_max_thermal_velocity(
   const int iPyy = iPyy_;
   const int iPzz = iPzz_;
 
-  Real uthSq3Max =
-      ParReduce(TypeList<ReduceOpMax>{}, TypeList<Real>{}, momentsMF,
-                IntVect(0), // zero ghost cells
-                [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
-                    noexcept -> GpuTuple<Real> {
-                      Array4<Real const> const& arr = ma[nb];
-                      Real rho = arr(i, j, k, iRho);
-                      if (isFluidMoments) {
-                        if (rho <= 0.0)
-                          return 0.0;
-                      } else {
-                        if (rho == 0.0)
-                          return 0.0;
-                      }
-                      Real p3 = arr(i, j, k, iPxx) + arr(i, j, k, iPyy) +
-                                arr(i, j, k, iPzz);
-                      if (isFluidMoments && includeBulk) {
-                        const Real mx = arr(i, j, k, iUx);
-                        const Real my = arr(i, j, k, iUy);
-                        const Real mz = arr(i, j, k, iUz);
-                        p3 += (mx * mx + my * my + mz * mz) / rho;
-                      }
-                      Real uthSq3 = p3 / rho;
-                      return (uthSq3 > 0.0) ? uthSq3 : 0.0;
-                    });
+  if (nFloor <= 0.0) {
+    Real uthSq3Max = ParReduce(
+        TypeList<ReduceOpMax>{}, TypeList<Real>{}, momentsMF,
+        IntVect(0), // zero ghost cells
+        [=] AMREX_GPU_DEVICE(int nb, int i, int j,
+                             int k) noexcept -> GpuTuple<Real> {
+          if (useMask &&
+              !is_active_cfl_node(ca[nb], na[nb], i, j, k, hasBody, hasFiner))
+            return Real(0.0);
+          Array4<Real const> const& arr = ma[nb];
+          const Real rho = arr(i, j, k, iRho);
+          const Real nNode = isFluidMoments ? (rho * invMass) : std::abs(rho);
+          if (nNode <= 0.0 || rho == 0.0)
+            return Real(0.0);
+          Real p3 =
+              arr(i, j, k, iPxx) + arr(i, j, k, iPyy) + arr(i, j, k, iPzz);
+          if (isFluidMoments && includeBulk) {
+            const Real mx = arr(i, j, k, iUx);
+            const Real my = arr(i, j, k, iUy);
+            const Real mz = arr(i, j, k, iUz);
+            p3 += (mx * mx + my * my + mz * mz) / rho;
+          }
+          const Real uthSq3 = p3 / rho;
+          return (uthSq3 > 0.0) ? uthSq3 : Real(0.0);
+        });
+    const Real uMax = (uthSq3Max > 0.0) ? std::sqrt(uthSq3Max * c1over3) : 0.0;
+    if (uFallbackOut)
+      *uFallbackOut = uMax;
+    if (hasAboveFloorOut)
+      *hasAboveFloorOut = (uMax > 0.0);
+    return uMax;
+  }
 
-  // A processor without any block gets the lowest real number from the
-  // reduction, which is negative.
-  return uthSq3Max > 0 ? std::sqrt(uthSq3Max * c1over3) : 0;
+  auto redTuple = ParReduce(
+      TypeList<ReduceOpMax, ReduceOpMax, ReduceOpMax>{},
+      TypeList<Real, Real, Real>{}, momentsMF, IntVect(0),
+      [=] AMREX_GPU_DEVICE(int nb, int i, int j,
+                           int k) noexcept -> GpuTuple<Real, Real, Real> {
+        if (useMask &&
+            !is_active_cfl_node(ca[nb], na[nb], i, j, k, hasBody, hasFiner))
+          return { Real(0.0), Real(0.0), Real(0.0) };
+        Array4<Real const> const& arr = ma[nb];
+        const Real rho = arr(i, j, k, iRho);
+        const Real nNode = isFluidMoments ? (rho * invMass) : std::abs(rho);
+        if (nNode <= 0.0 || rho == 0.0)
+          return { Real(0.0), Real(0.0), Real(0.0) };
+        Real p3 = arr(i, j, k, iPxx) + arr(i, j, k, iPyy) + arr(i, j, k, iPzz);
+        if (isFluidMoments && includeBulk) {
+          const Real mx = arr(i, j, k, iUx);
+          const Real my = arr(i, j, k, iUy);
+          const Real mz = arr(i, j, k, iUz);
+          p3 += (mx * mx + my * my + mz * mz) / rho;
+        }
+        const Real uthSq3 = p3 / rho;
+        const Real val = (uthSq3 > 0.0) ? uthSq3 : Real(0.0);
+        if (nNode >= nFloor) {
+          return { val, val, Real(1.0) };
+        }
+        return { Real(0.0), val, Real(0.0) };
+      });
+
+  const Real uFilt2 = amrex::get<0>(redTuple);
+  const Real uFall2 = amrex::get<1>(redTuple);
+  const Real hasAbove = amrex::get<2>(redTuple);
+  const Real uFilt = (uFilt2 > 0.0) ? std::sqrt(uFilt2 * c1over3) : 0.0;
+  if (uFallbackOut)
+    *uFallbackOut = (uFall2 > 0.0) ? std::sqrt(uFall2 * c1over3) : 0.0;
+  if (hasAboveFloorOut)
+    *hasAboveFloorOut = (hasAbove > 0.0);
+  return uFilt;
 }
 
 //==========================================================
@@ -699,5 +759,8 @@ template Real PicParticles::sum_moments(Vector<MultiFab>&, Vector<MultiFab>&,
                                         Real);
 template void PicParticles::fold_wall_ghost_nodes(MultiFab&, int, bool);
 template Real PicParticles::calc_max_thermal_velocity(const MultiFab&, bool,
-                                                      bool) const;
+                                                      bool, Real,
+                                                      const iMultiFab*,
+                                                      const iMultiFab*, bool,
+                                                      bool, Real*, bool*) const;
 template void PicParticles::convert_to_fluid_moments(Vector<MultiFab>&);
