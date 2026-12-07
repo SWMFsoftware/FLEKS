@@ -1086,6 +1086,10 @@ void Pic::post_process_param() {
     Abort("Invalid #HYPERRESISTIVITY: etaHyperCh must be non-negative.");
   if (rhoMinOhm < 0)
     Abort("Invalid #MINIMUMDENSITY: rhoMinOhm must be non-negative.");
+  if (pInfo.vacuumIO < 0.0)
+    Abort("Invalid #VACUUM: vacuum must be non-negative.");
+  if (pInfo.mergeRatioMax <= 1.0)
+    Abort("Invalid #FASTMERGE: mergeRatioMax must be > 1.0.");
   if (useHybridUpwind) {
     upwindLimiterType = limiter_type(upwindLimiter);
     if (upwindLimiterType < 0)

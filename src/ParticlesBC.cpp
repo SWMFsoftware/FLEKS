@@ -905,9 +905,11 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
               }
             if (rho <= 0 || p <= 0)
               continue;
+            const Real nDens = rho / nNode / m;
+            if (vacuum > 0.0 && nDens < vacuum)
+              continue;
             const Real u[3] = { mv[0] / rho, mv[1] / rho, mv[2] / rho };
             const Real sigma = std::sqrt(p / rho);
-            const Real nDens = rho / nNode / m;
             const Real vtherm = std::sqrt(2.0) * sigma;
             // Normal drift, averaged in time per face cell (about 10 steps):
             // a single-step estimate is noisy (~0.1 vtherm), and the clamp
