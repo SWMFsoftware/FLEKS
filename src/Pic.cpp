@@ -90,6 +90,8 @@ void Pic::fill_new_cells() {
       }
       if (useElectronPressureEq && !peStateInitialized_) {
         init_electron_pressure();
+      } else if (useElectronPressureEq && peStateInitialized_) {
+        refresh_new_electron_pressure();
       }
       if (useLe2009Pe && le2009B0 <= 0.0) {
         init_le2009_b0();
