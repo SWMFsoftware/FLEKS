@@ -1353,8 +1353,7 @@ void Pic::refresh_new_electron_pressure() {
     const Array4<Real const>& arrRho = centerPeRho[0][mfi].const_array();
     const Array4<int const>& stat = cell_status(0)[mfi].const_array();
     const Array4<Real const> arrCoupled =
-        fromCoupledMhd ? centerPe[0][mfi].const_array()
-                       : Array4<Real const>();
+        fromCoupledMhd ? centerPe[0][mfi].const_array() : Array4<Real const>();
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
       if (bit::is_new(stat(i, j, k))) {
         const Real peInit =
