@@ -1464,6 +1464,8 @@ public:
   void init_electron_pressure(int iLev);
   // Interpolate the state onto boxes created by a regrid.
   void fill_new_electron_pressure();
+  // Seed newly activated level-0 cells (and refresh BCs) after mid-run regrid.
+  void refresh_new_electron_pressure();
   // Zero-gradient ghosts, used by the pressure field and scratch.
   void apply_pe_zero_gradient_bc(int iLev, amrex::MultiFab &mf);
   void apply_centerPe_BC(int iLev);

@@ -748,9 +748,15 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
     }
 
     // Zero-gradient (Neumann / foextrap) BC across non-periodic domain
-    // boundaries
+    // boundaries, followed by coupled MHD Pe Dirichlet ghosts when active.
     if (!Geom(iLev).isAllPeriodic() && centerPe[iLev].nGrow() > 0) {
       apply_pe_zero_gradient_bc(iLev, centerPe[iLev]);
+    }
+    if (useElectronPressureEq && fi && fi->is_init_from_swmf() &&
+        fi->get_useMhdPe() && fi->get_iPe() >= 0 &&
+        bcField.has(FieldBC::coupled)) {
+      fill_ext_dir(cell_status(iLev), centerPe[iLev], 0, 1, &Pic::get_center_Pe,
+                   iLev, &bcField);
     }
 
     apply_fake2d_k_clamp(centerPe[iLev]);
@@ -1098,6 +1104,11 @@ void Pic::compute_node_electron_pressure(int iLev, const MultiFab& nodeNe,
           Geom(iLev - 1), Geom(iLev), cell_status(iLev), *get_cell_interp());
     if (!Geom(iLev).isAllPeriodic())
       apply_pe_zero_gradient_bc(iLev, centerTmp);
+    if (fi && fi->is_init_from_swmf() && fi->get_useMhdPe() &&
+        fi->get_iPe() >= 0 && bcField.has(FieldBC::coupled)) {
+      fill_ext_dir(cell_status(iLev), centerTmp, 0, 1, &Pic::get_center_Pe,
+                   iLev, &bcField);
+    }
     average_center_to_node(centerTmp, nodePe);
     return;
   }
@@ -1306,6 +1317,67 @@ void Pic::fill_new_electron_pressure() {
     for (int iLev = 0; iLev < n_lev(); ++iLev) {
       compute_electron_density(iLev, nodePeRho[iLev], centerPeRho[iLev], false);
     }
+    update_max_evolved_Te();
+  }
+}
+
+//==========================================================
+void Pic::refresh_new_electron_pressure() {
+  if (!useElectronPressureEq || !peStateInitialized_ || n_lev() <= 0)
+    return;
+
+  // Populate newly activated level-0 cells from coupled MHD Pe (when
+  // available) or the algebraic polytropic closure.
+  compute_electron_density(0, nodePeRho[0], centerPeRho[0], false);
+
+  const Real p0 = electronDensity0 * electronTemperature;
+  const Real invRho0 = (electronDensity0 > 0.0) ? 1.0 / electronDensity0 : 0.0;
+  const Real gamma = electronGamma;
+  const Real Te = electronTemperature;
+  const Real peMinLocal = peMin;
+  const bool isAniso = useAnisoPe;
+  const Real anisoRatio0 = peAnisoRatio0;
+
+  const bool fromCoupledMhd = fi && fi->is_init_from_swmf() &&
+                              fi->get_useMhdPe() && fi->get_iPe() >= 0 &&
+                              fi->is_node_fluid_ready();
+  if (fromCoupledMhd) {
+    const MultiFab nodeMhdPe(fi->get_node_fluid(0), amrex::make_alias,
+                             fi->get_iPe(), 1);
+    average_node_to_center(nodeMhdPe, centerPe[0]);
+  }
+
+  for (MFIter mfi(centerPeState[0]); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    const Array4<Real>& arrPe = centerPeState[0][mfi].array();
+    const Array4<Real const>& arrRho = centerPeRho[0][mfi].const_array();
+    const Array4<int const>& stat = cell_status(0)[mfi].const_array();
+    const Array4<Real const> arrCoupled =
+        fromCoupledMhd ? centerPe[0][mfi].const_array()
+                       : Array4<Real const>();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+      if (bit::is_new(stat(i, j, k))) {
+        const Real peInit =
+            fromCoupledMhd
+                ? arrCoupled(i, j, k)
+                : polytropic_closure(arrRho(i, j, k), p0, invRho0, gamma, Te);
+        const Real peVal = amrex::max(peInit, peMinLocal);
+        arrPe(i, j, k, 0) = peVal;
+        if (isAniso) {
+          arrPe(i, j, k, 1) =
+              amrex::max(3.0 * peVal / (1.0 + 2.0 * anisoRatio0), peMinLocal);
+        }
+      }
+    });
+  }
+
+  apply_centerPe_BC(0);
+  if (finestLevel() > 0) {
+    fill_new_electron_pressure();
+    for (int iLev = 1; iLev < n_lev(); ++iLev) {
+      apply_centerPe_BC(iLev);
+    }
+  } else {
     update_max_evolved_Te();
   }
 }
