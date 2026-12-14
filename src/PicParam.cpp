@@ -825,7 +825,6 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
   } else if (command == "#ELECTRONCONDUCTION") {
     hasElectronPressure_ = true;
     param.read_var("heatCondMethod", heatCondMethod);
-    param.read_var("nCondIter", nCondIter);
     param.read_var("nCondSubcycleMax", nCondSubcycleMax);
   } else if (command == "#ELECTRONCOLLISION") {
     hasElectronPressure_ = true;
@@ -1148,13 +1147,10 @@ void Pic::post_process_param() {
             "'exponential' or 'explicit'.");
     }
 
-    if (heatCondMethod != "point-implicit" && heatCondMethod != "subcycle" &&
-        heatCondMethod != "rkl2") {
+    if (heatCondMethod != "subcycle" && heatCondMethod != "rkl2") {
       Abort("Invalid #ELECTRONCONDUCTION: heatCondMethod must be "
-            "'rkl2', 'point-implicit', or 'subcycle'.");
+            "'rkl2' or 'subcycle'.");
     }
-    if (nCondIter < 1)
-      Abort("Invalid #ELECTRONCONDUCTION: nCondIter must be at least 1.");
     if (nCondSubcycleMax < 1)
       Abort(
           "Invalid #ELECTRONCONDUCTION: nCondSubcycleMax must be at least 1.");

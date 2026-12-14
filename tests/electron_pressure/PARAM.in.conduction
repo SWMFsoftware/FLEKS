@@ -9,9 +9,10 @@ flux acts along x, the direction of the seeded density (and hence Te)
 perturbation. Flattening Te drives the closure from adiabatic (Pe proportional
 to rho^gamma) towards isothermal (Pe proportional to rho).
 
-Because the conduction step is point-implicit, this stays stable even though
-the explicit diffusion limit dt < dx^2 / (2 nDim chi) is violated by orders of
-magnitude here: that stability is a large part of what this deck tests.
+Because the conduction step uses RKL2 super-time-stepping by default, this
+stays stable even though the explicit diffusion limit dt < dx^2 / (2 nDim chi)
+is violated by orders of magnitude here: that stability is a large part of what
+this deck tests.
 
 Diagnostic: over the plotted points, the relative spread of Pe/rho must now be
 much smaller than that of Pe/rho^gamma - the opposite of PARAM.in.adiabatic.
@@ -66,7 +67,7 @@ reduced below the Spitzer value 9.2e-12: with this normalization the physical
 value is so conductive that Te would be flattened within a single step. The
 chosen value resolves the conduction over the 5 s run while still violating
 the explicit parabolic limit dt < dx^2/(2 chi) by ~80x, which is what the
-point-implicit update is there to survive.
+default RKL2 super-time-stepping update is there to overcome.
 #ELECTRONPRESSURE
 T                       useElectronPressureEq
 1.0e-19                 heatCondKappa0SI  [W/(m K^(7/2))]  reduced for this test
