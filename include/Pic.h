@@ -247,7 +247,6 @@ private:
   bool peCompressionExp = true;
   // Solving strategy for Pe heat conduction (see #ELECTRONCONDUCTION)
   std::string heatCondMethod = "rkl2";
-  int nCondIter = 1;
   int nCondSubcycleMax = 100;
   // Electron-ion collisional heat exchange (#ELECTRONCOLLISION)
   bool useHeatExchange = false;

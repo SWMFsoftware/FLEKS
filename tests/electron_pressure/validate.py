@@ -127,11 +127,10 @@ def _spreads():
 
     The ion acoustic wave is standing and Landau damped, so the density
     contrast decays from frame to frame, and the first frames still carry the
-    initial adiabatic transient that the conduction needs ~2 s to flatten
-    (the point-implicit update is stable for any step but converges at one
-    Jacobi sweep per step). The frame where the two closure hypotheses differ
-    most, max |spreadA - spreadI|, is therefore the meaningful one: in
-    noise-only frames both spreads are equal and the difference vanishes.
+    initial adiabatic transient before conduction flattens Te. The frame where
+    the two closure hypotheses differ most, max |spreadA - spreadI|, is
+    therefore the meaningful one: in noise-only frames both spreads are equal
+    and the difference vanishes.
     """
     plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
     best = None

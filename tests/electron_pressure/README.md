@@ -8,8 +8,8 @@ Verification suite for the hybrid-PIC electron pressure models in FLEKS:
        = (gamma_e - 1) [ eta |J|^2 - div(kappa_hat . grad(Te)) + H_ei ]
    ```
    with `u_e = (J_i - J) / rho_q`, SSP-RK2 advection + exponential compression,
-   conservative face-centered heat conduction (`rkl2` default, `point-implicit`,
-   `subcycle`), Ohmic heating (`#ELECTRONHEATING`, default `T`), and
+   conservative face-centered heat conduction (`rkl2` default, `subcycle`),
+   Ohmic heating (`#ELECTRONHEATING`, default `T`), and
    point-implicit electron–ion equilibration (`#ELECTRONCOLLISION`).
 
 2. **Gyrotropic / anisotropic electron pressure (`#ELECTRONANISO`)**:
@@ -24,8 +24,8 @@ Verification suite for the hybrid-PIC electron pressure models in FLEKS:
 | Deck | Model / Physics | Validation Criterion |
 |------|-----------------|----------------------|
 | `adiabatic` | Scalar PDE (`kappa0 = 0`, `B = 0`) | `Pe / rho^gamma` flat vs `Pe / rho` |
-| `conduction` | Scalar PDE (`point-implicit`, `B = 0`) | `Pe / rho` flat vs `Pe / rho^gamma` |
-| `crossfield` | Scalar PDE (`point-implicit`, `By != 0`) | Cross-field conduction suppressed (`Pe / rho^gamma` flat) |
+| `conduction` | Scalar PDE (`rkl2` default, `B = 0`) | `Pe / rho` flat vs `Pe / rho^gamma` |
+| `crossfield` | Scalar PDE (`rkl2` default, `By != 0`) | Cross-field conduction suppressed (`Pe / rho^gamma` flat) |
 | `conduction_rkl2` | Scalar PDE (`rkl2` default, `B = 0`) | Flat `Te`, `sum(Pe)` conserved to `< 1e-5`, zero checkerboard |
 | `ohmic` | `#ELECTRONHEATING T` (`rk4`) | Resistive decay heats `Pe` and conserves `B^2/(8*pi) + Pe/(gamma-1)` |
 | `pc` | `#ELECTRONHEATING T` (`rk4-pc`) | Predictor-corrector gives identical non-doubled Ohmic heating |

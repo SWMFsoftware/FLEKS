@@ -55,7 +55,6 @@ T                       ambipolarInStages
 
 #ELECTRONCONDUCTION
 rkl2                    heatCondMethod
-1                       nCondIter
 100                     nCondSubcycleMax
 
 #HALLTERM

@@ -2029,7 +2029,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
 //   dP/dt = -energyScale * div(q),   q = -kappaScale * kappa_hat . grad(T),
 // with T = P / n_e, Spitzer kappa = heatCondKappa0 * T^2.5, compact 2-point
 // normal gradients (checkerboard-free), MC-limited transverse gradients, and
-// RKL2 / subcycle / symmetric point-implicit time integration.
+// RKL2 / explicit subcycle time integration.
 void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
                                        int iStateComp, const MultiFab& rho,
                                        const MultiFab& bTot, Real kappaScale,
@@ -2431,110 +2431,6 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
     }
   };
 
-  // Symmetric conservative face-flux point-implicit pass over subDt.
-  auto apply_point_implicit = [&](Real subDt) {
-    fill_T_from_P(peWork, teWork);
-    for (int d = 0; d < nDim; ++d) {
-      if (!activeDir[d])
-        continue;
-      const int t1 = (d + 1) % 3;
-      const int t2 = (d + 2) % 3;
-      const bool actT1 = (t1 < nDim && activeDir[t1]);
-      const bool actT2 = (t2 < nDim && activeDir[t2]);
-      const Real invD = invDxArr[d];
-      const Real invD2 = invD * invD;
-      const Real invT1 = actT1 ? invDxArr[t1] : 0.0;
-      const Real invT2 = actT2 ? invDxArr[t2] : 0.0;
-      const int di = (d == ix_) ? 1 : 0;
-      const int dj = (d == iy_) ? 1 : 0;
-      const int dk = (d == iz_) ? 1 : 0;
-      const int t1i = (t1 == ix_) ? 1 : 0;
-      const int t1j = (t1 == iy_) ? 1 : 0;
-      const int t1k = (t1 == iz_) ? 1 : 0;
-      const int t2i = (t2 == ix_) ? 1 : 0;
-      const int t2j = (t2 == iy_) ? 1 : 0;
-      const int t2k = (t2 == iz_) ? 1 : 0;
-
-      for (MFIter mfi(fluxTmp[d]); mfi.isValid(); ++mfi) {
-        const Box& fbox = mfi.validbox();
-        const Array4<Real>& arrQ = fluxTmp[d][mfi].array();
-        const Array4<Real const>& arrK = faceCond[d][mfi].const_array();
-        const Array4<Real const>& arrT = teWork[mfi].const_array();
-        const Array4<Real const>& arrRho = rhoGhost[mfi].const_array();
-        parallel_for_omp(
-            fbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-              const Real kN = arrK(i, j, k, 0);
-              const Real kT1 = arrK(i, j, k, 1);
-              const Real kT2 = arrK(i, j, k, 2);
-              if (kN == 0.0 && kT1 == 0.0 && kT2 == 0.0) {
-                arrQ(i, j, k) = 0.0;
-                return;
-              }
-              const int iL = i - di, jL = j - dj, kL = k - dk;
-              const Real gN = (arrT(i, j, k) - arrT(iL, jL, kL)) * invD;
-              Real gT1 = 0.0, gT2 = 0.0;
-              if (actT1 && kT1 != 0.0) {
-                const Real gL = 0.5 *
-                                (arrT(iL + t1i, jL + t1j, kL + t1k) -
-                                 arrT(iL - t1i, jL - t1j, kL - t1k)) *
-                                invT1;
-                const Real gR = 0.5 *
-                                (arrT(i + t1i, j + t1j, k + t1k) -
-                                 arrT(i - t1i, j - t1j, k - t1k)) *
-                                invT1;
-                gT1 = pe_slope(3, gL, gR);
-              }
-              if (actT2 && kT2 != 0.0) {
-                const Real gL = 0.5 *
-                                (arrT(iL + t2i, jL + t2j, kL + t2k) -
-                                 arrT(iL - t2i, jL - t2j, kL - t2k)) *
-                                invT2;
-                const Real gR = 0.5 *
-                                (arrT(i + t2i, j + t2j, k + t2k) -
-                                 arrT(i - t2i, j - t2j, k - t2k)) *
-                                invT2;
-                gT2 = pe_slope(3, gL, gR);
-              }
-              const Real neL = amrex::max(arrRho(iL, jL, kL), rhoFloor);
-              const Real neR = amrex::max(arrRho(i, j, k), rhoFloor);
-              const Real lamF = kN * invD2 * (1.0 / neL + 1.0 / neR);
-              const Real denom = 1.0 + subDt * energyScale * lamF;
-              arrQ(i, j, k) = -(kN * gN + kT1 * gT1 + kT2 * gT2) / denom;
-            });
-      }
-    }
-
-    const bool actX = activeDir[ix_];
-    const bool actY = activeDir[iy_];
-    const bool actZ = (nDim > 2 && activeDir[iz_]);
-    const Real invX = invDxArr[ix_];
-    const Real invY = invDxArr[iy_];
-    const Real invZ = invDxArr[iz_];
-
-    for (MFIter mfi(peWork); mfi.isValid(); ++mfi) {
-      const Box& box = mfi.validbox();
-      const Array4<Real>& arrP = peWork[mfi].array();
-      const Array4<Real const> qX =
-          actX ? fluxTmp[ix_][mfi].const_array() : Array4<Real const>();
-      const Array4<Real const> qY =
-          actY ? fluxTmp[iy_][mfi].const_array() : Array4<Real const>();
-      const Array4<Real const> qZ =
-          actZ ? fluxTmp[iz_][mfi].const_array() : Array4<Real const>();
-      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-        Real divQ = 0.0;
-        if (actX)
-          divQ += (qX(i + 1, j, k) - qX(i, j, k)) * invX;
-        if (actY)
-          divQ += (qY(i, j + 1, k) - qY(i, j, k)) * invY;
-        if (actZ)
-          divQ += (qZ(i, j, k + 1) - qZ(i, j, k)) * invZ;
-        arrP(i, j, k) =
-            amrex::max(arrP(i, j, k) - subDt * energyScale * divQ, peMinLocal);
-      });
-    }
-    fill_pe_ghosts(peWork);
-  };
-
   Real dtRem = dt;
 
   if (heatCondMethod == "rkl2") {
@@ -2625,9 +2521,6 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
     while (dtRem > 0.0 && pass < nCondSubcycleMax) {
       ++pass;
       const Real subDt = amrex::min(dtRem, dtCFL);
-      if (pass == nCondSubcycleMax && subDt < dtRem) {
-        break;
-      }
       eval_rhs(peWork, rhs);
       for (MFIter mfi(peWork); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
@@ -2645,10 +2538,14 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
   }
 
   if (dtRem > 0.0) {
-    const int nPasses = (heatCondMethod == "point-implicit") ? nCondIter : 1;
-    const Real subDt = dtRem / static_cast<Real>(nPasses);
-    for (int pass = 0; pass < nPasses; ++pass) {
-      apply_point_implicit(subDt);
+    static bool warnedCap = false;
+    if (!warnedCap) {
+      warnedCap = true;
+      amrex::Print()
+          << "WARNING: heat conduction method '" << heatCondMethod
+          << "' reached nCondSubcycleMax (" << nCondSubcycleMax << ") on level "
+          << iLev << " and advanced " << (dt - dtRem) << " of " << dt
+          << "; consider increasing nCondSubcycleMax or reducing dt.\n";
     }
   }
 
