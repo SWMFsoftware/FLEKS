@@ -139,7 +139,7 @@ void IntrinsicBField::convert_units(Real si2NoB, Real si2NoL, Real si2NoV,
   // radius of the inner body, else the planetary radius.
   if (rRefSI_ > 0.0)
     rRefCode_ = rRefSI_ * si2NoL;
-  else if (useBody)
+  else if (useBody && bodyRadiusCode > 0.0)
     rRefCode_ = bodyRadiusCode;
   else
     rRefCode_ = rPlanetCode_;

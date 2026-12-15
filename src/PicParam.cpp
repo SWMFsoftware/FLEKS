@@ -205,26 +205,82 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
   } else if (command == "#BODY") {
     std::string type;
     param.read_var("type", type);
-    if (type != "sphere")
+
+    // Geometry is in code units (one length unit is lNormSI metres), like
+    // #REGION, and unlike #PLANETRADIUS which is in SI.
+    if (type == "sphere") {
+      Real radius = 0.0;
+      param.read_var("radius", radius);
+      Real center[nDim];
+      for (int i = 0; i < nDim; i++)
+        param.read_var("center", center[i]);
+      set_body(center, radius);
+      Print() << grid.get_body().describe() << "\n";
+    } else if (type == "box") {
+      Real lo[nDim], hi[nDim];
+      for (int i = 0; i < nDim; i++) {
+        param.read_var("min", lo[i]);
+        param.read_var("max", hi[i]);
+        if (hi[i] <= lo[i])
+          Abort("Invalid #BODY box: max must exceed min.");
+      }
+      grid.set_body_box(lo, hi);
+      Print() << grid.get_body().describe() << "\n";
+    } else if (type == "ellipsoid") {
+      Real radii[nDim], center[nDim];
+      for (int i = 0; i < nDim; i++) {
+        param.read_var("radius", radii[i]);
+        if (radii[i] <= 0.0)
+          Abort("Invalid #BODY ellipsoid: radii must be positive.");
+      }
+      for (int i = 0; i < nDim; i++)
+        param.read_var("center", center[i]);
+      grid.set_body_ellipsoid(center, radii);
+      Print() << grid.get_body().describe() << "\n";
+    } else if (type == "cylinder") {
+      int iAxis = 2;
+      Real radius = 0.0, height = 0.0;
+      param.read_var("iAxis", iAxis);
+      if (iAxis < 0 || iAxis > 2)
+        Abort("Invalid #BODY cylinder: iAxis must be 0, 1, or 2.");
+      param.read_var("radius", radius);
+      if (radius <= 0.0)
+        Abort("Invalid #BODY cylinder: radius must be positive.");
+      param.read_var("height", height);
+      if (nDim > 2 && !grid.is_fake_2d() && height <= 0.0)
+        Abort("Invalid #BODY cylinder: height must be positive in 3D.");
+      Real center[nDim];
+      for (int i = 0; i < nDim; i++)
+        param.read_var("center", center[i]);
+      grid.set_body_cylinder(center, radius, height, iAxis);
+      Print() << grid.get_body().describe() << "\n";
+    } else if (type == "region") {
+      std::string regionExpr;
+      param.read_var("region", regionExpr);
+      if (regionExpr.empty())
+        Abort("Invalid #BODY region: expression cannot be empty.");
+      set_body_region(regionExpr);
+    } else if (type == "mesh") {
+      std::string fileName;
+      Real scale = 1.0;
+      param.read_var("fileName", fileName);
+      param.read_var("scale", scale);
+      if (scale <= 0.0)
+        Abort("Invalid #BODY mesh: scale must be positive.");
+      Real center[nDim];
+      for (int i = 0; i < nDim; i++)
+        param.read_var("center", center[i]);
+      Real rotDeg[3] = { 0.0, 0.0, 0.0 };
+      param.read_optional("rotX", rotDeg[0]);
+      param.read_optional("rotY", rotDeg[1]);
+      param.read_optional("rotZ", rotDeg[2]);
+      grid.set_body_mesh(fileName, scale, center, rotDeg);
+      Print() << grid.get_body().describe() << "\n";
+    } else {
       Abort("Error: #BODY type '" + type +
-            "' is not supported. Only 'sphere' is implemented.");
-
-    Real radius;
-    param.read_var("radius", radius);
-
-    Real center[nDim];
-    for (int i = 0; i < nDim; i++)
-      param.read_var("center", center[i]);
-
-    // The geometry is in code units (one length unit is lNormSI metres),
-    // like #REGION, and unlike #PLANETRADIUS which is in SI.
-    set_body(center, radius);
-
-    Print() << "  inner body: sphere, radius = " << get_body_radius()
-            << ", center = (";
-    for (int i = 0; i < nDim; i++)
-      Print() << (i > 0 ? ", " : "") << get_body_center()[i];
-    Print() << ") [code units]\n";
+            "' is not supported. Accepted values: sphere, box, ellipsoid, "
+            "cylinder, region, mesh.");
+    }
   } else if (command == "#BODYBOUNDARY" || command == "#INNERBOUNDARY") {
     std::string particle, field;
     param.read_var("particleBoundary", particle);
@@ -1214,8 +1270,11 @@ void Pic::post_process_param() {
   }
 
   if (use_body()) {
-    if (get_body_radius() <= 0)
+    if (is_body_sphere() && get_body_radius() <= 0)
       Abort("Invalid #BODY: radius must be positive.");
+
+    if (grid.get_body().type() == BodyType::Region)
+      Print() << grid.get_body().describe() << "\n";
 
     if (body_particle_bc() == ParticleBC::ambipolar) {
       if (useHybridPIC)
@@ -1247,11 +1306,12 @@ void Pic::post_process_param() {
     const auto plo = Geom(0).ProbLo();
     const auto phi = Geom(0).ProbHi();
     const auto& dom = Geom(0).Domain();
+    Real bodyLo[3], bodyHi[3];
+    get_body_bounds(bodyLo, bodyHi);
     for (int i = 0; i < nDim; i++) {
       if (dom.length(i) <= 1)
         continue;
-      if (get_body_center()[i] - get_body_radius() <= plo[i] ||
-          get_body_center()[i] + get_body_radius() >= phi[i])
+      if (bodyLo[i] <= plo[i] || bodyHi[i] >= phi[i])
         Abort("Invalid #BODY: the body must be strictly inside the "
               "simulation domain.");
     }
@@ -1278,6 +1338,9 @@ void Pic::post_process_param() {
     if (nDim < 3)
       Abort("Invalid configuration: BodyFieldBC::ionosphere requires a 3D "
             "simulation.");
+    if (!is_body_sphere())
+      Abort("Invalid configuration: BodyFieldBC::ionosphere requires a "
+            "spherical #BODY.");
     if (!intrinsicB_ || !intrinsicB_->use_dipole())
       Abort("Invalid configuration: BodyFieldBC::ionosphere requires #DIPOLE.");
   }
@@ -1577,7 +1640,7 @@ void Pic::convert_body_reservoir() {
   const Real si2noL = fi->get_Si2NoL();
   br.rMax = br.rMaxSI * si2noL;
   br.rMin = (br.rMinSI > 0.0) ? (br.rMinSI * si2noL)
-                              : (use_body() ? get_body_radius() : 0.0);
+                              : (is_body_sphere() ? get_body_radius() : 0.0);
   if (!use_body() && br.rMinSI <= 0.0) {
     Abort("Invalid #BODYRESERVOIR: specify positive innerRadius or #BODY.");
   }
@@ -1629,7 +1692,8 @@ void Pic::convert_intrinsic_B() {
 
   intrinsicB_->convert_units(
       fi->get_Si2NoB(), fi->get_Si2NoL(), fi->get_Si2NoV(),
-      fi->get_rPlanet_SI(), bodyCenterTmp, get_body_radius(), use_body(), nDim);
+      fi->get_rPlanet_SI(), bodyCenterTmp,
+      is_body_sphere() ? get_body_radius() : Real(0.0), use_body(), nDim);
 
   Print() << intrinsicB_->describe() << "\n";
 

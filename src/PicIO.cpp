@@ -457,6 +457,14 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
                : 0.0;
   }
 
+  if (varLower == "bodynx" || varLower == "bodyny" || varLower == "bodynz") {
+    if (!use_body() || !isValidMFI || !has_body_normals(iLev))
+      return 0.0;
+    const int comp =
+        (varLower == "bodynx") ? 0 : (varLower == "bodyny" ? 1 : 2);
+    return node_body_normal(iLev)[mfi].const_array()(ijk, comp);
+  }
+
   // The particle-derived variables (rhoS0, uxS0, jHatx, nMM, ...) are zero
   // inside the body. is_body_moment_var() matches them in both the PC ('S0')
   // and the OH-PT ('Pop1') spelling.

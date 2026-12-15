@@ -27,6 +27,7 @@
 #include "Array1D.h"
 #include "BC.h"
 #include "Constants.h"
+#include "InnerBody.h"
 #include "RefineRegions.h"
 #include "TimeCtr.h"
 
@@ -76,12 +77,12 @@ protected:
   std::string tag;
 
   // Geometry of the optional absorbing inner body declared by #BODY, in
-  // normalized (code) units: a sphere of radius bodyRadius around bodyCenter.
-  // The body is static, so the mask is built when the grid is (re)generated.
-  bool useBody = false;
-  amrex::Real bodyCenter[3] = { 0.0, 0.0, 0.0 };
-  amrex::Real bodyRadius = 0.0;
-  amrex::Real bodyRadius2 = 0.0;
+  // normalized (code) units. The body is static, so the masks and surface
+  // normals are built when the grid is (re)generated.
+  InnerBody innerBody;
+  std::string bodyRegionStr;
+  amrex::Vector<amrex::MultiFab> cellBodyNormal;
+  amrex::Vector<amrex::MultiFab> nodeBodyNormal;
 
 private:
   // Here is the inheritance chain: AmrInfo -> AmrMesh -> AmrCore -> Grid. We
@@ -114,6 +115,8 @@ public:
     cellCost.resize(n_lev_max());
     bodyNetCharge.resize(n_lev_max());
     bodyNetChargeInc.resize(n_lev_max());
+    cellBodyNormal.resize(n_lev_max());
+    nodeBodyNormal.resize(n_lev_max());
     refineRegionsStr.resize(n_lev_max());
     refineRegions.resize(n_lev_max());
     SetGridEff(0.7);
@@ -262,7 +265,11 @@ public:
 
   //---- Inner body (see the #BODY command) ----
 
-  bool use_body() const { return useBody; }
+  bool use_body() const {
+    return innerBody.is_active() || !bodyRegionStr.empty();
+  }
+
+  bool is_body_sphere() const { return innerBody.is_sphere(); }
 
   // Particle condition on the body surface, set by #BODYBOUNDARY. It lives
   // here, next to the geometry, because the particles only see the Grid.
@@ -294,33 +301,75 @@ public:
            !bodyNetChargeInc[iLev].empty();
   }
 
-  amrex::Real get_body_radius() const { return bodyRadius; }
-
-  const amrex::Real* get_body_center() const { return bodyCenter; }
-
-  // Declare the absorbing body. `center` is in code units and may be a
-  // nDim-long array; a null pointer means the origin.
-  void set_body(const amrex::Real* center, const amrex::Real radius) {
-    useBody = true;
-    bodyRadius = radius;
-    bodyRadius2 = radius * radius;
-    for (int i = 0; i < 3; i++)
-      bodyCenter[i] = (center == nullptr) ? 0.0 : center[i];
+  const amrex::MultiFab& cell_body_normal(int iLev = 0) const {
+    return cellBodyNormal[iLev];
+  }
+  const amrex::MultiFab& node_body_normal(int iLev = 0) const {
+    return nodeBodyNormal[iLev];
+  }
+  bool has_body_normals(int iLev = 0) const {
+    return iLev < static_cast<int>(nodeBodyNormal.size()) &&
+           !nodeBodyNormal[iLev].empty();
   }
 
-  // Is the point 'loc' (code units) inside the body? The test uses the
-  // active dimensions, so a fake-2D run measures the radius in x-y only.
-  AMREX_GPU_HOST_DEVICE bool is_inside_body(const amrex::Real* loc) const {
-    if (!useBody)
-      return false;
+  amrex::Real get_body_radius() const { return innerBody.get_sphere_radius(); }
 
-    const int activeDim = get_dim();
-    amrex::Real r2 = 0;
-    for (int i = 0; i < activeDim; i++) {
-      const amrex::Real delta = loc[i] - bodyCenter[i];
-      r2 += delta * delta;
-    }
-    return r2 < bodyRadius2;
+  amrex::Real get_body_bounding_radius() const {
+    return innerBody.get_bounding_radius();
+  }
+
+  const amrex::Real* get_body_center() const { return innerBody.get_center(); }
+
+  void get_body_bounds(amrex::Real lo[3], amrex::Real hi[3]) const {
+    innerBody.get_bounds(lo, hi);
+  }
+
+  const InnerBody& get_body() const { return innerBody; }
+
+  BodyQuery query_body(const amrex::Real* loc) const {
+    return innerBody.query(loc, get_dim());
+  }
+
+  // Declare a spherical absorbing body. `center` is in code units and may be an
+  // nDim-long array; a null pointer means the origin.
+  void set_body(const amrex::Real* center, const amrex::Real radius) {
+    bodyRegionStr.clear();
+    innerBody.set_sphere(center, radius);
+  }
+
+  void set_body_box(const amrex::Real* lo, const amrex::Real* hi) {
+    bodyRegionStr.clear();
+    innerBody.set_box(lo, hi);
+  }
+
+  void set_body_ellipsoid(const amrex::Real* center, const amrex::Real* radii) {
+    bodyRegionStr.clear();
+    innerBody.set_ellipsoid(center, radii);
+  }
+
+  void set_body_cylinder(const amrex::Real* center, const amrex::Real radius,
+                         const amrex::Real height, const int iAxis) {
+    bodyRegionStr.clear();
+    innerBody.set_cylinder(center, radius, height, iAxis);
+  }
+
+  void set_body_mesh(const std::string& fileName, const amrex::Real scale,
+                     const amrex::Real* center, const amrex::Real* rotDeg) {
+    bodyRegionStr.clear();
+    innerBody.set_mesh(fileName, scale, center, rotDeg);
+  }
+
+  void set_body_region(const std::string& selector) {
+    bodyRegionStr = selector;
+  }
+
+  void rebuild_body_region(const amrex::Vector<std::shared_ptr<Shape> >& shapes,
+                           const std::set<std::string>& shapeNames);
+
+  // Is the point 'loc' (code units) inside the body? The test uses the
+  // active dimensions, so a fake-2D run evaluates the cross-section in x-y.
+  bool is_inside_body(const amrex::Real* loc) const {
+    return innerBody.is_inside(loc, get_dim());
   }
 
   void print_grid_info(bool printBoxes = false);

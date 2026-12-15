@@ -1380,8 +1380,7 @@ void Pic::wave_velocity_kick(const Real* pos, Real t, Real& dvx, Real& dvy,
 // Inner body field boundary (see #BODY / #BODYBOUNDARY).
 //
 // All these operators work on the nodes/cells flagged with bit::iBody_ and use
-// the radial direction from the body center as the surface normal, which is
-// the smooth spherical normal rather than the staircase face normal.
+// the precomputed smooth outward surface normal stored on the grid.
 //==========================================================
 
 void Pic::zero_body_E(amrex::MultiFab& mf, const int iLev) {
@@ -1400,41 +1399,31 @@ void Pic::zero_body_interior_E(amrex::MultiFab& mf, const int iLev) {
 //==========================================================
 void Pic::project_body_E(amrex::MultiFab& mf, const int iLev) {
   // conducting: E <- (E.n) n, i.e. the tangential electric field vanishes and
-  // the radial component is kept. This is a surface condition: it is applied
+  // the normal component is kept. This is a surface condition: it is applied
   // to the one-cell-thick surface layer of the body, while the interior is
   // field free.
-  if (mf.nComp() < 3)
+  if (mf.nComp() < 3 || !has_body_normals(iLev))
     return;
 
-  const auto plo = Geom(iLev).ProbLo();
-  const auto dx = Geom(iLev).CellSize();
-  const Real cx = get_body_center()[ix_];
-  const Real cy = get_body_center()[iy_];
-  const Real cz = get_body_center()[iz_];
   const auto& status = node_status(iLev);
-
-  const int activeDim = get_dim();
+  const auto& normMF = node_body_normal(iLev);
 
   for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
     const Box& box = mfi.fabbox();
     auto arr = mf[mfi].array();
     const auto statusArr = status[mfi].array();
+    const auto normArr = normMF[mfi].const_array();
 
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
       if (!bit::is_body(statusArr(i, j, k)) ||
           bit::is_body_interior(statusArr(i, j, k)))
         return;
 
-      const Real x = plo[ix_] + i * dx[ix_] - cx;
-      const Real y = (activeDim > 1) ? plo[iy_] + j * dx[iy_] - cy : 0.0;
-      const Real z = (activeDim > 2) ? plo[iz_] + k * dx[iz_] - cz : 0.0;
-      const Real r = std::sqrt(x * x + y * y + z * z);
-      if (r <= 0.0)
+      const Real nx = normArr(i, j, k, 0);
+      const Real ny = normArr(i, j, k, 1);
+      const Real nz = normArr(i, j, k, 2);
+      if (nx * nx + ny * ny + nz * nz <= Real(0.0))
         return;
-
-      const Real nx = x / r;
-      const Real ny = y / r;
-      const Real nz = z / r;
 
       const Real ex = arr(i, j, k, ix_);
       const Real ey = arr(i, j, k, iy_);
@@ -1454,19 +1443,12 @@ void Pic::project_body_B(amrex::MultiFab& mf, const int iLev) {
   // evolved field picks up B1.n = -B0.n and the surface current
   // n x (B1 + B0) closes on the intrinsic field instead of being shorted out.
   // Without B0 this is the plain B1 <- B1 - (B1.n) n. BATSRUS splits it too.
-  if (mf.nComp() < 3)
+  if (mf.nComp() < 3 || !has_body_normals(iLev))
     return;
 
   const bool isCell = mf.ixType().cellCentered();
   const auto& status = isCell ? cell_status(iLev) : node_status(iLev);
-  const auto plo = Geom(iLev).ProbLo();
-  const auto dx = Geom(iLev).CellSize();
-  const Real cx = get_body_center()[ix_];
-  const Real cy = get_body_center()[iy_];
-  const Real cz = get_body_center()[iz_];
-  // Cell centers sit half a cell above the lower node.
-  const Real shift = isCell ? 0.5 : 0.0;
-  const int activeDim = get_dim();
+  const auto& normMF = isCell ? cell_body_normal(iLev) : node_body_normal(iLev);
 
   const amrex::MultiFab* b0 = nullptr;
   if (use_intrinsic_B()) {
@@ -1481,6 +1463,7 @@ void Pic::project_body_B(amrex::MultiFab& mf, const int iLev) {
     const Box& box = mfi.fabbox();
     auto arr = mf[mfi].array();
     const auto statusArr = status[mfi].array();
+    const auto normArr = normMF[mfi].const_array();
     const Array4<amrex::Real const> b0Arr =
         b0 ? (*b0)[mfi].array() : Array4<amrex::Real const>();
 
@@ -1489,18 +1472,11 @@ void Pic::project_body_B(amrex::MultiFab& mf, const int iLev) {
           bit::is_body_interior(statusArr(i, j, k)))
         return;
 
-      const Real x = plo[ix_] + (i + shift) * dx[ix_] - cx;
-      const Real y =
-          (activeDim > 1) ? plo[iy_] + (j + shift) * dx[iy_] - cy : 0.0;
-      const Real z =
-          (activeDim > 2) ? plo[iz_] + (k + shift) * dx[iz_] - cz : 0.0;
-      const Real r = std::sqrt(x * x + y * y + z * z);
-      if (r <= 0.0)
+      const Real nx = normArr(i, j, k, 0);
+      const Real ny = normArr(i, j, k, 1);
+      const Real nz = normArr(i, j, k, 2);
+      if (nx * nx + ny * ny + nz * nz <= Real(0.0))
         return;
-
-      const Real nx = x / r;
-      const Real ny = y / r;
-      const Real nz = z / r;
 
       const Real bx = arr(i, j, k, ix_);
       const Real by = arr(i, j, k, iy_);

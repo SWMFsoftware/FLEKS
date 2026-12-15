@@ -1,6 +1,10 @@
 #ifndef _REGIONS_H_
 #define _REGIONS_H_
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <memory>
 #include <sstream>
 
 #include "Shape.h"
@@ -78,6 +82,79 @@ public:
     }
 
     return isIncluded && !isExcluded;
+  }
+
+  bool empty() const { return includeList.empty(); }
+
+  amrex::Real signed_distance(const amrex::Real* xyz,
+                              int activeDim = nDim) const {
+    if (includeList.empty())
+      return std::numeric_limits<amrex::Real>::max();
+    amrex::Real dIn = std::numeric_limits<amrex::Real>::max();
+    for (const auto& shape : shapes) {
+      if (is_include(shape.get()))
+        dIn = std::min(dIn, shape->signed_distance(xyz, activeDim));
+    }
+    amrex::Real dExc = std::numeric_limits<amrex::Real>::lowest();
+    for (const auto& shape : shapes) {
+      if (is_exclude(shape.get()))
+        dExc = std::max(dExc, -shape->signed_distance(xyz, activeDim));
+    }
+    return std::max(dIn, dExc);
+  }
+
+  void get_bounds(amrex::Real lo[3], amrex::Real hi[3]) const {
+    bool any = false;
+    for (int d = 0; d < 3; ++d) {
+      lo[d] = std::numeric_limits<amrex::Real>::max();
+      hi[d] = std::numeric_limits<amrex::Real>::lowest();
+    }
+    for (const auto& shape : shapes) {
+      if (!is_include(shape.get()))
+        continue;
+      amrex::Real sLo[3], sHi[3];
+      shape->get_bounds(sLo, sHi);
+      for (int d = 0; d < 3; ++d) {
+        lo[d] = std::min(lo[d], sLo[d]);
+        hi[d] = std::max(hi[d], sHi[d]);
+      }
+      any = true;
+    }
+    if (!any) {
+      for (int d = 0; d < 3; ++d) {
+        lo[d] = 0.0;
+        hi[d] = 0.0;
+      }
+    }
+  }
+
+  void normal(const amrex::Real* xyz, int activeDim, amrex::Real n[3],
+              amrex::Real eps) const {
+    const int dim = std::min(activeDim, nDim);
+    amrex::Real pPlus[3] = { 0.0, 0.0, 0.0 };
+    amrex::Real pMinus[3] = { 0.0, 0.0, 0.0 };
+    for (int d = 0; d < dim; ++d) {
+      pPlus[d] = xyz[d];
+      pMinus[d] = xyz[d];
+    }
+    amrex::Real g[3] = { 0.0, 0.0, 0.0 };
+    for (int d = 0; d < dim; ++d) {
+      pPlus[d] = xyz[d] + eps;
+      pMinus[d] = xyz[d] - eps;
+      g[d] = (signed_distance(pPlus, activeDim) -
+              signed_distance(pMinus, activeDim)) /
+             (2.0 * eps);
+      pPlus[d] = xyz[d];
+      pMinus[d] = xyz[d];
+    }
+    const amrex::Real norm = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+    if (norm > 0.0) {
+      for (int d = 0; d < 3; ++d)
+        n[d] = (d < dim) ? (g[d] / norm) : 0.0;
+    } else {
+      for (int d = 0; d < 3; ++d)
+        n[d] = 0.0;
+    }
   }
 
 private:

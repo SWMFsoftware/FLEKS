@@ -99,8 +99,28 @@ public:
     return grid.domain_range();
   }
   bool use_body() const { return grid.use_body(); }
+  bool is_body_sphere() const { return grid.is_body_sphere(); }
   amrex::Real get_body_radius() const { return grid.get_body_radius(); }
+  amrex::Real get_body_bounding_radius() const {
+    return grid.get_body_bounding_radius();
+  }
   const amrex::Real* get_body_center() const { return grid.get_body_center(); }
+  void get_body_bounds(amrex::Real lo[3], amrex::Real hi[3]) const {
+    grid.get_body_bounds(lo, hi);
+  }
+  const InnerBody& get_body() const { return grid.get_body(); }
+  BodyQuery query_body(const amrex::Real* loc) const {
+    return grid.query_body(loc);
+  }
+  const amrex::MultiFab& cell_body_normal(int iLev = 0) const {
+    return grid.cell_body_normal(iLev);
+  }
+  const amrex::MultiFab& node_body_normal(int iLev = 0) const {
+    return grid.node_body_normal(iLev);
+  }
+  bool has_body_normals(int iLev = 0) const {
+    return grid.has_body_normals(iLev);
+  }
   int get_dim() const { return grid.get_dim(); }
   const amrex::Vector<amrex::MultiFab>& get_cost() const {
     return grid.get_cost();

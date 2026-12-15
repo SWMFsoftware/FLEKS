@@ -1220,47 +1220,89 @@ public:
     }
   }
 
-  // Specular reflection on the smooth body sphere (#BODYBOUNDARY reflect);
+  // Specular reflection on the smooth body surface (#BODYBOUNDARY reflect);
   // unlike absorption it keeps the particle, so nothing is tallied.
   inline void reflect_particle_at_body(ParticleType& p) {
     if (grid == nullptr)
       return;
 
-    const amrex::Real* c = grid->get_body_center();
-    const amrex::Real radius = grid->get_body_radius();
-
     const int activeDim = grid->get_dim();
 
-    amrex::Real dr[3] = { 0.0, 0.0, 0.0 };
+    if (grid->is_body_sphere()) {
+      const amrex::Real* c = grid->get_body_center();
+      const amrex::Real radius = grid->get_body_radius();
+
+      amrex::Real dr[3] = { 0.0, 0.0, 0.0 };
+      for (int d = 0; d < activeDim; ++d)
+        dr[d] = p.pos(d) - c[d];
+
+      amrex::Real r2 = 0.0;
+      for (int d = 0; d < activeDim; ++d)
+        r2 += dr[d] * dr[d];
+
+      const amrex::Real r = std::sqrt(r2);
+      if (r <= 0.0)
+        return; // Degenerate (particle at the center): leave it unchanged.
+
+      const amrex::Real invR = 1.0 / r;
+      amrex::Real n[3] = { 0.0, 0.0, 0.0 };
+      for (int d = 0; d < activeDim; ++d)
+        n[d] = dr[d] * invR;
+
+      // Mirror the radial position about the surface.
+      const amrex::Real rNew = 2.0 * radius - r;
+      for (int d = 0; d < activeDim; ++d)
+        p.pos(d) = c[d] + rNew * n[d];
+
+      // Only an inward velocity is reversed; an outward one is kept.
+      amrex::Real vn = 0.0;
+      for (int d = 0; d < activeDim; ++d)
+        vn += p.rdata(iup_ + d) * n[d];
+
+      if (vn < 0.0) {
+        for (int d = 0; d < activeDim; ++d)
+          p.rdata(iup_ + d) -= 2.0 * vn * n[d];
+      }
+      return;
+    }
+
+    amrex::Real xyz[3] = { 0.0, 0.0, 0.0 };
+    for (int d = 0; d < nDim; ++d)
+      xyz[d] = p.pos(d);
+
+    const BodyQuery q = grid->query_body(xyz);
+    amrex::Real n2 = 0.0;
     for (int d = 0; d < activeDim; ++d)
-      dr[d] = p.pos(d) - c[d];
+      n2 += q.normal[d] * q.normal[d];
+    if (n2 <= 0.0)
+      return;
 
-    amrex::Real r2 = 0.0;
+    // Mirror across the closest surface point: x' = x - 2 * signedDist * n.
+    amrex::Real xNew[3] = { xyz[0], xyz[1], xyz[2] };
     for (int d = 0; d < activeDim; ++d)
-      r2 += dr[d] * dr[d];
+      xNew[d] = xyz[d] - 2.0 * q.signedDist * q.normal[d];
 
-    const amrex::Real r = std::sqrt(r2);
-    if (r <= 0.0)
-      return; // Degenerate (particle at the center): leave it unchanged.
+    // Concave-corner guard: if the mirrored point lands back inside an
+    // adjacent lobe, clamp just outside the closest surface point.
+    if (grid->is_inside_body(xNew)) {
+      amrex::Real dxMin = grid->Geom(0).CellSize(0);
+      for (int d = 1; d < activeDim; ++d)
+        dxMin = std::min(dxMin, grid->Geom(0).CellSize(d));
+      const amrex::Real eps = 1.0e-6 * dxMin;
+      for (int d = 0; d < activeDim; ++d)
+        xNew[d] = q.closest[d] + eps * q.normal[d];
+    }
 
-    const amrex::Real invR = 1.0 / r;
-    amrex::Real n[3] = { 0.0, 0.0, 0.0 };
     for (int d = 0; d < activeDim; ++d)
-      n[d] = dr[d] * invR;
+      p.pos(d) = xNew[d];
 
-    // Mirror the radial position about the surface.
-    const amrex::Real rNew = 2.0 * radius - r;
-    for (int d = 0; d < activeDim; ++d)
-      p.pos(d) = c[d] + rNew * n[d];
-
-    // Only an inward velocity is reversed; an outward one is kept.
     amrex::Real vn = 0.0;
     for (int d = 0; d < activeDim; ++d)
-      vn += p.rdata(iup_ + d) * n[d];
+      vn += p.rdata(iup_ + d) * q.normal[d];
 
     if (vn < 0.0) {
       for (int d = 0; d < activeDim; ++d)
-        p.rdata(iup_ + d) -= 2.0 * vn * n[d];
+        p.rdata(iup_ + d) -= 2.0 * vn * q.normal[d];
     }
   }
 

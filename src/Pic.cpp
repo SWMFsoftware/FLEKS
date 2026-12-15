@@ -833,7 +833,7 @@ void Pic::shield_initial_dipole_B(const int iLev) {
     return;
 
   const Real rBodySafe =
-      (use_body() ? get_body_radius() : Real(0.0)) + Real(2.0) * dxMax;
+      (use_body() ? get_body_bounding_radius() : Real(0.0)) + Real(2.0) * dxMax;
   const Real rOut = std::min(Real(0.85) * dInflow, dInflow - Real(2.0) * dxMax);
   const Real rIn = std::max(rBodySafe, Real(0.5) * rOut);
   if (rOut <= rIn + dxMax)
@@ -1694,6 +1694,11 @@ void Pic::build_reservoir_weights() {
   const Real rMinEff = effective_reservoir_rmin();
   const Real rMax = br.rMax;
   const Real* c = get_body_center();
+  const bool checkArbitraryBody = use_body() && !is_body_sphere();
+  Real bodyLo[3] = { 0.0, 0.0, 0.0 };
+  Real bodyHi[3] = { 0.0, 0.0, 0.0 };
+  if (checkArbitraryBody)
+    get_body_bounds(bodyLo, bodyHi);
 
   const int nSub = (nDim > 2) ? 8 : 16;
   const int nk = (nDim > 2) ? nSub : 1;
@@ -1726,17 +1731,33 @@ void Pic::build_reservoir_weights() {
               continue;
 
             const int ijk[3] = { i, j, k };
+            Real xCell[3] = { 0.0, 0.0, 0.0 };
             Real xc[3] = { 0.0, 0.0, 0.0 };
-            for (int iDim = 0; iDim < nDim; iDim++)
-              xc[iDim] = (ijk[iDim] + 0.5) * dxl[iDim] + plol[iDim] - c[iDim];
+            for (int iDim = 0; iDim < nDim; iDim++) {
+              xCell[iDim] = (ijk[iDim] + 0.5) * dxl[iDim] + plol[iDim];
+              xc[iDim] = xCell[iDim] - c[iDim];
+            }
             const Real rc =
                 std::sqrt(xc[0] * xc[0] + xc[1] * xc[1] + xc[2] * xc[2]);
 
             if (rc + 0.9 * dxMax < rMinEff || rc - 0.9 * dxMax > rMax)
               continue;
 
+            bool nearBodyAABB = false;
+            if (checkArbitraryBody) {
+              nearBodyAABB = true;
+              for (int iDim = 0; iDim < get_dim(); iDim++) {
+                if (xCell[iDim] + dxl[iDim] < bodyLo[iDim] ||
+                    xCell[iDim] - dxl[iDim] > bodyHi[iDim]) {
+                  nearBodyAABB = false;
+                  break;
+                }
+              }
+            }
+
             Real fBuf = 0.0;
-            if (rc - 0.9 * dxMax >= rMinEff && rc + 0.9 * dxMax <= rMax) {
+            if (!nearBodyAABB && rc - 0.9 * dxMax >= rMinEff &&
+                rc + 0.9 * dxMax <= rMax) {
               fBuf = 1.0;
             } else {
               int nHit = 0;
@@ -1745,14 +1766,17 @@ void Pic::build_reservoir_weights() {
                   for (int ii = 0; ii < nSub; ii++) {
                     const int sub[3] = { ii, jj, kk };
                     Real r2 = 0.0;
+                    Real subPos[3] = { 0.0, 0.0, 0.0 };
                     for (int iDim = 0; iDim < nDim; iDim++) {
-                      const Real xd =
-                          xc[iDim] +
+                      const Real off =
                           ((sub[iDim] + 0.5) / nSub - 0.5) * dxl[iDim];
+                      subPos[iDim] = xCell[iDim] + off;
+                      const Real xd = xc[iDim] + off;
                       r2 += xd * xd;
                     }
                     const Real r = std::sqrt(r2);
-                    if (r >= rMinEff && r <= rMax)
+                    if (r >= rMinEff && r <= rMax &&
+                        (!nearBodyAABB || !is_inside_body(subPos)))
                       nHit++;
                   }
               fBuf = nHit * invSubTotal;

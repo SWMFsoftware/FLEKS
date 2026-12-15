@@ -1212,6 +1212,33 @@ void Domain::read_param() {
 
         shape =
             std::make_shared<Paraboloid>(name, center, r1, r2, height, iAxis);
+      } else if (type == "ellipsoid") {
+        Real center[nDim], radii[nDim];
+        for (int i = 0; i < nDim; ++i)
+          readParam.read_var("center", center[i]);
+        for (int i = 0; i < nDim; ++i) {
+          readParam.read_var("radius", radii[i]);
+          if (radii[i] <= 0.0)
+            Abort("Invalid #REGION ellipsoid: radii must be positive.");
+        }
+        if (SpaceDim > 2 && isFake2D)
+          center[iz_] = 0;
+        shape = std::make_shared<Ellipsoid>(name, center, radii);
+      } else if (type == "cylinder") {
+        int iAxis;
+        Real center[nDim], radius, height;
+        readParam.read_var("iAxis", iAxis);
+        if (iAxis < 0 || iAxis > 2)
+          Abort("Invalid #REGION cylinder: iAxis must be 0, 1, or 2.");
+        for (int i = 0; i < nDim; ++i)
+          readParam.read_var("center", center[i]);
+        readParam.read_var("radius", radius);
+        if (radius <= 0.0)
+          Abort("Invalid #REGION cylinder: radius must be positive.");
+        readParam.read_var("height", height);
+        if (SpaceDim > 2 && isFake2D)
+          center[iz_] = 0;
+        shape = std::make_shared<Cylinder>(name, center, radius, height, iAxis);
       } else {
         Abort("Unknown #REGION shape: " + type);
       }
@@ -1388,6 +1415,7 @@ void Domain::read_param() {
   // New #REGION definitions become available to selectors, but defining a
   // shape alone must not change the current AMR mesh.
   grid->rebuild_refine_regions(shapeList, shapeNames);
+  grid->rebuild_body_region(shapeList, shapeNames);
   if (readingSessionUpdate && (refineSelectorsChanged || gridEfficiencyChanged))
     grid->mark_refinement_modified();
 
