@@ -1,0 +1,176 @@
+#DESCRIPTION
+Inner-body test with a CSG region body: union of a sphere and an ellipsoid
+minus a cylindrical notch, with conducting field boundaries.
+
+Variant: region (+lobe1 +lobe2 -cavity) + BODYBOUNDARY absorb + conducting.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-3.2                    xMin   [code units]
+ 3.2                    xMax
+-3.2                    yMin
+ 3.2                    yMax
+-0.05                   zMin   one cell: the invariant direction
+ 0.05                   zMax
+
+#NCELL
+64                      nCellX
+64                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#FIELDBOXBOUNDARY
+inflow                  fieldBoxBoundaryLo
+outflow                 fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+
+#PARTICLEBOXBOUNDARY
+inflow                  particleBoxBoundaryLo
+outflow                 particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+
+#INFLOW
+5.0                     rho [/cc]
+100.0                   ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+314000.0                T [K]
+
+#SOLVEEM
+T                       solveEM
+
+#HYBRIDPIC
+F                       useHybridPIC
+
+#EFIELDSOLVER
+1.0e-8                  tol
+30                      nIter
+amrex                   solverType
+auto                    precondType
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     coefDiff
+
+#COMOVING
+T                       solveFieldInCoMov
+5                       nSmoothBackGroundU
+
+#UPWINDE
+T                       useUpwindE
+1                       limiterThetaE
+
+#UPWINDB
+T                       useUpwindB
+1                       limiterThetaB
+
+#SMOOTHJ
+T                       doSmoothJ
+1                       nSmoothJ
+0.5                     coefSmoothJ
+
+#PLASMA
+2                       nS
+1.0                     mass           Species 0: ions
+1.0                     charge
+0.04                    mass           Species 1: electrons
+-1.0                    charge
+
+#UNIFORMSTATE
+5.0                     rho [/cc]   Species 0: ions
+100.0                   ux [km/s]      u_code = 1 (uNormSI = 1e5 m/s)
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+314000.0                T [K]
+5.0                     rho [/cc]   Species 1: electrons (n_e = n_i)
+100.0                   ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+314000.0                T [K]
+0.0                     bx [T]
+3.0e-9                  by [T]         in-plane By
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+-3.0e-4                 ez [V/m]       motional field E = -u x B = (0, 0, -ux * By)
+
+#REGION
+lobe1                   nameRegion
+sphere                  shape
+0.0                     centerX
+-0.65                   centerY
+0.75                    radius
+
+#REGION
+lobe2                   nameRegion
+ellipsoid               shape
+0.0                     centerX
+0.65                    centerY
+0.55                    radiusX
+0.65                    radiusY
+
+#REGION
+cavity                  nameRegion
+cylinder                shape
+2                       iAxis
+0.55                    centerX
+0.0                     centerY
+0.35                    radius
+2.0                     height
+
+#BODY
+region                  type
++lobe1 +lobe2 -cavity   region
+
+#BODYBOUNDARY
+absorb                  particleBoundary
+conducting              fieldBoundary
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI   [m]
+1.0e5                   uNormSI   [m/s]
+
+#MONITOR
+50                      dnReport
+
+#SAVELOG
+10                      dnSavePic
+1                       dnSavePT
+
+#PARTICLES
+4                       npcelx
+4                       npcely
+1                       npcelz
+
+#SAVEPLOT
+1                       nPlot
+z=0 var ascii pic       plotString
+-1                      dn
+2.0                     dt
+1                       dx
+body bodySurf bodySurfN bodyInt bodyIntN bodyNx bodyNy bodyNz rhoS0 rhoS1 Ex Ey Ez Bx By Bz divB   plotVar
+
+#STOP
+-1                      MaxIter
+2.0                     TimeMax

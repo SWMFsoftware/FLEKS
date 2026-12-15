@@ -163,14 +163,23 @@ the default upwind dissipation (MC with the grid-scale sensor),
 `hybrid_linetied` uses hyper-resistivity alone (upwind off) and
 `hybrid_linetied_mc` plain MC upwind.
 
-In CI, only the conducting variants (`body.conducting` and `body.hybrid_conducting`) and `body.hybrid_linetied_mc` are executed by default. The other variants are marked in `.expensive` to keep the test suite fast.
+### Arbitrary Non-Convex Bodies (`mesh` and `region`)
+
+| Deck | `#BODY` Type | `particleBoundary` | `fieldBoundary` | What it asserts |
+|------|--------------|--------------------|-----------------|-----------------|
+| `PARAM.in.mesh_linetied` | `mesh` (`owl.obj`) | absorb | linetied | Non-convex 2D extruded perched horned owl mask (swept ear tufts, round head, folded-wing torso, and pointed tail masked; under-ear notches and tail waist unmasked), zero moments & `E` inside, downstream wake |
+| `PARAM.in.mesh_conducting` | `mesh` (`owl.stl`, binary STL) | absorb | conducting | Smooth outward surface normals (`bodyNx`/`bodyNy`/`bodyNz`) around ear tufts, body, and tail, `E_t = 0` and `B_n = 0` on surface nodes, frozen empty interior cavity, wake forms |
+| `PARAM.in.mesh_reflect` | `mesh` (`owl.obj`) | reflect | linetied | Specular reflection on non-convex perched owl surface (`nBodyAbsorb = 0`, `rho = 0` inside, `E = 0` inside, interior `B` frozen) |
+| `PARAM.in.region_csg` | `region` (`+lobe1 +lobe2 -cavity`) | absorb | conducting | CSG composition (`sphere` + `ellipsoid` − `cylinder`), excluded cavity unmasked, conducting surface constraints, wake forms |
+
+In CI, `body.conducting`, `body.hybrid_conducting`, `body.hybrid_linetied_mc`, and `body.mesh_conducting` run by default. The other variants are listed in `.expensive` to keep the default suite fast.
 
 ## Running
 
 From the FLEKS root directory (requires compiled `bin/FLEKS.exe`):
 
 ```bash
-python3 tests/validate_tests.py --test=body                      # runs the default variants (conducting, hybrid_linetied_mc)
-python3 tests/validate_tests.py --test=body --all                # runs all 9 full-PIC and hybrid variants
+python3 tests/validate_tests.py --test=body                      # runs the default variants (conducting, hybrid_conducting, hybrid_linetied_mc, mesh_conducting)
+python3 tests/validate_tests.py --test=body --all                # runs all 13 body variants (9 spherical + 4 arbitrary non-convex)
 python3 tests/validate_tests.py --test=body.hybrid_conducting   # runs specific variant
 ```

@@ -21,9 +21,19 @@ Variants are discovered from this directory:
   - PARAM.in.hybrid_linetied_mc -> "body_hybrid_linetied_mc" (hybrid_linetied with
                                    plain MC upwind instead of hyper-resistivity)
 
-All of them use the same setup: a uniform plasma streams in +x through a
-2D box (inflow at -x, outflow at +x) past an absorbing sphere of radius R_BODY
-at the origin.
+  Arbitrary non-convex bodies (Full-PIC solver):
+  - PARAM.in.mesh_linetied     -> "body_mesh_linetied"     (owl .obj mesh,
+                                   absorb + linetied)
+  - PARAM.in.mesh_conducting   -> "body_mesh_conducting"   (owl binary .stl
+                                   mesh, absorb + conducting)
+  - PARAM.in.mesh_reflect      -> "body_mesh_reflect"      (owl .obj mesh,
+                                   reflect + linetied)
+  - PARAM.in.region_csg        -> "body_region_csg"        (#BODY region CSG
+                                   +lobe1 +lobe2 -cavity, absorb + conducting)
+
+The spherical variants stream a uniform plasma in +x past an absorbing sphere
+of radius R_BODY at the origin; the mesh and region variants use non-convex
+geometries centered near the origin.
 """
 import logging
 import math
@@ -67,9 +77,58 @@ def _columns(vidx, rows):
     """Return the columns needed by the field checks, or None if missing."""
     out = {}
     for name in ("BODY", "X", "Y", "Z", "EX", "EY", "EZ", "BX", "BY", "BZ",
-                 "RHOS0", "DIVB", "BODYSURF"):
+                 "RHOS0", "DIVB", "BODYSURF", "BODYSURFN",
+                 "BODYINTN", "BODYNX", "BODYNY", "BODYNZ"):
         out[name] = _run_dir.col(vidx, rows, name)
     return out
+
+
+def _is_arbitrary_body(test_name):
+    return bool(test_name and ("mesh" in test_name or "region" in test_name))
+
+
+def _nearest_node(cols, px, py):
+    x, y = cols["X"], cols["Y"]
+    best_i = 0
+    best_d2 = float("inf")
+    for i in range(len(x)):
+        d2 = (x[i] - px) ** 2 + (y[i] - py) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_i = i
+    return best_i
+
+
+def _check_nonconvex_geometry(cols, test_name):
+    """Verify the non-convex lobes are inside and concave indentations are outside."""
+    if "mesh" in test_name:
+        probes = [
+            ((0.0, 1.00), True, "head"),
+            ((0.0, 0.00), True, "torso"),
+            ((-0.56, 1.44), True, "left ear tuft"),
+            ((0.56, 1.44), True, "right ear tuft"),
+            ((0.0, -1.25), True, "tail"),
+            ((0.0, 1.56), False, "above crown"),
+            ((-0.62, 1.20), False, "left under-ear notch"),
+            ((0.62, 1.20), False, "right under-ear notch"),
+            ((-0.52, -1.00), False, "left tail waist"),
+            ((0.52, -1.00), False, "right tail waist"),
+        ]
+    else:
+        probes = [
+            ((0.0, -0.65), True, "sphere lobe"),
+            ((0.0, 0.65), True, "ellipsoid lobe"),
+            ((0.55, 0.0), False, "excluded cylindrical cavity"),
+        ]
+    for (px, py), expect_in, label in probes:
+        idx = _nearest_node(cols, px, py)
+        is_in = cols["BODY"][idx] > 0.5
+        if is_in != expect_in:
+            state = "inside" if is_in else "outside"
+            want = "inside" if expect_in else "outside"
+            return False, (f"Non-convex body mask mismatch at {label} "
+                           f"({px}, {py}): got {state}, expected {want}")
+    return True, "Non-convex geometry mask verified"
 
 
 def _inside_indices(cols):
@@ -229,6 +288,13 @@ def validate_plot(test_name):
     if not inside:
         return False, "No point is marked as inside the body (mask is empty)"
 
+    is_arb = _is_arbitrary_body(test_name)
+    if is_arb:
+        ok, msg = _check_nonconvex_geometry(cols, test_name)
+        if not ok:
+            return False, msg
+        logger.debug("    geometry: %s", msg)
+
     # div(B) on the surface shell: the 'conducting' projection injects a
     # grid-scale divergence there that no operator removes.
     ok, msg = _check_divb(cols, test_name)
@@ -242,25 +308,27 @@ def validate_plot(test_name):
     first_cols = None
     if first_vidx is not None and first_rows:
         first_cols = _columns(first_vidx, first_rows)
-        ok, msg = _check_surface_density(first_cols)
+        ok, msg = _check_surface_density(first_cols, is_arbitrary=is_arb)
         if not ok:
             return False, msg
         logger.debug("    initial frame: %s", msg)
 
-    if test_name in ("body_conducting", "body_hybrid_conducting") or (test_name and test_name.endswith("_conducting")):
+    if test_name in ("body_conducting", "body_hybrid_conducting") or (
+            test_name and (test_name.endswith("_conducting") or
+                           test_name.endswith("_csg"))):
         return _check_conducting(cols, inside, first_cols, test_name=test_name)
     if test_name in ("body_insulating", "body_hybrid_insulating") or (test_name and test_name.endswith("_insulating")):
         return _check_insulating(cols, inside, first_cols)
     if test_name in ("body_reflect", "body_hybrid_reflect") or (test_name and test_name.endswith("_reflect")):
-        return _check_reflect(cols, inside, first_cols)
+        return _check_reflect(cols, inside, first_cols, test_name=test_name)
 
     if test_name in ("body", "body_linetied", "body_hybrid_linetied") or (test_name and test_name.endswith("_linetied")):
-        return _check_linetied(cols, inside, rows)
+        return _check_linetied(cols, inside, rows, test_name=test_name)
 
-    return _check_linetied(cols, inside, rows)
+    return _check_linetied(cols, inside, rows, test_name=test_name)
 
 
-def _check_surface_density(cols):
+def _check_surface_density(cols, is_arbitrary=False):
     """The density next to the body must be the density of the plasma there.
 
     A node-centered CIC moment averages over the cells around the node and the
@@ -278,14 +346,31 @@ def _check_surface_density(cols):
     if dx <= 0:
         return True, "Cannot determine the grid spacing (not checked)"
 
-    far = _median([rho[i] for i in range(len(rho))
-                   if _radial_in_plane(cols, i)[1] > R_BODY + 0.6])
-    if not far:
-        return True, "No far-field sample (surface density not checked)"
+    if is_arbitrary:
+        far = _median([rho[i] for i in range(len(rho))
+                       if abs(cols["X"][i]) > 1.8 or abs(cols["Y"][i]) > 1.8])
+        if not far:
+            return True, "No far-field sample (surface density not checked)"
+        inside_pts = [(cols["X"][i], cols["Y"][i])
+                      for i in range(len(rho)) if cols["BODY"][i] > 0.5]
+        thresh2 = (1.5 * dx) ** 2
+        ratios = []
+        for i in range(len(rho)):
+            if cols["BODY"][i] >= 0.5:
+                continue
+            xi, yi = cols["X"][i], cols["Y"][i]
+            if any((xi - bx) ** 2 + (yi - by) ** 2 <= thresh2
+                   for bx, by in inside_pts):
+                ratios.append(rho[i] / far)
+    else:
+        far = _median([rho[i] for i in range(len(rho))
+                       if _radial_in_plane(cols, i)[1] > R_BODY + 0.6])
+        if not far:
+            return True, "No far-field sample (surface density not checked)"
 
-    ratios = [rho[i] / far for i in range(len(rho))
-              if cols["BODY"][i] < 0.5 and
-              R_BODY - 1.5 * dx <= _radial_in_plane(cols, i)[1] <= R_BODY + 1.5 * dx]
+        ratios = [rho[i] / far for i in range(len(rho))
+                  if cols["BODY"][i] < 0.5 and
+                  R_BODY - 1.5 * dx <= _radial_in_plane(cols, i)[1] <= R_BODY + 1.5 * dx]
     if not ratios:
         return True, "No node next to the body (surface density not checked)"
 
@@ -333,8 +418,12 @@ def _check_divb(cols, test_name):
     if dx <= 0:
         return True, "cannot determine the grid spacing (not checked)"
 
-    far = [_norm(_vec(cols, "B", i)) for i in range(len(divb))
-           if _radial_in_plane(cols, i)[1] > R_BODY + 0.6]
+    if _is_arbitrary_body(test_name):
+        far = [_norm(_vec(cols, "B", i)) for i in range(len(divb))
+               if abs(cols["X"][i]) > 1.8 or abs(cols["Y"][i]) > 1.8]
+    else:
+        far = [_norm(_vec(cols, "B", i)) for i in range(len(divb))
+               if _radial_in_plane(cols, i)[1] > R_BODY + 0.6]
     far.sort()
     if not far:
         return True, "no far-field sample (not checked)"
@@ -347,15 +436,16 @@ def _check_divb(cols, test_name):
         return True, "no surface-shell point in the frame (not checked)"
 
     peak = max(shell) * dx / b_ref
-    limit = (DIVB_SHELL_MAX_CONDUCTING if (test_name or "").endswith("conducting")
-             else DIVB_SHELL_MAX_CONTROL)
+    is_cond = (test_name or "").endswith("conducting") or (
+        test_name or "").endswith("csg")
+    limit = DIVB_SHELL_MAX_CONDUCTING if is_cond else DIVB_SHELL_MAX_CONTROL
     if peak > limit:
         return False, (f"div(B) on the body surface shell is too large "
                        f"(max |divB|*dx/|B| = {peak:.3f} > {limit:g})")
     return True, f"max |divB|*dx/|B| on the shell = {peak:.3f} (<= {limit:g})"
 
 
-def _check_linetied(cols, inside, rows):
+def _check_linetied(cols, inside, rows, test_name=None):
     """Default: the plasma moments and the electric field vanish inside."""
     for name in ("RHOS0", "RHOS1", "EX", "EY", "EZ"):
         values = cols.get(name)
@@ -369,14 +459,16 @@ def _check_linetied(cols, inside, rows):
 
     rho = cols["RHOS0"]
     x, y = cols["X"], cols["Y"]
+    is_arb = _is_arbitrary_body(test_name)
 
     def mean_rho(x_lo, x_hi):
+        y_band = 0.6 if is_arb else 0.5 * R_BODY
         sel = [rho[i] for i in range(len(rows))
-               if x_lo <= x[i] <= x_hi and abs(y[i]) <= 0.5 * R_BODY]
+               if x_lo <= x[i] <= x_hi and abs(y[i]) <= y_band and cols["BODY"][i] < 0.5]
         return (sum(sel) / len(sel)) if sel else None
 
     upstream = mean_rho(-2.4, -1.3)
-    wake = mean_rho(R_BODY + 0.1, 2.4)
+    wake = mean_rho(1.1 if is_arb else (R_BODY + 0.1), 2.4)
 
     if upstream is None or wake is None:
         return True, "Passed (wake sample regions empty)"
@@ -417,8 +509,12 @@ def _check_conducting(cols, inside, first_cols=None, test_name=None):
         return False, "The ambient E or B field is zero (test is vacuous)"
 
     dx = _grid_spacing(cols)
-    surf_mask = cols.get("BODYSURF")
-    int_mask = cols.get("BODYINT")
+    is_arb = _is_arbitrary_body(test_name)
+    surf_mask = cols.get("BODYSURFN") if is_arb else cols.get("BODYSURF")
+    int_mask = cols.get("BODYINTN") if is_arb else cols.get("BODYINT")
+    if is_arb and (surf_mask is None or int_mask is None or
+                   cols.get("BODYNX") is None or cols.get("BODYNY") is None):
+        return False, "Arbitrary conducting check requires bodySurfN/bodyIntN/bodyNx/bodyNy"
     r_surf = R_BODY - 1.5 * dx   # fallback band, solidly in the surface layer
     r_int = R_BODY - 2.5 * dx    # fallback band, solidly in the interior
 
@@ -429,9 +525,13 @@ def _check_conducting(cols, inside, first_cols=None, test_name=None):
     max_db_int = 0.0
     n_surf = n_int = 0
     for i in inside:
-        n2, r2 = _radial_in_plane(cols, i)
-        if n2 is None:
-            continue
+        if is_arb:
+            nx, ny = cols["BODYNX"][i], cols["BODYNY"][i]
+            nr = math.hypot(nx, ny)
+            n2 = (nx / nr, ny / nr) if nr > 0.0 else None
+            r2 = nr
+        else:
+            n2, r2 = _radial_in_plane(cols, i)
 
         is_surface = (surf_mask[i] > 0.5) if surf_mask is not None \
             else (r2 >= r_surf)
@@ -439,21 +539,22 @@ def _check_conducting(cols, inside, first_cols=None, test_name=None):
             else (r2 <= r_int)
 
         if is_surface:
+            if n2 is None:
+                continue
             n_surf += 1
 
             # E x n = 0: in-plane tangential field must vanish, and since n_z = 0,
-            # Ez is also purely tangential to the cylinder surface.
+            # Ez is also purely tangential to the body surface.
             ex, ey, ez = cols["EX"][i], cols["EY"][i], cols["EZ"][i]
             er = ex * n2[0] + ey * n2[1]
             et_inplane = math.hypot(ex - er * n2[0], ey - er * n2[1])
             max_et = max(max_et, math.hypot(et_inplane, ez))
 
-            # B . n = 0 reads Bx*x + By*y + Bz*z = 0. The output plane carries
-            # no z and a body node sits at z = +-dz/2, so the in-plane part may
-            # keep a residual of |Bz| * dz/2 / r.
+            # B . n = 0: on arbitrary bodies node_body_normal already has nz = 0
+            # in fake-2D, so br itself vanishes to tolerance.
             bx, by = cols["BX"][i], cols["BY"][i]
             br = abs(bx * n2[0] + by * n2[1])
-            allowed = abs(cols["BZ"][i]) * Z_HALF / r2
+            allowed = 0.0 if is_arb else (abs(cols["BZ"][i]) * Z_HALF / r2)
             max_br = max(max_br, max(0.0, br - allowed))
         elif is_interior:
             n_int += 1
@@ -510,6 +611,21 @@ def _check_conducting(cols, inside, first_cols=None, test_name=None):
     # In hybrid PIC (Hall-off), upstream ions stream ballistically with
     # E = -u x B, so the conducting BC acts on the surface and cavity.
     is_hybrid = bool(test_name and "hybrid" in test_name)
+    if is_arb:
+        rho = cols.get("RHOS0")
+        if rho is not None:
+            x, y = cols["X"], cols["Y"]
+            def mean_rho(x_lo, x_hi):
+                sel = [rho[i] for i in range(n_pt)
+                       if x_lo <= x[i] <= x_hi and abs(y[i]) <= 0.6 and cols["BODY"][i] < 0.5]
+                return (sum(sel) / len(sel)) if sel else None
+            upstream = mean_rho(-2.4, -1.3)
+            wake = mean_rho(1.1, 2.4)
+            if upstream and wake and wake >= WAKE_MAX_FRAC * upstream:
+                return False, (f"No wake behind the conducting body "
+                               f"(wake/upstream = {wake / upstream:.3f} >= {WAKE_MAX_FRAC})")
+        return True, "Passed (conducting surface constraints, cavity, and wake verified)"
+
     b0 = _median(first_cols["BY"]) if first_cols is not None else None
     if b0 and b0 > 0 and not is_hybrid:
         x, y = cols["X"], cols["Y"]
@@ -637,7 +753,7 @@ def _check_insulating(cols, inside, first_cols=None):
                   f"wake formed)")
 
 
-def _check_reflect(cols, inside, first_cols=None):
+def _check_reflect(cols, inside, first_cols=None, test_name=None):
     """reflect: specular particle reflection and linetied fields.
 
     Analytically:
@@ -670,10 +786,13 @@ def _check_reflect(cols, inside, first_cols=None):
 
     # Check frozen magnetic field in the interior (curl(E) = 0)
     if first_cols is not None and scale_b > 0:
-        dx = _grid_spacing(cols)
-        r_int = R_BODY - 2.5 * dx
-        deep_pts = [i for i in inside
-                    if math.hypot(cols["X"][i], cols["Y"][i]) <= r_int and r_int > 0]
+        if _is_arbitrary_body(test_name) and cols.get("BODYINTN") is not None:
+            deep_pts = [i for i in inside if cols["BODYINTN"][i] > 0.5]
+        else:
+            dx = _grid_spacing(cols)
+            r_int = R_BODY - 2.5 * dx
+            deep_pts = [i for i in inside
+                        if math.hypot(cols["X"][i], cols["Y"][i]) <= r_int and r_int > 0]
         if deep_pts:
             max_db = max(math.sqrt(sum((cols["B" + d][i] - first_cols["B" + d][i])**2
                                        for d in ("X", "Y", "Z")))
