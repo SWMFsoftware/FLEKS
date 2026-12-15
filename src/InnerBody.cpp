@@ -60,6 +60,7 @@ Real InnerBody::get_bounding_radius(int activeDim) const {
       if (dim == 3 && mesh)
         return mesh->bounding_radius();
       // Fall through to active-dim AABB bound for 2D / fake-2D.
+      [[fallthrough]];
     case BodyType::Box:
     case BodyType::Cylinder:
     case BodyType::Region: {
