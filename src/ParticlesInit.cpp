@@ -822,24 +822,31 @@ void Particles<NStructReal, NStructInt>::inject_reservoir_shell(
               auto p = make_particle();
               set_ids(p);
 
+              const bool checkArbitraryBody =
+                  (grid != nullptr && grid->use_body() &&
+                   !grid->is_body_sphere());
               Real rVec[3] = { 0.0, 0.0, 0.0 };
               bool placed = false;
               const int maxTries = (fBuf < 1.0) ? 32 : 1;
               for (int attempt = 0; attempt < maxTries; ++attempt) {
                 Real r2 = 0.0;
+                Real candPos[3] = { 0.0, 0.0, 0.0 };
                 for (int iDim = 0; iDim < nDim; iDim++) {
                   const Real posD = (ijk[iDim] + randNum()) * dx[iLev][iDim] +
                                     plo[iLev][iDim];
                   p.pos(iDim) = posD;
+                  candPos[iDim] = posD;
                   rVec[iDim] = posD - center[iDim];
                   r2 += rVec[iDim] * rVec[iDim];
                 }
-                if (fBuf >= 1.0) {
+                const bool outsideBody =
+                    !checkArbitraryBody || !grid->is_inside_body(candPos);
+                if (fBuf >= 1.0 && outsideBody) {
                   placed = true;
                   break;
                 }
                 const Real r = std::sqrt(r2);
-                if (r >= rMin && r <= rMax) {
+                if (r >= rMin && r <= rMax && outsideBody) {
                   placed = true;
                   break;
                 }
@@ -864,7 +871,9 @@ void Particles<NStructReal, NStructInt>::inject_reservoir_shell(
                         r2 += tmpR[iDim] * tmpR[iDim];
                       }
                       const Real r = std::sqrt(r2);
-                      if (r >= rMin && r <= rMax) {
+                      if (r >= rMin && r <= rMax &&
+                          (!checkArbitraryBody ||
+                           !grid->is_inside_body(tmpPos))) {
                         for (int iDim = 0; iDim < nDim; iDim++) {
                           p.pos(iDim) = tmpPos[iDim];
                           rVec[iDim] = tmpR[iDim];

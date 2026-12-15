@@ -129,14 +129,16 @@ particlesN - location, velocity and weight of species N particles (N=0,1,..)
 fluid      - all the fluid variables of the first two species:
              'rhoS0 rhoS1 Bx By Bz Ex Ey Ez uxS0 uyS0 uzS0 uxS1 uyS1 uzS1 pS0 pS1 pXXS0 pYYS0 pZZS0 pXYS0 pXZS0 pYZS0 pXXS1 pYYS1 pZZS1 pXYS1 pXZS1 pYZS1'
 var        - read from parameter file. The available variables:
-             'Bx By Bz Ex Ey Ez ppcS* rhoS* uxS* uyS* uzS* pS* pXXS* pYYS* pZZS* pXYS* pXZS* pYZS* qc divEc dx body',
+             'Bx By Bz Ex Ey Ez ppcS* rhoS* uxS* uyS* uzS* pS* pXXS* pYYS* pZZS* pXYS* pXZS* pYZS* qc divEc dx body bodySurf bodyInt bodyNx bodyNy bodyNz',
              where '*' is the number of the species. The variables 'qc' and
 	     'divEc' are the net charge and the divergence of the electric field
 	     at the cell center, respectively. 'body' is the mask of the inner
-	     body defined by #BODY: 1 inside the body and 0 outside. Inside the
-	     body the particle moments (rhoS*, u*S*, p*S*, ppcS*, numS*) are
-	     written as zero. 'body' is only written when a #BODY is defined;
-	     otherwise it is skipped with a warning.
+	     body defined by #BODY: 1 inside the body and 0 outside. 'bodySurf',
+	     'bodyInt', and 'bodyNx'/'bodyNy'/'bodyNz' report the surface-layer
+	     mask, interior mask, and precomputed outward unit normal on surface
+	     nodes. Inside the body the particle moments (rhoS*, u*S*, p*S*,
+	     ppcS*, numS*) are written as zero. 'body' is only written when a
+	     #BODY is defined; otherwise it is skipped with a warning.
 \end{verbatim}
 
 The file format can be 'real4', 'real8', 'ascii' 'amrex' or 'hdf5'. The IDL formats
@@ -1541,9 +1543,11 @@ this command should only exist in the restart file.
     <option value="paraboloid" />
     <option value="shell"    />
     <option value="sphere"   />
+    <option value="ellipsoid" />
+    <option value="cylinder" />
   </parameter>
-  <if expr="$shape =~ /paraboloid/">
-    <parameter name="iAxis" type="integer" min="0" max="2"/>    
+  <if expr="$shape =~ /paraboloid|cylinder/">
+    <parameter name="iAxis" type="integer" min="0" max="2"/>
   </if>
   <if expr="$shape !~ /box/">
     <parameter name="centerX" type="real" />
@@ -1558,10 +1562,18 @@ this command should only exist in the restart file.
     <parameter name="zMinBox" type="real" if="$nDim==3"/>
     <parameter name="zMaxBox" type="real" if="$nDim==3"/>
   </if>
-  <if expr="$shape =~ /sphere|shell/">
+  <if expr="$shape =~ /sphere|shell|cylinder/">
     <parameter name="radiusInner" type="real" min="0"
 	       if="$shape =~ /shell/"/>
     <parameter name="radius"  type="real" min="0+$RadiusInner"/>
+  </if>
+  <if expr="$shape =~ /cylinder/">
+    <parameter name="height" type="real" />
+  </if>
+  <if expr="$shape =~ /ellipsoid/">
+    <parameter name="radiusX" type="real" min="0" />
+    <parameter name="radiusY" type="real" min="0" />
+    <parameter name="radiusZ" type="real" min="0" if="$nDim==3" />
   </if>
   <if expr="$shape =~ /paraboloid/">
     <parameter name="height"     type="real" />
@@ -1607,17 +1619,36 @@ paraboloid   	  shape
  20.0			      radius1
  10.0			      radius2
 
-The regions defined here can be used for setting refinement areas. 
+#REGION
+ellip1          nameRegion
+ellipsoid       shape
+  0.0           centerX
+  0.0           centerY
+  0.0           centerZ
+ 12.0           radiusX
+  8.0           radiusY
+  6.0           radiusZ
+
+#REGION
+cyl1            nameRegion
+cylinder        shape
+2               iAxis
+  0.0           centerX
+  0.0           centerY
+  0.0           centerZ
+ 10.0           radius
+ 20.0           height
+
+The regions defined here can be used for setting refinement areas, regional
+resistivity, and #BODY region geometries.
 Each #REGION name may be defined only once, including across later sessions.
 To use a different shape, give it a new name and update #REFINEREGION.
 Shapes not mentioned in the session keep their previous definitions.
 
-For a 'paraboloid', the iAxis is the axis of the paraboloid, and it can 
-be 0 (x-dir), 1 (y-dir), or 2 (z-dir). Its height can be negative, which 
-indicates the orientation direction. The direction of the paraboloid (iAxis)
-and the directions of radius1 and radius2 form a right-hand system. If 
-iAxis is the x/y/z direction, radius1 is the radius in the y/z/x direction,
-and radius isin the z/x/y direction.
+For a 'paraboloid' or 'cylinder', iAxis is the symmetry axis: 0 (x-dir),
+1 (y-dir), or 2 (z-dir). For 'cylinder', a non-positive height yields an
+infinite cylinder along iAxis. For 'paraboloid', height can be negative to flip
+the orientation, and (iAxis, radius1, radius2) form a right-hand system.
 
 </command>
 
@@ -2106,11 +2137,54 @@ This command sets the scaling factor for the simulation.
 </command>
 
 <command name="BODY" alias="BODY_FLEKS0,BODY_FLEKS1,BODY_FLEKS2" multiple="T">
-  <parameter name="type" type="string" default="sphere"/>
-  <parameter name="radius" type="real" default="1.0"/>
-  <parameter name="centerX" type="real" default="0.0"/>
-  <parameter name="centerY" type="real" default="0.0"/>
-  <parameter name="centerZ" type="real" default="0.0" if="$nDim==3"/>
+  <parameter name="type" type="string" input="select" default="sphere">
+    <option value="sphere" default="T"/>
+    <option value="box"/>
+    <option value="ellipsoid"/>
+    <option value="cylinder"/>
+    <option value="region"/>
+    <option value="mesh"/>
+  </parameter>
+  <if expr="$type =~ /sphere/">
+    <parameter name="radius" type="real" min="0" default="1.0"/>
+    <parameter name="centerX" type="real" default="0.0"/>
+    <parameter name="centerY" type="real" default="0.0"/>
+    <parameter name="centerZ" type="real" default="0.0" if="$nDim==3"/>
+  </if>
+  <if expr="$type =~ /box/">
+    <parameter name="xMin" type="real" default="-1.0"/>
+    <parameter name="xMax" type="real" default="1.0"/>
+    <parameter name="yMin" type="real" default="-1.0"/>
+    <parameter name="yMax" type="real" default="1.0"/>
+    <parameter name="zMin" type="real" default="-1.0" if="$nDim==3"/>
+    <parameter name="zMax" type="real" default="1.0" if="$nDim==3"/>
+  </if>
+  <if expr="$type =~ /ellipsoid/">
+    <parameter name="radiusX" type="real" min="0" default="1.0"/>
+    <parameter name="radiusY" type="real" min="0" default="1.0"/>
+    <parameter name="radiusZ" type="real" min="0" default="1.0" if="$nDim==3"/>
+    <parameter name="centerX" type="real" default="0.0"/>
+    <parameter name="centerY" type="real" default="0.0"/>
+    <parameter name="centerZ" type="real" default="0.0" if="$nDim==3"/>
+  </if>
+  <if expr="$type =~ /cylinder/">
+    <parameter name="iAxis" type="integer" min="0" max="2" default="2"/>
+    <parameter name="radius" type="real" min="0" default="1.0"/>
+    <parameter name="height" type="real" default="2.0"/>
+    <parameter name="centerX" type="real" default="0.0"/>
+    <parameter name="centerY" type="real" default="0.0"/>
+    <parameter name="centerZ" type="real" default="0.0" if="$nDim==3"/>
+  </if>
+  <if expr="$type =~ /region/">
+    <parameter name="region" type="string"/>
+  </if>
+  <if expr="$type =~ /mesh/">
+    <parameter name="fileName" type="string"/>
+    <parameter name="scale" type="real" min="0" default="1.0"/>
+    <parameter name="centerX" type="real" default="0.0"/>
+    <parameter name="centerY" type="real" default="0.0"/>
+    <parameter name="centerZ" type="real" default="0.0" if="$nDim==3"/>
+  </if>
 
 #BODY
 sphere            type
@@ -2119,44 +2193,58 @@ sphere            type
 0.0               center
 0.0               center
 
-One value per line: the radius is read first, then the center once per
-dimension (like #REGION), in the order x, y, z. A 2D build (nDim = 2) reads
-only the first two center lines and skips the third one, so the same deck
-works for 2D and 3D builds.
+#BODY
+mesh              type
+body.obj          fileName
+1.0               scale
+0.0               center
+0.0               center
+0.0               center
+0.0               rotX     (optional [deg])
+0.0               rotY     (optional [deg])
+0.0               rotZ     (optional [deg])
+
+#BODY
+region            type
++lobe1 +lobe2 -cavity   region
 
 This command defines an absorbing inner body, i.e., a real inner boundary
 inside the Cartesian PIC domain. Particles crossing into a body cell are
-removed and tallied, no particles are created inside the body, the electric
-field is pinned to zero inside the body, and the particle moments are written
-as zero in the output, so the body shows up as an empty hole with a wake
-behind it.
+removed and tallied (or specularly reflected when configured by #BODYBOUNDARY),
+no particles are created inside the body, the electric field is constrained on
+the body according to #BODYBOUNDARY, and the particle moments are written as
+zero in the output, so the body shows up as an empty hole with a wake behind it.
 
-center and radius are in code units (one length unit is lNormSI metres, see
-#NORMALIZATION), the same convention as #REGION. They are independent of
-#PLANETRADIUS, which is in SI units and only sets the exosphere reference
-radius and the planetary output unit; #PLANETRADIUS does not create an inner
-boundary.
+Supported geometry types are:
+- sphere: radius followed by center coordinates (one per dimension).
+- box: xMin, xMax, yMin, yMax (and zMin, zMax in 3D).
+- ellipsoid: semi-axes radiusX, radiusY (and radiusZ in 3D) followed by center.
+- cylinder: axis index iAxis (0=x, 1=y, 2=z), radius, height, followed by
+  center (in 2D/fake-2D with iAxis=2, non-positive height gives an infinite cylinder).
+- region: CSG expression combining previously or subsequently defined #REGION
+  shapes with '+' (union) and '-' (exclusion), e.g. '+lobe1 +lobe2 -cavity'.
+- mesh: closed triangulated surface mesh in Wavefront .obj or ASCII/binary .stl
+  format. Rank 0 reads the file, scales vertices by 'scale', applies optional
+  extrinsic Euler rotations rotX, rotY, rotZ [deg], translates by center, and
+  broadcasts the mesh to all ranks. Exact signed distance and outward surface
+  normals are evaluated via a BVH and angle-weighted pseudonormals.
 
-The body is represented by the cells whose centers lie inside the sphere, so
-its boundary is a staircase with a resolution of dx/2 and the effective
-radius carries an O(dx) error that converges under refinement. Particle
-absorption uses the same cell-based boundary, which is what makes the
-treatment conservative: no charge is silently discarded at the surface.
+All coordinates and dimensions are in code units (one length unit is lNormSI
+metres, see #NORMALIZATION), the same convention as #REGION. They are
+independent of #PLANETRADIUS, which is in SI units and only sets the exosphere
+reference radius and the planetary output unit; #PLANETRADIUS does not create
+an inner boundary.
 
-The body is split into a one-cell-thick surface layer, where the boundary
-condition of #BODYBOUNDARY acts, and the interior behind it, which is a
-cavity: E = 0 and B frozen at its initial value, so the Faraday update and the
-div(B) cleaning do not reach it.
+The body must lie strictly inside the simulation domain on all active
+(non-fake-2D) axes. Its discrete boundary is represented by the cells whose
+centers lie inside the body geometry (staircase resolution dx/2), split into a
+one-cell-thick surface layer where #BODYBOUNDARY acts (using precomputed smooth
+outward surface normals) and the interior behind it, which is a cavity (E = 0
+and B frozen at its initial value for linetied/conducting).
 
 The node-centered moments (nodePlasma, jHat, nodeMM) are rescaled by the
-fraction of the cells around the node that lie outside the body. A CIC moment
-averages over those cells and the body cells are empty, so without the
-rescaling a node on the staircase surface reports only a half (or three
-quarters) of the density and of the mass matrix of the plasma that is really
-there. The rescaling is what keeps the density uniform right up to the
-surface.
-
-Only the 'sphere' shape is implemented so far.
+fraction of the cells around the node that lie outside the body so density and
+mass matrix stay uniform right up to the surface.
 </command>
 
 <command name="DIPOLE" alias="DIPOLE_FLEKS0,DIPOLE_FLEKS1,DIPOLE_FLEKS2" multiple="T">

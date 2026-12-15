@@ -292,7 +292,7 @@ public:
   // planar exponential, prod_d sinh(a_d)/a_d with a_d = h_d n_d / (2 H).
   void integrate_cube(const amrex::Real c[3], const amrex::Real h[3], int depth,
                       amrex::Real rCut, amrex::Real* sumN, amrex::Real* sumNA,
-                      amrex::Real& vOut) const {
+                      amrex::Real& vOut, bool excludeBody = false) const {
     const amrex::Real r = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
     const amrex::Real halfDiag =
         0.5 * std::sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
@@ -303,7 +303,23 @@ public:
     if (r + halfDiag <= rCut)
       return;
 
-    const bool straddle = r - halfDiag < rCut;
+    bool boxOverlapsBody = false;
+    if (excludeBody) {
+      amrex::Real bLo[3], bHi[3];
+      grid.get_body_bounds(bLo, bHi);
+      const amrex::Real no2SiL = get_No2SiL();
+      const int activeDim = grid.get_dim();
+      boxOverlapsBody = true;
+      for (int d = 0; d < activeDim; ++d) {
+        if (c[d] + 0.5 * h[d] < bLo[d] * no2SiL ||
+            c[d] - 0.5 * h[d] > bHi[d] * no2SiL) {
+          boxOverlapsBody = false;
+          break;
+        }
+      }
+    }
+
+    const bool straddle = (r - halfDiag < rCut) || boxOverlapsBody;
     const amrex::Real hMax = std::max({ h[0], h[1], h[2] });
     const amrex::Real hScale = steepest_scale_height(r - halfDiag);
     // A straddling box is split until it is fine compared to the scale
@@ -328,15 +344,18 @@ public:
           }
         }
         if (!skip)
-          integrate_cube(cc, hh, depth + 1, rCut, sumN, sumNA, vOut);
+          integrate_cube(cc, hh, depth + 1, rCut, sumN, sumNA, vOut,
+                         excludeBody);
       }
       return;
     }
 
-    // Leaf: the part outside rCut, estimated on a 4^nDim sub-grid when the
-    // box straddles it.
+    // Leaf: the part outside rCut (and outside any arbitrary inner body),
+    // estimated on a 4^nDim sub-grid when the box straddles the boundary.
     amrex::Real fOut = 1.0;
     if (straddle) {
+      const amrex::Real si2NoL = get_Si2NoL();
+      const int nDimF = get_fluid_dimension();
       int nIn = 0, nTot = 0;
       for (int a = 0; a < 4; ++a)
         for (int b = 0; b < 4; ++b)
@@ -345,12 +364,16 @@ public:
                                          (b + 0.5) / 4 - 0.5,
                                          (e + 0.5) / 4 - 0.5 };
             amrex::Real q2 = 0;
+            amrex::Real pCode[3] = { 0.0, 0.0, 0.0 };
             for (int d = 0; d < 3; ++d) {
               const amrex::Real x = c[d] + off[d] * h[d];
               q2 += x * x;
+              if (d < nDimF)
+                pCode[d] = x * si2NoL;
             }
             nTot++;
-            if (q2 > rCut * rCut)
+            if (q2 > rCut * rCut &&
+                (!boxOverlapsBody || !grid.is_inside_body(pCode)))
               nIn++;
           }
       fOut = amrex::Real(nIn) / nTot;
@@ -433,19 +456,31 @@ public:
             std::fill(sumN.begin(), sumN.end(), 0.0);
             std::fill(sumNA.begin(), sumNA.end(), 0.0);
             amrex::Real vOut = 0;
+            const bool arbitraryBody =
+                grid.use_body() && !grid.is_body_sphere();
             // The plasma volume is cut at the body only: without a body the
             // neutral-free region below #PLANETRADIUS still holds plasma.
-            integrate_cube(c, hBox, 0, rCut, sumN.data(), sumNA.data(), vOut);
+            integrate_cube(c, hBox, 0, rCut, sumN.data(), sumNA.data(), vOut,
+                           arbitraryBody);
             amrex::Real vPlasma = vOut;
-            if (innerRadiusSI <= 0) {
-              vPlasma = vBox;
-            } else if (rCut > innerRadiusSI) {
-              // Body below #PLANETRADIUS: the plasma volume is outside the
-              // body, not outside the neutral atmosphere.
+            if (!arbitraryBody) {
+              if (innerRadiusSI <= 0) {
+                vPlasma = vBox;
+              } else if (rCut > innerRadiusSI) {
+                // Body below #PLANETRADIUS: the plasma volume is outside the
+                // body, not outside the neutral atmosphere.
+                std::vector<amrex::Real> dN(nC), dNA(nC);
+                vPlasma = 0;
+                integrate_cube(c, hBox, 0, innerRadiusSI, dN.data(), dNA.data(),
+                               vPlasma);
+              }
+            } else if (rCut > 0.0) {
+              // Non-spherical body below #PLANETRADIUS: the plasma volume is
+              // outside the arbitrary body.
               std::vector<amrex::Real> dN(nC), dNA(nC);
               vPlasma = 0;
-              integrate_cube(c, hBox, 0, innerRadiusSI, dN.data(), dNA.data(),
-                             vPlasma);
+              integrate_cube(c, hBox, 0, 0.0, dN.data(), dNA.data(), vPlasma,
+                             true);
             }
             // The ionization that feeds the plasma: above the
             // photochemical boundary only.
@@ -454,7 +489,7 @@ public:
               std::fill(prodNA.begin(), prodNA.end(), 0.0);
               amrex::Real vDummy = 0;
               integrate_cube(c, hBox, 0, rProd, prodN.data(), prodNA.data(),
-                             vDummy);
+                             vDummy, arbitraryBody);
             } else {
               prodN = sumN;
               prodNA = sumNA;

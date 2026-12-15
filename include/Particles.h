@@ -1220,47 +1220,98 @@ public:
     }
   }
 
-  // Specular reflection on the smooth body sphere (#BODYBOUNDARY reflect);
+  // Specular reflection on the smooth body surface (#BODYBOUNDARY reflect);
   // unlike absorption it keeps the particle, so nothing is tallied.
   inline void reflect_particle_at_body(ParticleType& p) {
     if (grid == nullptr)
       return;
 
-    const amrex::Real* c = grid->get_body_center();
-    const amrex::Real radius = grid->get_body_radius();
-
     const int activeDim = grid->get_dim();
 
-    amrex::Real dr[3] = { 0.0, 0.0, 0.0 };
+    if (grid->is_body_sphere()) {
+      const amrex::Real* c = grid->get_body_center();
+      const amrex::Real radius = grid->get_body_radius();
+
+      amrex::Real dr[3] = { 0.0, 0.0, 0.0 };
+      for (int d = 0; d < activeDim; ++d)
+        dr[d] = p.pos(d) - c[d];
+
+      amrex::Real r2 = 0.0;
+      for (int d = 0; d < activeDim; ++d)
+        r2 += dr[d] * dr[d];
+
+      const amrex::Real r = std::sqrt(r2);
+      if (r <= 0.0)
+        return; // Degenerate (particle at the center): leave it unchanged.
+
+      const amrex::Real invR = 1.0 / r;
+      amrex::Real n[3] = { 0.0, 0.0, 0.0 };
+      for (int d = 0; d < activeDim; ++d)
+        n[d] = dr[d] * invR;
+
+      // Mirror the radial position about the surface.
+      const amrex::Real rNew = 2.0 * radius - r;
+      for (int d = 0; d < activeDim; ++d)
+        p.pos(d) = c[d] + rNew * n[d];
+
+      // Only an inward velocity is reversed; an outward one is kept.
+      amrex::Real vn = 0.0;
+      for (int d = 0; d < activeDim; ++d)
+        vn += p.rdata(iup_ + d) * n[d];
+
+      if (vn < 0.0) {
+        for (int d = 0; d < activeDim; ++d)
+          p.rdata(iup_ + d) -= 2.0 * vn * n[d];
+      }
+      return;
+    }
+
+    amrex::Real xyz[3] = { 0.0, 0.0, 0.0 };
+    for (int d = 0; d < nDim; ++d)
+      xyz[d] = p.pos(d);
+
+    const BodyQuery q = grid->query_body(xyz);
+    amrex::Real n2 = 0.0;
     for (int d = 0; d < activeDim; ++d)
-      dr[d] = p.pos(d) - c[d];
+      n2 += q.normal[d] * q.normal[d];
+    if (n2 <= 0.0)
+      return;
 
-    amrex::Real r2 = 0.0;
+    // Mirror across the closest surface point: x' = 2 * closest - x.
+    amrex::Real xNew[3] = { xyz[0], xyz[1], xyz[2] };
     for (int d = 0; d < activeDim; ++d)
-      r2 += dr[d] * dr[d];
+      xNew[d] = 2.0 * q.closest[d] - xyz[d];
 
-    const amrex::Real r = std::sqrt(r2);
-    if (r <= 0.0)
-      return; // Degenerate (particle at the center): leave it unchanged.
+    // Concave-corner / composed-body guard: iterate projection until outside.
+    amrex::Real nRefl[3] = { q.normal[0], q.normal[1], q.normal[2] };
+    amrex::Real dxMin = grid->Geom(0).CellSize(0);
+    for (int d = 1; d < activeDim; ++d)
+      dxMin = std::min(dxMin, grid->Geom(0).CellSize(d));
 
-    const amrex::Real invR = 1.0 / r;
-    amrex::Real n[3] = { 0.0, 0.0, 0.0 };
+    for (int iter = 0; iter < 8 && grid->is_inside_body(xNew); ++iter) {
+      const BodyQuery qCur = (iter == 0) ? q : grid->query_body(xNew);
+      amrex::Real nCur2 = 0.0;
+      for (int d = 0; d < activeDim; ++d)
+        nCur2 += qCur.normal[d] * qCur.normal[d];
+      if (nCur2 <= 0.0)
+        break;
+      const amrex::Real eps = 1.0e-5 * dxMin * (iter + 1);
+      for (int d = 0; d < activeDim; ++d) {
+        xNew[d] = qCur.closest[d] + eps * qCur.normal[d];
+        nRefl[d] = qCur.normal[d];
+      }
+    }
+
     for (int d = 0; d < activeDim; ++d)
-      n[d] = dr[d] * invR;
+      p.pos(d) = xNew[d];
 
-    // Mirror the radial position about the surface.
-    const amrex::Real rNew = 2.0 * radius - r;
-    for (int d = 0; d < activeDim; ++d)
-      p.pos(d) = c[d] + rNew * n[d];
-
-    // Only an inward velocity is reversed; an outward one is kept.
     amrex::Real vn = 0.0;
     for (int d = 0; d < activeDim; ++d)
-      vn += p.rdata(iup_ + d) * n[d];
+      vn += p.rdata(iup_ + d) * nRefl[d];
 
     if (vn < 0.0) {
       for (int d = 0; d < activeDim; ++d)
-        p.rdata(iup_ + d) -= 2.0 * vn * n[d];
+        p.rdata(iup_ + d) -= 2.0 * vn * nRefl[d];
     }
   }
 

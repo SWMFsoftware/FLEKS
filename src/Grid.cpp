@@ -4,6 +4,7 @@
 
 #include "Bit.h"
 #include "FleksDistributionMap.h"
+#include "GpuBackend.h"
 #include "Grid.h"
 #include "GridUtility.h"
 
@@ -58,6 +59,31 @@ void Grid::rebuild_refine_regions(const Vector<std::shared_ptr<Shape> >& shapes,
     }
     refineRegions[i].define(shapes, refineRegionsStr[i]);
   }
+}
+
+void Grid::rebuild_body_region(const Vector<std::shared_ptr<Shape> >& shapes,
+                               const std::set<std::string>& shapeNames) {
+  if (bodyRegionStr.empty())
+    return;
+
+  std::stringstream input(bodyRegionStr);
+  std::string token;
+  bool hasInclude = false;
+  while (input >> token) {
+    if (token.size() < 2 || (token[0] != '+' && token[0] != '-'))
+      amrex::Abort("Invalid shape prefix in #BODY region: '" + token +
+                   "' (must start with '+' or '-')");
+    if (shapeNames.count(token.substr(1)) == 0)
+      amrex::Abort("Unknown shape in #BODY region: '" + token.substr(1) + "'");
+    if (token[0] == '+')
+      hasInclude = true;
+  }
+  if (!hasInclude)
+    amrex::Abort("Invalid #BODY region '" + bodyRegionStr +
+                 "': at least one '+' shape must be included.");
+
+  Regions reg(shapes, bodyRegionStr);
+  innerBody.set_region(reg, bodyRegionStr);
 }
 
 Vector<DistributionMapping> Grid::calc_balanced_maps(bool doSplitLevs) {
@@ -289,6 +315,15 @@ void Grid::distribute_grid_arrays(const Vector<BoxArray>& cGridsOld) {
     distribute_FabArray(cellCost[iLev], cGrids[iLev], DistributionMap(iLev), 1,
                         0, false);
 
+    if (use_body()) {
+      distribute_FabArray(cellBodyNormal[iLev], cGrids[iLev],
+                          DistributionMap(iLev), 3, nGst, false);
+      cellBodyNormal[iLev].setVal(0.0);
+      distribute_FabArray(nodeBodyNormal[iLev], nGrids[iLev],
+                          DistributionMap(iLev), 3, nGst, false);
+      nodeBodyNormal[iLev].setVal(0.0);
+    }
+
     if (use_body() && bodyParticleBC == ParticleBC::ambipolar) {
       distribute_FabArray(bodyNetCharge[iLev], cGrids[iLev],
                           DistributionMap(iLev), 1, nGst, true, 0.0);
@@ -420,21 +455,26 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
 
     // Mark the cells that belong to the absorbing inner body (see #BODY).
     // The body is approximated by the union of the cells whose centers are
-    // inside the sphere, i.e., a staircase boundary with an error of dx/2.
-    if (useBody) {
-      for (MFIter mfi(cellStatus[iLev]); mfi.isValid(); ++mfi) {
-        const Box& box = mfi.fabbox();
-        const Array4<int>& cellArr = cellStatus[iLev][mfi].array();
-        ParallelFor(box, [&](int i, int j, int k) noexcept {
-          Real xyz[nDim];
-          Geom(iLev).CellCenter({ AMREX_D_DECL(i, j, k) }, xyz);
-          if (is_inside_body(xyz)) {
-            bit::set_body(cellArr(i, j, k));
-          } else {
-            bit::set_not_body(cellArr(i, j, k));
-          }
-        });
-      }
+    // inside the body geometry, i.e., a staircase boundary with an error of
+    // dx/2.
+    if (use_body()) {
+      const auto plo = Geom(iLev).ProbLoArray();
+      const auto dx = Geom(iLev).CellSizeArray();
+      const int activeDim = get_dim();
+      host_fill(cellStatus[iLev], true,
+                [&](MFIter&, int i, int j, int k, const Array4<int>& cellArr) {
+                  Real xyz[nDim];
+                  xyz[ix_] = plo[ix_] + (i + Real(0.5)) * dx[ix_];
+                  if constexpr (nDim > 1)
+                    xyz[iy_] = plo[iy_] + (j + Real(0.5)) * dx[iy_];
+                  if constexpr (nDim > 2)
+                    xyz[iz_] = plo[iz_] + (k + Real(0.5)) * dx[iz_];
+                  if (innerBody.is_inside(xyz, activeDim)) {
+                    bit::set_body(cellArr(i, j, k));
+                  } else {
+                    bit::set_not_body(cellArr(i, j, k));
+                  }
+                });
 
       // Split the body into a one-cell-thick surface layer, where the field
       // boundary condition acts, and the interior, where the fields are frozen
@@ -465,6 +505,48 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
         });
       }
       cellStatus[iLev].FillBoundary(Geom(iLev).periodicity());
+
+      // Precompute outward surface normals on the one-cell-thick body surface
+      // layer so GPU/OpenMP BC kernels never invoke host-only geometry.
+      cellBodyNormal[iLev].setVal(0.0);
+      {
+        HostStaging<IArrayBox> statusStage(cellStatus[iLev], false);
+        host_fill(
+            cellBodyNormal[iLev], false,
+            [&](MFIter& mfi, int i, int j, int k, const Array4<Real>& normArr) {
+              const int st = cellStatus[iLev][mfi].const_array()(i, j, k);
+              if (!bit::is_body(st) || bit::is_body_interior(st)) {
+                normArr(i, j, k, 0) = 0.0;
+                normArr(i, j, k, 1) = 0.0;
+                normArr(i, j, k, 2) = 0.0;
+                return;
+              }
+              Real xyz[nDim];
+              xyz[ix_] = plo[ix_] + (i + Real(0.5)) * dx[ix_];
+              if constexpr (nDim > 1)
+                xyz[iy_] = plo[iy_] + (j + Real(0.5)) * dx[iy_];
+              if constexpr (nDim > 2)
+                xyz[iz_] = plo[iz_] + (k + Real(0.5)) * dx[iz_];
+              const BodyQuery q = innerBody.query(xyz, activeDim);
+              normArr(i, j, k, 0) = q.normal[0];
+              normArr(i, j, k, 1) = q.normal[1];
+              normArr(i, j, k, 2) = q.normal[2];
+            });
+      }
+      cellBodyNormal[iLev].FillBoundary(Geom(iLev).periodicity());
+      if (isFake2D && !cellBodyNormal[iLev].empty()) {
+        for (MFIter mfi(cellBodyNormal[iLev]); mfi.isValid(); ++mfi) {
+          const Box& box = mfi.fabbox();
+          const Array4<Real>& normArr = cellBodyNormal[iLev][mfi].array();
+          ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            if (k < -1 || k > 1) {
+              normArr(i, j, k, 0) = normArr(i, j, 0, 0);
+              normArr(i, j, k, 1) = normArr(i, j, 0, 1);
+              normArr(i, j, k, 2) = normArr(i, j, 0, 2);
+            }
+          });
+        }
+      }
     }
 
     // Set edge cells and find cells with 'is_refined' neighbors
@@ -583,20 +665,24 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
 
     // Mark the nodes inside the absorbing inner body (see #BODY). The
     // electric field is pinned to zero on these nodes.
-    if (useBody) {
-      for (MFIter mfi(nodeStatus[iLev]); mfi.isValid(); ++mfi) {
-        const Box& box = mfi.fabbox();
-        const Array4<int>& nodeArr = nodeStatus[iLev][mfi].array();
-        ParallelFor(box, [&](int i, int j, int k) noexcept {
-          Real xyz[nDim];
-          Geom(iLev).LoNode({ AMREX_D_DECL(i, j, k) }, xyz);
-          if (is_inside_body(xyz)) {
-            bit::set_body(nodeArr(i, j, k));
-          } else {
-            bit::set_not_body(nodeArr(i, j, k));
-          }
-        });
-      }
+    if (use_body()) {
+      const auto plo = Geom(iLev).ProbLoArray();
+      const auto dx = Geom(iLev).CellSizeArray();
+      const int activeDim = get_dim();
+      host_fill(nodeStatus[iLev], true,
+                [&](MFIter&, int i, int j, int k, const Array4<int>& nodeArr) {
+                  Real xyz[nDim];
+                  xyz[ix_] = plo[ix_] + i * dx[ix_];
+                  if constexpr (nDim > 1)
+                    xyz[iy_] = plo[iy_] + j * dx[iy_];
+                  if constexpr (nDim > 2)
+                    xyz[iz_] = plo[iz_] + k * dx[iz_];
+                  if (innerBody.is_inside(xyz, activeDim)) {
+                    bit::set_body(nodeArr(i, j, k));
+                  } else {
+                    bit::set_not_body(nodeArr(i, j, k));
+                  }
+                });
 
       // A body node belongs to the frozen interior when all the cells around
       // it belong to the body interior, so that it only sees frozen cells.
@@ -629,6 +715,46 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
         });
       }
       nodeStatus[iLev].FillBoundary(Geom(iLev).periodicity());
+
+      nodeBodyNormal[iLev].setVal(0.0);
+      {
+        HostStaging<IArrayBox> statusStage(nodeStatus[iLev], false);
+        host_fill(
+            nodeBodyNormal[iLev], false,
+            [&](MFIter& mfi, int i, int j, int k, const Array4<Real>& normArr) {
+              const int st = nodeStatus[iLev][mfi].const_array()(i, j, k);
+              if (!bit::is_body(st) || bit::is_body_interior(st)) {
+                normArr(i, j, k, 0) = 0.0;
+                normArr(i, j, k, 1) = 0.0;
+                normArr(i, j, k, 2) = 0.0;
+                return;
+              }
+              Real xyz[nDim];
+              xyz[ix_] = plo[ix_] + i * dx[ix_];
+              if constexpr (nDim > 1)
+                xyz[iy_] = plo[iy_] + j * dx[iy_];
+              if constexpr (nDim > 2)
+                xyz[iz_] = plo[iz_] + k * dx[iz_];
+              const BodyQuery q = innerBody.query(xyz, activeDim);
+              normArr(i, j, k, 0) = q.normal[0];
+              normArr(i, j, k, 1) = q.normal[1];
+              normArr(i, j, k, 2) = q.normal[2];
+            });
+      }
+      nodeBodyNormal[iLev].FillBoundary(Geom(iLev).periodicity());
+      if (isFake2D && !nodeBodyNormal[iLev].empty()) {
+        for (MFIter mfi(nodeBodyNormal[iLev]); mfi.isValid(); ++mfi) {
+          const Box& box = mfi.fabbox();
+          const Array4<Real>& normArr = nodeBodyNormal[iLev][mfi].array();
+          ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            if (k < 0 || k > 1) {
+              normArr(i, j, k, 0) = normArr(i, j, 0, 0);
+              normArr(i, j, k, 1) = normArr(i, j, 0, 1);
+              normArr(i, j, k, 2) = normArr(i, j, 0, 2);
+            }
+          });
+        }
+      }
     }
 
     for (MFIter mfi(nodeStatus[iLev]); mfi.isValid(); ++mfi) {

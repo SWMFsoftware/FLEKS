@@ -918,6 +918,9 @@ public:
   void set_body(const amrex::Real *center, const amrex::Real radius) {
     grid.set_body(center, radius);
   }
+  void set_body_region(const std::string &selector) {
+    grid.set_body_region(selector);
+  }
   ParticleBC::Type &body_particle_bc() { return grid.bodyParticleBC; }
   ParticleBC::Type body_particle_bc() const { return grid.bodyParticleBC; }
 

@@ -125,8 +125,9 @@ void IntrinsicBField::convert_units(Real si2NoB, Real si2NoL, Real si2NoV,
   nDim_ = nDim;
   rPlanetCode_ = rPlanetSI * si2NoL;
 
+  const bool hasBodyRadius = useBody && bodyRadiusCode > 0.0;
   const bool needsPlanetRadius =
-      nMax_ > 0 || (useDipole_ && rRefSI_ <= 0.0 && !useBody);
+      nMax_ > 0 || (useDipole_ && rRefSI_ <= 0.0 && !hasBodyRadius);
   if (needsPlanetRadius && !(rPlanetCode_ > 0.0)) {
     Abort("IntrinsicBField: the planetary radius is not positive; check "
           "#PLANETRADIUS and #NORMALIZATION.");
@@ -139,7 +140,7 @@ void IntrinsicBField::convert_units(Real si2NoB, Real si2NoL, Real si2NoV,
   // radius of the inner body, else the planetary radius.
   if (rRefSI_ > 0.0)
     rRefCode_ = rRefSI_ * si2NoL;
-  else if (useBody)
+  else if (hasBodyRadius)
     rRefCode_ = bodyRadiusCode;
   else
     rRefCode_ = rPlanetCode_;

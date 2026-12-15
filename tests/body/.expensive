@@ -1,6 +1,6 @@
 # Body test variants excluded from default CI runs to keep test execution fast.
-# In CI, only the conducting versions (PARAM.in.conducting and PARAM.in.hybrid_conducting)
-# run by default.
+# In CI, only the conducting versions (PARAM.in.conducting, PARAM.in.hybrid_conducting,
+# and PARAM.in.mesh_conducting) plus hybrid_linetied_mc run by default.
 # Non-conducting variants can be executed explicitly via:
 #   python3 tests/validate_tests.py --test=body.<variant>
 # or by passing `--all` / `--include-expensive`.
@@ -10,3 +10,6 @@ reflect
 hybrid_linetied
 hybrid_insulating
 hybrid_reflect
+mesh_linetied
+mesh_reflect
+region_csg
