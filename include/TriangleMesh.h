@@ -63,7 +63,29 @@ public:
    */
   bool is_inside(const amrex::Real p[3]) const;
 
+  /**
+   * @brief Build exact 2D cross-section contour segments in the plane z =
+   * @p zSlice for active-2D / fake-2D queries, ignoring extrusion caps.
+   */
+  void build_2d_slice(amrex::Real zSlice);
+
+  /**
+   * @brief Exact 2D inside/outside check on the precomputed cross-section.
+   */
+  bool is_inside_2d(amrex::Real x, amrex::Real y) const;
+
+  /**
+   * @brief Compute exact 2D signed distance, outward unit normal (in x-y),
+   * and closest boundary point on the precomputed z = sliceZ cross-section.
+   */
+  MeshQuery query_2d_slice(amrex::Real x, amrex::Real y) const;
+
 private:
+  struct SliceSeg2D {
+    amrex::Real ax = 0.0, ay = 0.0;
+    amrex::Real bx = 0.0, by = 0.0;
+    amrex::Real nx = 0.0, ny = 0.0;
+  };
   struct BvhNode {
     amrex::Real lo[3] = { 0.0, 0.0, 0.0 };
     amrex::Real hi[3] = { 0.0, 0.0, 0.0 };
@@ -86,6 +108,13 @@ private:
   amrex::Real meshCenter[3] = { 0.0, 0.0, 0.0 };
   amrex::Real boundingRadius = 0.0;
   amrex::Real charLen = 0.0;
+
+  std::vector<SliceSeg2D> sliceSegs;
+  amrex::Real sliceLo[2] = { 0.0, 0.0 };
+  amrex::Real sliceHi[2] = { 0.0, 0.0 };
+  amrex::Real sliceZ = 0.0;
+  amrex::Real sliceCenter[2] = { 0.0, 0.0 };
+  amrex::Real sliceBoundingRadius = 0.0;
 
   void build_derived_data();
   void build_bvh();

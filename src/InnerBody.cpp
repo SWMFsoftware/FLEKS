@@ -29,13 +29,55 @@ inline void project_normal_to_active_dim(Real n[3], int activeDim) {
 //==========================================================
 void InnerBody::update_bounding_radius_from_box() {
   Real r2Max = 0.0;
-  for (int d = 0; d < 3; ++d) {
+  for (int d = 0; d < nDim; ++d) {
+    if (!std::isfinite(bbLo[d]) || !std::isfinite(bbHi[d]) ||
+        bbLo[d] > bbHi[d] || (bbHi[d] - bbLo[d]) > 1.0e20) {
+      continue;
+    }
     const Real dLo = std::abs(bbLo[d] - center[d]);
     const Real dHi = std::abs(bbHi[d] - center[d]);
     const Real dm = std::max(dLo, dHi);
     r2Max += dm * dm;
   }
   boundingRadius = std::sqrt(r2Max);
+}
+
+//==========================================================
+Real InnerBody::get_bounding_radius(int activeDim) const {
+  const int dim = std::max(1, std::min(activeDim, nDim));
+  switch (bodyType) {
+    case BodyType::None:
+      return 0.0;
+    case BodyType::Sphere:
+      return sphereRadius;
+    case BodyType::Ellipsoid: {
+      Real rMax = 0.0;
+      for (int d = 0; d < dim; ++d)
+        rMax = std::max(rMax, ellipRadii[d]);
+      return rMax;
+    }
+    case BodyType::Mesh:
+      if (dim == 3 && mesh)
+        return mesh->bounding_radius();
+      // Fall through to active-dim AABB bound for 2D / fake-2D.
+    case BodyType::Box:
+    case BodyType::Cylinder:
+    case BodyType::Region: {
+      Real r2Max = 0.0;
+      for (int d = 0; d < dim; ++d) {
+        if (!std::isfinite(bbLo[d]) || !std::isfinite(bbHi[d]) ||
+            bbLo[d] > bbHi[d] || (bbHi[d] - bbLo[d]) > 1.0e20) {
+          continue;
+        }
+        const Real dLo = std::abs(bbLo[d] - center[d]);
+        const Real dHi = std::abs(bbHi[d] - center[d]);
+        const Real dm = std::max(dLo, dHi);
+        r2Max += dm * dm;
+      }
+      return std::sqrt(r2Max);
+    }
+  }
+  return 0.0;
 }
 
 //==========================================================
@@ -145,6 +187,7 @@ void InnerBody::set_mesh(const std::string& fileName, Real scale, const Real* c,
   }
   mesh = std::make_shared<TriangleMesh>();
   mesh->load_from_file(meshFile, meshScale, center, meshRotDeg);
+  mesh->build_2d_slice(center[2]);
   mesh->get_bounds(bbLo, bbHi);
   boundingRadius = mesh->bounding_radius();
 }
@@ -177,13 +220,16 @@ bool InnerBody::is_inside(const Real* loc, int activeDim) const {
     case BodyType::Region:
       return regions.signed_distance(loc, activeDim) < 0.0;
     case BodyType::Mesh: {
+      const int dim = std::min(activeDim, nDim);
+      if (dim == 2) {
+        const Real py = (nDim > 1) ? loc[1] : Real(0.0);
+        return mesh->is_inside_2d(loc[0], py);
+      }
       Real p3[3] = { loc[0], Real(0.0), center[2] };
       if constexpr (nDim > 1)
         p3[1] = loc[1];
-      if constexpr (nDim > 2) {
-        if (activeDim > 2)
-          p3[2] = loc[2];
-      }
+      if constexpr (nDim > 2)
+        p3[2] = loc[2];
       return mesh->is_inside(p3);
     }
     default:
@@ -367,21 +413,122 @@ BodyQuery InnerBody::query(const Real* loc, int activeDim) const {
       break;
     }
     case BodyType::Region: {
+      const Real rBound = get_bounding_radius(activeDim);
+      const Real scale = std::max(Real(1.0), rBound);
+      const Real eps = 1.0e-5 * scale;
+      const Real pad = 1.0e-6 * scale;
+
+      auto eval_normal = [&](const Real pt[3], Real nOut[3]) {
+        regions.normal(pt, activeDim, nOut, eps);
+        Real n2 = 0.0;
+        for (int d = 0; d < dim; ++d)
+          n2 += nOut[d] * nOut[d];
+        if (n2 > 1.0e-24)
+          return;
+        Real r2 = 0.0;
+        for (int d = 0; d < dim; ++d) {
+          nOut[d] = pt[d] - center[d];
+          r2 += nOut[d] * nOut[d];
+        }
+        if (r2 > 1.0e-24) {
+          const Real invR = 1.0 / std::sqrt(r2);
+          for (int d = 0; d < dim; ++d)
+            nOut[d] *= invR;
+        } else {
+          nOut[0] = 1.0;
+          for (int d = 1; d < 3; ++d)
+            nOut[d] = 0.0;
+        }
+      };
+
       q.signedDist = regions.signed_distance(loc, activeDim);
-      const Real eps = 1.0e-5 * std::max(Real(1.0), boundingRadius);
-      regions.normal(loc, activeDim, q.normal, eps);
+      eval_normal(loc, q.normal);
       for (int d = 0; d < dim; ++d)
         q.closest[d] = loc[d] - q.signedDist * q.normal[d];
+
+      if (q.signedDist < 0.0) {
+        Real probe[3] = { 0.0, 0.0, 0.0 };
+        for (int d = 0; d < dim; ++d)
+          probe[d] = q.closest[d] + pad * q.normal[d];
+
+        if (regions.signed_distance(probe, activeDim) < 0.0) {
+          // One-shot projection landed inside an overlapping component: march
+          // outward along the gradient until reaching the exposed boundary.
+          Real prev[3] = { 0.0, 0.0, 0.0 };
+          Real cur[3] = { 0.0, 0.0, 0.0 };
+          for (int d = 0; d < dim; ++d) {
+            prev[d] = loc[d];
+            cur[d] = probe[d];
+          }
+          Real sdCur = regions.signed_distance(cur, activeDim);
+          for (int it = 0; it < 32 && sdCur < 0.0; ++it) {
+            for (int d = 0; d < dim; ++d)
+              prev[d] = cur[d];
+            Real nStep[3] = { 0.0, 0.0, 0.0 };
+            eval_normal(cur, nStep);
+            const Real step = std::max(-sdCur, pad) + pad;
+            for (int d = 0; d < dim; ++d)
+              cur[d] += step * nStep[d];
+            sdCur = regions.signed_distance(cur, activeDim);
+          }
+
+          if (sdCur >= 0.0) {
+            Real loPt[3] = { prev[0], prev[1], prev[2] };
+            Real hiPt[3] = { cur[0], cur[1], cur[2] };
+            for (int b = 0; b < 16; ++b) {
+              Real mid[3] = { 0.0, 0.0, 0.0 };
+              for (int d = 0; d < dim; ++d)
+                mid[d] = 0.5 * (loPt[d] + hiPt[d]);
+              if (regions.signed_distance(mid, activeDim) < 0.0) {
+                for (int d = 0; d < dim; ++d)
+                  loPt[d] = mid[d];
+              } else {
+                for (int d = 0; d < dim; ++d)
+                  hiPt[d] = mid[d];
+              }
+            }
+            for (int d = 0; d < dim; ++d)
+              q.closest[d] = 0.5 * (loPt[d] + hiPt[d]);
+            eval_normal(q.closest, q.normal);
+            Real dotDir = 0.0;
+            Real dir2 = 0.0;
+            for (int d = 0; d < dim; ++d) {
+              const Real dOut = hiPt[d] - prev[d];
+              dotDir += q.normal[d] * dOut;
+              dir2 += dOut * dOut;
+            }
+            if (dotDir <= 0.0 && dir2 > 0.0) {
+              const Real invDir = 1.0 / std::sqrt(dir2);
+              for (int d = 0; d < dim; ++d)
+                q.normal[d] = (hiPt[d] - prev[d]) * invDir;
+            }
+            Real dist2 = 0.0;
+            for (int d = 0; d < dim; ++d) {
+              const Real dl = loc[d] - q.closest[d];
+              dist2 += dl * dl;
+            }
+            q.signedDist = -std::sqrt(dist2);
+          }
+        }
+      }
       break;
     }
     case BodyType::Mesh: {
+      if (dim == 2) {
+        const Real py = (nDim > 1) ? loc[1] : Real(0.0);
+        const MeshQuery mq = mesh->query_2d_slice(loc[0], py);
+        q.signedDist = mq.signedDist;
+        for (int d = 0; d < 3; ++d) {
+          q.normal[d] = mq.normal[d];
+          q.closest[d] = mq.closest[d];
+        }
+        break;
+      }
       Real p3[3] = { loc[0], Real(0.0), center[2] };
       if constexpr (nDim > 1)
         p3[1] = loc[1];
-      if constexpr (nDim > 2) {
-        if (activeDim > 2)
-          p3[2] = loc[2];
-      }
+      if constexpr (nDim > 2)
+        p3[2] = loc[2];
       const MeshQuery mq = mesh->query(p3);
       q.signedDist = mq.signedDist;
       for (int d = 0; d < 3; ++d) {

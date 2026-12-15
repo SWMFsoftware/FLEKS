@@ -38,7 +38,7 @@ public:
     return (bodyType == BodyType::Sphere) ? sphereRadius : 0.0;
   }
 
-  amrex::Real get_bounding_radius() const { return boundingRadius; }
+  amrex::Real get_bounding_radius(int activeDim = nDim) const;
 
   const amrex::Real* get_center() const { return center; }
 

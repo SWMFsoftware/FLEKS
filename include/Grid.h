@@ -315,7 +315,7 @@ public:
   amrex::Real get_body_radius() const { return innerBody.get_sphere_radius(); }
 
   amrex::Real get_body_bounding_radius() const {
-    return innerBody.get_bounding_radius();
+    return innerBody.get_bounding_radius(get_dim());
   }
 
   const amrex::Real* get_body_center() const { return innerBody.get_center(); }

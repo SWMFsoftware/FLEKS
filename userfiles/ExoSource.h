@@ -489,7 +489,7 @@ public:
               std::fill(prodNA.begin(), prodNA.end(), 0.0);
               amrex::Real vDummy = 0;
               integrate_cube(c, hBox, 0, rProd, prodN.data(), prodNA.data(),
-                             vDummy);
+                             vDummy, arbitraryBody);
             } else {
               prodN = sumN;
               prodNA = sumNA;

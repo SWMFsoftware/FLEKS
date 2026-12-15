@@ -1277,20 +1277,29 @@ public:
     if (n2 <= 0.0)
       return;
 
-    // Mirror across the closest surface point: x' = x - 2 * signedDist * n.
+    // Mirror across the closest surface point: x' = 2 * closest - x.
     amrex::Real xNew[3] = { xyz[0], xyz[1], xyz[2] };
     for (int d = 0; d < activeDim; ++d)
-      xNew[d] = xyz[d] - 2.0 * q.signedDist * q.normal[d];
+      xNew[d] = 2.0 * q.closest[d] - xyz[d];
 
-    // Concave-corner guard: if the mirrored point lands back inside an
-    // adjacent lobe, clamp just outside the closest surface point.
-    if (grid->is_inside_body(xNew)) {
-      amrex::Real dxMin = grid->Geom(0).CellSize(0);
-      for (int d = 1; d < activeDim; ++d)
-        dxMin = std::min(dxMin, grid->Geom(0).CellSize(d));
-      const amrex::Real eps = 1.0e-6 * dxMin;
+    // Concave-corner / composed-body guard: iterate projection until outside.
+    amrex::Real nRefl[3] = { q.normal[0], q.normal[1], q.normal[2] };
+    amrex::Real dxMin = grid->Geom(0).CellSize(0);
+    for (int d = 1; d < activeDim; ++d)
+      dxMin = std::min(dxMin, grid->Geom(0).CellSize(d));
+
+    for (int iter = 0; iter < 8 && grid->is_inside_body(xNew); ++iter) {
+      const BodyQuery qCur = (iter == 0) ? q : grid->query_body(xNew);
+      amrex::Real nCur2 = 0.0;
       for (int d = 0; d < activeDim; ++d)
-        xNew[d] = q.closest[d] + eps * q.normal[d];
+        nCur2 += qCur.normal[d] * qCur.normal[d];
+      if (nCur2 <= 0.0)
+        break;
+      const amrex::Real eps = 1.0e-5 * dxMin * (iter + 1);
+      for (int d = 0; d < activeDim; ++d) {
+        xNew[d] = qCur.closest[d] + eps * qCur.normal[d];
+        nRefl[d] = qCur.normal[d];
+      }
     }
 
     for (int d = 0; d < activeDim; ++d)
@@ -1298,11 +1307,11 @@ public:
 
     amrex::Real vn = 0.0;
     for (int d = 0; d < activeDim; ++d)
-      vn += p.rdata(iup_ + d) * q.normal[d];
+      vn += p.rdata(iup_ + d) * nRefl[d];
 
     if (vn < 0.0) {
       for (int d = 0; d < activeDim; ++d)
-        p.rdata(iup_ + d) -= 2.0 * vn * q.normal[d];
+        p.rdata(iup_ + d) -= 2.0 * vn * nRefl[d];
     }
   }
 

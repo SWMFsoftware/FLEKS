@@ -110,7 +110,9 @@ void weld_triangle_soup(const std::vector<Vec3>& rawVerts,
   }
   const Vec3 span = sub3(hi, lo);
   const Real diag = std::sqrt(norm2_3(span));
-  const Real tol = 1.0e-7 * std::max(Real(1.0), diag);
+  if (diag <= 0.0)
+    return;
+  const Real tol = 1.0e-7 * diag;
   const Real tol2 = tol * tol;
   const Real invTol = 1.0 / tol;
 
@@ -118,9 +120,12 @@ void weld_triangle_soup(const std::vector<Vec3>& rawVerts,
   grid.reserve(rawVerts.size() / 2 + 16);
 
   auto get_welded_index = [&](const Vec3& p) -> int {
-    const int64_t cx = static_cast<int64_t>(std::floor(p[0] * invTol));
-    const int64_t cy = static_cast<int64_t>(std::floor(p[1] * invTol));
-    const int64_t cz = static_cast<int64_t>(std::floor(p[2] * invTol));
+    const int64_t cx =
+        static_cast<int64_t>(std::floor((p[0] - lo[0]) * invTol));
+    const int64_t cy =
+        static_cast<int64_t>(std::floor((p[1] - lo[1]) * invTol));
+    const int64_t cz =
+        static_cast<int64_t>(std::floor((p[2] - lo[2]) * invTol));
     for (int64_t dz = -1; dz <= 1; ++dz) {
       for (int64_t dy = -1; dy <= 1; ++dy) {
         for (int64_t dx = -1; dx <= 1; ++dx) {
@@ -895,4 +900,226 @@ bool TriangleMesh::is_inside(const Real p[3]) const {
       return false;
   }
   return query(p).signedDist < 0.0;
+}
+
+//==========================================================
+void TriangleMesh::build_2d_slice(Real zSliceIn) {
+  sliceSegs.clear();
+  sliceZ = zSliceIn;
+  sliceLo[0] = sliceLo[1] = 0.0;
+  sliceHi[0] = sliceHi[1] = 0.0;
+  sliceCenter[0] = sliceCenter[1] = 0.0;
+  sliceBoundingRadius = 0.0;
+
+  if (triangles.empty())
+    return;
+
+  const Real segTol = 1.0e-12 * std::max(Real(1.0), charLen);
+  const Real segTol2 = segTol * segTol;
+  const int nT = static_cast<int>(triangles.size());
+
+  auto extract_at = [&](Real zPlane) {
+    sliceSegs.clear();
+    Real xLo = std::numeric_limits<Real>::max();
+    Real yLo = std::numeric_limits<Real>::max();
+    Real xHi = std::numeric_limits<Real>::lowest();
+    Real yHi = std::numeric_limits<Real>::lowest();
+
+    for (int t = 0; t < nT; ++t) {
+      const auto& tri = triangles[t];
+      const Vec3& fn = faceNormals[t];
+      if (fn[0] * fn[0] + fn[1] * fn[1] <= 1.0e-24)
+        continue;
+
+      // Symbolic perturbation z = zPlane + 0+ guarantees shared edges and
+      // planar caps do not produce duplicate or spurious 2D segments.
+      bool above[3];
+      int nAbove = 0;
+      for (int k = 0; k < 3; ++k) {
+        above[k] = vertices[tri[k]][2] > zPlane;
+        if (above[k])
+          ++nAbove;
+      }
+      if (nAbove == 0 || nAbove == 3)
+        continue;
+
+      int singleton = 0;
+      for (int k = 0; k < 3; ++k) {
+        if (above[k] != (nAbove == 2)) {
+          singleton = k;
+          break;
+        }
+      }
+      const int o1 = (singleton + 1) % 3;
+      const int o2 = (singleton + 2) % 3;
+
+      const Vec3& vs = vertices[tri[singleton]];
+      const Vec3& v1 = vertices[tri[o1]];
+      const Vec3& v2 = vertices[tri[o2]];
+
+      const Real denom1 = v1[2] - vs[2];
+      const Real denom2 = v2[2] - vs[2];
+      if (std::abs(denom1) <= 0.0 || std::abs(denom2) <= 0.0)
+        continue;
+
+      const Real u1 = (zPlane - vs[2]) / denom1;
+      const Real u2 = (zPlane - vs[2]) / denom2;
+      const Real ax = vs[0] + u1 * (v1[0] - vs[0]);
+      const Real ay = vs[1] + u1 * (v1[1] - vs[1]);
+      const Real bx = vs[0] + u2 * (v2[0] - vs[0]);
+      const Real by = vs[1] + u2 * (v2[1] - vs[1]);
+
+      const Real ex = bx - ax;
+      const Real ey = by - ay;
+      const Real len2 = ex * ex + ey * ey;
+      if (len2 <= segTol2)
+        continue;
+
+      const Real invLen = 1.0 / std::sqrt(len2);
+      Real nx = ey * invLen;
+      Real ny = -ex * invLen;
+      if (nx * fn[0] + ny * fn[1] < 0.0) {
+        nx = -nx;
+        ny = -ny;
+      }
+
+      sliceSegs.push_back(SliceSeg2D{ ax, ay, bx, by, nx, ny });
+      xLo = std::min(xLo, std::min(ax, bx));
+      yLo = std::min(yLo, std::min(ay, by));
+      xHi = std::max(xHi, std::max(ax, bx));
+      yHi = std::max(yHi, std::max(ay, by));
+    }
+
+    if (!sliceSegs.empty()) {
+      sliceLo[0] = xLo;
+      sliceLo[1] = yLo;
+      sliceHi[0] = xHi;
+      sliceHi[1] = yHi;
+      sliceCenter[0] = 0.5 * (xLo + xHi);
+      sliceCenter[1] = 0.5 * (yLo + yHi);
+    }
+  };
+
+  extract_at(sliceZ);
+  // Handle meshes whose top cap sits flush on z = sliceZ (e.g. z in [-H, 0]).
+  if (sliceSegs.empty() && sliceZ >= bbLo[2] && sliceZ <= bbHi[2] &&
+      bbHi[2] > bbLo[2]) {
+    extract_at(sliceZ - 1.0e-6 * (bbHi[2] - bbLo[2]));
+  }
+
+  if (!sliceSegs.empty()) {
+    Real maxR2 = 0.0;
+    for (const auto& s : sliceSegs) {
+      const Real d2a = (s.ax - sliceCenter[0]) * (s.ax - sliceCenter[0]) +
+                       (s.ay - sliceCenter[1]) * (s.ay - sliceCenter[1]);
+      const Real d2b = (s.bx - sliceCenter[0]) * (s.bx - sliceCenter[0]) +
+                       (s.by - sliceCenter[1]) * (s.by - sliceCenter[1]);
+      maxR2 = std::max(maxR2, std::max(d2a, d2b));
+    }
+    sliceBoundingRadius = std::sqrt(maxR2);
+  }
+}
+
+//==========================================================
+bool TriangleMesh::is_inside_2d(Real x, Real y) const {
+  if (sliceSegs.empty() || x < sliceLo[0] || x > sliceHi[0] || y < sliceLo[1] ||
+      y > sliceHi[1]) {
+    return false;
+  }
+  bool inside = false;
+  for (const auto& s : sliceSegs) {
+    const bool cond = (s.ay > y) != (s.by > y);
+    if (!cond)
+      continue;
+    const Real xInt = (s.bx - s.ax) * (y - s.ay) / (s.by - s.ay) + s.ax;
+    if (x < xInt)
+      inside = !inside;
+  }
+  return inside;
+}
+
+//==========================================================
+MeshQuery TriangleMesh::query_2d_slice(Real x, Real y) const {
+  MeshQuery res;
+  if (sliceSegs.empty())
+    return res;
+
+  Real bestD2 = std::numeric_limits<Real>::max();
+  Real bestQx = 0.0;
+  Real bestQy = 0.0;
+  size_t bestIdx = 0;
+
+  for (size_t i = 0; i < sliceSegs.size(); ++i) {
+    const auto& s = sliceSegs[i];
+    const Real abx = s.bx - s.ax;
+    const Real aby = s.by - s.ay;
+    const Real denom = abx * abx + aby * aby;
+    Real t = 0.0;
+    if (denom > 0.0) {
+      t = ((x - s.ax) * abx + (y - s.ay) * aby) / denom;
+      t = std::max(Real(0.0), std::min(Real(1.0), t));
+    }
+    const Real qx = s.ax + t * abx;
+    const Real qy = s.ay + t * aby;
+    const Real dx = x - qx;
+    const Real dy = y - qy;
+    const Real d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestQx = qx;
+      bestQy = qy;
+      bestIdx = i;
+    }
+  }
+
+  const bool inside = is_inside_2d(x, y);
+  const Real dist = std::sqrt(bestD2);
+  res.signedDist = inside ? -dist : dist;
+  res.closest[0] = bestQx;
+  res.closest[1] = bestQy;
+  res.closest[2] = sliceZ;
+
+  const Real scaleTol = 1.0e-12 * std::max(Real(1.0), charLen);
+  if (dist > scaleTol) {
+    const Real sign = inside ? -1.0 : 1.0;
+    const Real invD = sign / dist;
+    res.normal[0] = (x - bestQx) * invD;
+    res.normal[1] = (y - bestQy) * invD;
+    res.normal[2] = 0.0;
+  } else {
+    // On or within roundoff of the 2D boundary: average incident segment
+    // normals.
+    const Real incTol = 1.0e-10 * std::max(Real(1.0), charLen);
+    const Real incTol2 = incTol * incTol;
+    Real nSumX = 0.0;
+    Real nSumY = 0.0;
+    for (const auto& s : sliceSegs) {
+      const Real abx = s.bx - s.ax;
+      const Real aby = s.by - s.ay;
+      const Real denom = abx * abx + aby * aby;
+      Real t = 0.0;
+      if (denom > 0.0) {
+        t = ((x - s.ax) * abx + (y - s.ay) * aby) / denom;
+        t = std::max(Real(0.0), std::min(Real(1.0), t));
+      }
+      const Real dx = x - (s.ax + t * abx);
+      const Real dy = y - (s.ay + t * aby);
+      if (dx * dx + dy * dy <= incTol2) {
+        nSumX += s.nx;
+        nSumY += s.ny;
+      }
+    }
+    const Real n2 = nSumX * nSumX + nSumY * nSumY;
+    if (n2 > 0.0) {
+      const Real invN = 1.0 / std::sqrt(n2);
+      res.normal[0] = nSumX * invN;
+      res.normal[1] = nSumY * invN;
+    } else {
+      res.normal[0] = sliceSegs[bestIdx].nx;
+      res.normal[1] = sliceSegs[bestIdx].ny;
+    }
+    res.normal[2] = 0.0;
+  }
+
+  return res;
 }
