@@ -381,6 +381,10 @@ private:
 
   LinearSolver eSolver;
   LinearSolver divESolver;
+  // #DIVE useSingleSolve: one div(E) solve for all AMR levels together
+  // (src/PicDivESingleSolve.cpp) instead of one solve per level.
+  bool useSingleSolveDivE = false;
+  amrex::Vector<amrex::MultiFab> diveWork;
   amrex::Vector<std::unique_ptr<amrex::AmrexLinearSolver> > amrexESolver;
   std::unique_ptr<amrex::AmrexCompositeSolver> amrexCompSolver;
   amrex::Vector<std::unique_ptr<amrex::AmrexDivESolver> > amrexDivESolver;
@@ -1539,6 +1543,15 @@ public:
   void divE_correct_particle_position();
   void sum_to_center(bool isBeforeCorrection);
   void sum_to_center_amr(bool isBeforeCorrection, int iLev);
+  // Single-solve div(E) correction for AMR (#DIVE useSingleSolve), see
+  // src/PicDivESingleSolve.cpp.
+  void single_solve_divE_correction();
+  void single_solve_divE_matvec(const double *vecIn, double *vecOut);
+  void sum_to_center_single_solve(bool isBeforeCorrection);
+  void dive_extend(amrex::Vector<amrex::MultiFab> &mf);
+  void dive_fold(amrex::Vector<amrex::MultiFab> &mf);
+  void dive_scatter(const double *const p, amrex::Vector<amrex::MultiFab> &mf);
+  int dive_gather(const amrex::Vector<amrex::MultiFab> &mf, double *const p);
   void calculate_phi(LinearSolver &solver, int iLev, bool reportSolver = true);
   //-------------div(E) correction end----------------
 

@@ -449,6 +449,9 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
                   "': expected 'auto', 'none', or 'jacobi'.");
           }
         }
+
+        if (param.read_optional("useSingleSolve", useSingleSolveDivE))
+          progress = true;
       }
     }
   } else if (command == "#EFIELDSOLVER") {

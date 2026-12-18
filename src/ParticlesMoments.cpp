@@ -154,7 +154,7 @@ void Particles<NStructReal, NStructInt>::sum_to_center_amr(
               if (n_lev() > 1) {
                 skipParticle = skip_particle_for_dive_cleaning(
                     p.pos(), Geom(iLev), iLev, status,
-                    bc.has(ParticleBC::coupled));
+                    bc.has(ParticleBC::coupled), diveSkipNearRefinement);
               }
               if (!doNetChargeOnly && !skipParticle) {
                 accumulate_mass_matrix_contribution(iLev, loIdx, dShift, qp,

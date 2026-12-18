@@ -1265,6 +1265,23 @@ In standalone runs, optional lines solverType (legacy | amrex; default legacy)
 and precondType (auto | none | jacobi; default auto) may also be specified
 when doCorrectDivE=T.
 
+The optional line useSingleSolve (T | F; default F) matters with AMR only.
+By default the correction solves for the potential on one grid level at a
+time, from the finest level to the coarsest, and it does not move the
+particles within a quarter cell of a resolution change. With useSingleSolve=T
+there is one solve for the potential on all grid levels together, which is
+somewhat faster. The unknowns are the centers of the cells that are not
+covered by a finer level, the matrix is symmetric, the total charge on the
+grid is the total charge of the particles, and all particles are corrected,
+including the ones next to a resolution change. The single solve uses the
+legacy solver without preconditioner and it does not work with #BODY. It has
+no effect on a grid with a single level.
+
+#DIVE
+T                         doCorrectDivE
+3                         nDivECorrection
+T                         useSingleSolve
+
 The explicit solver (#FIELDSOLVER explicit) deposits a charge-conserving
 current that keeps Gauss's law exactly, so its default is false. Resampling,
 boundary injection, current smoothing, bodies and AMR interfaces still change

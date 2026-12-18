@@ -423,9 +423,13 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void deposit_vector_field(
   }
 }
 
+// skipNearRefinement = false (single-solve div(E) correction) keeps the
+// particles next to a resolution change in the correction; the other
+// exclusions stay.
 inline bool skip_particle_for_dive_cleaning(
     const amrex::RealVect& xyz, const amrex::Geometry& Geom, int iLev,
-    const amrex::Array4<int const>& status, bool skipLevEdge0 = false) {
+    const amrex::Array4<int const>& status, bool skipLevEdge0 = false,
+    bool skipNearRefinement = true) {
 
   amrex::IntVect iv;
   amrex::RealVect rv;
@@ -442,9 +446,10 @@ inline bool skip_particle_for_dive_cleaning(
   // Keep a symmetric 0.25*dx margin on both sides of interior coarse-fine
   // interfaces so div(E) shifts cannot step across the interface while
   // matching the mass-matrix assembly in sum_to_center_amr().
-  const bool checkCoarseSide = bit::is_refined_neighbour(st);
+  const bool checkCoarseSide =
+      skipNearRefinement && bit::is_refined_neighbour(st);
   const bool checkFineSide =
-      !skipLevEdge0 && (iLev > 0) && bit::is_lev_edge(st);
+      skipNearRefinement && !skipLevEdge0 && (iLev > 0) && bit::is_lev_edge(st);
   if (checkCoarseSide || checkFineSide) {
     constexpr amrex::Real fac = 0.25;
     const bool loX = (rv[0] <= fac);
