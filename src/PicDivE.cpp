@@ -248,6 +248,12 @@ void Pic::divE_accurate_matvec_impl(MultiFab& inMF, MultiFab& outMF, int iLev) {
 
 //==========================================================
 void Pic::divE_accurate_matvec(const Real* vecIn, Real* vecOut, int iLev) {
+  // iLevComposite_ (-1) is not an AMR level: it selects the single solve for
+  // all levels.
+  if (iLev == iLevComposite_) {
+    single_solve_divE_matvec(vecIn, vecOut);
+    return;
+  }
   MultiFab& inMF = divEInMF[iLev];
   MultiFab& outMF = divEOutMF[iLev];
 
@@ -443,6 +449,10 @@ void Pic::amr_divE_correction() {
   }
 
   Long clampCounts[2] = { 0, 0 };
+
+  // The particles next to a resolution change are not corrected.
+  for (int i = 0; i < nSpecies; ++i)
+    parts[i]->set_dive_skip_near_refinement(true);
 
   for (int iIter = 0; iIter < nDivECorrection; iIter++) {
     for (int iLev = finestLevel(); iLev >= 0; iLev--) {

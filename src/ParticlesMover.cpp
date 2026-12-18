@@ -686,7 +686,8 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
       }
 
       if (skip_particle_for_dive_cleaning(p.pos(), Geom(iLev), iLev, status,
-                                          bc.has(ParticleBC::coupled)) &&
+                                          bc.has(ParticleBC::coupled),
+                                          diveSkipNearRefinement) &&
           n_lev() > 1) {
         continue;
       }

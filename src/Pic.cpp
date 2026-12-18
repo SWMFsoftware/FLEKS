@@ -137,6 +137,8 @@ void Pic::fill_new_cells() {
 #endif
       if (finestLevel() == 0) {
         sum_to_center(false);
+      } else if (doCorrectDivE && useSingleSolveDivE) {
+        sum_to_center_single_solve(false);
       } else if (doCorrectDivE) {
         for (int iLev = 0; iLev < n_lev(); iLev++) {
           sum_to_center_amr(false, iLev);
@@ -3018,6 +3020,8 @@ void Pic::update(bool doReportIn) {
   if ((solveEM || useExplicitPIC) && doCorrectDivE) {
     if (finestLevel() == 0) {
       divE_correction();
+    } else if (useSingleSolveDivE) {
+      single_solve_divE_correction();
     } else {
       amr_divE_correction();
     }

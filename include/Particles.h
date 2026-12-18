@@ -398,6 +398,9 @@ protected:
 
   bool mergeLight = false;
   amrex::Real mergePartRatioMax = 10;
+
+  // See set_dive_skip_near_refinement().
+  bool diveSkipNearRefinement = true;
   // ------- Particle resampling end -------
 
   amrex::Real pLevRatio = 1.2;
@@ -1688,6 +1691,12 @@ public:
   void divE_correct_position(const amrex::Vector<amrex::MultiFab>& phiMF,
                              int iLev, amrex::Long* nClampedOut = nullptr,
                              amrex::Long* nCheckedOut = nullptr);
+
+  // False: the div(E) correction also moves the particles next to a
+  // resolution change (single-solve correction, #DIVE useSingleSolve).
+  void set_dive_skip_near_refinement(bool doSkip) {
+    diveSkipNearRefinement = doSkip;
+  }
 
   bool is_neutral() const { return charge == 0; };
 

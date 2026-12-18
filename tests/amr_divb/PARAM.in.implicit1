@@ -112,6 +112,7 @@ T                       doSmoothJ
 #DIVE
 T                       doCorrectDivE
 1                       nDivECorrection
+T                       useSingleSolve
 
 #PARTICLES
 2                       npcelx
