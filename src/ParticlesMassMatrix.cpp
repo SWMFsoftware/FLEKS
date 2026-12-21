@@ -644,10 +644,14 @@ void Particles<NStructReal, NStructInt>::calc_jhat(MultiFab& jHat,
 }
 
 //==========================================================
-// Apply mirror BC for node-centered current at reflect and inflow domain faces.
-// For reflect faces, specular symmetry zeroes normal current and doubles
-// tangential current. For inflow faces, all components double to compensate
-// for half-space node weighting.
+// Apply mirror/half-volume scaling for node-centered jHat at reflect and
+// inflow domain faces. A wall node collects CIC deposits from only half the
+// surrounding cells (volume V_wall = V_cell / 2), so all components are doubled
+// to preserve exact ECsim gather/scatter adjointness:
+//   V_wall * J_bar(wall) = sum_p q_p * W_{p,wall} * v_bar_p.
+// At a conducting+reflecting wall the normal electric field E_n is a free even
+// unknown (image charge -q with velocity -v_n gives (-q)(-v_n) = +q v_n), so
+// the normal component must be doubled, not zeroed.
 
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::apply_jhat_mirror(MultiFab& jHat,
@@ -681,7 +685,6 @@ void Particles<NStructReal, NStructInt>::apply_jhat_mirror(MultiFab& jHat,
           ge[iDim] = gs[iDim];
           const Box strip(gs, ge);
 
-          const bool isReflect = (faceBc == ParticleBC::reflect);
           const int di = (iDim == 0) ? (isLo ? 1 : -1) : 0;
           const int dj = (iDim == 1) ? (isLo ? 1 : -1) : 0;
           const int dk = (iDim == 2) ? (isLo ? 1 : -1) : 0;
@@ -689,11 +692,7 @@ void Particles<NStructReal, NStructInt>::apply_jhat_mirror(MultiFab& jHat,
           parallel_for_omp(strip, nCompJ,
                            [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) {
                              const int ei = i + di, ej = j + dj, ek = k + dk;
-                             if (isReflect && c == iDim) {
-                               jArr(ei, ej, ek, c) = 0.0;
-                             } else {
-                               jArr(ei, ej, ek, c) *= 2.0;
-                             }
+                             jArr(ei, ej, ek, c) *= 2.0;
                              jArr(i, j, k, c) = 0.0;
                            });
         }
@@ -703,12 +702,11 @@ void Particles<NStructReal, NStructInt>::apply_jhat_mirror(MultiFab& jHat,
 }
 
 //==========================================================
-// The same mirror condition for the mass matrix, which gives the implicit
-// part of the current: J = jHat + M.E. The rows of a node on the wall are the
-// components of its current, so they are treated as the current is in
-// apply_jhat_mirror: at a reflect face the row of the normal component is
-// zero and the rows of the tangential components are doubled, at an inflow
-// face all rows are doubled.
+// Apply the same half-volume wall scaling to the mass matrix (implicit current
+// J = jHat + M.E). All rows are doubled on reflect and inflow domain faces so
+// plasma permittivity and ECsim energy conservation are preserved on the free
+// normal electric field E_n at conducting walls, and the first ghost layer is
+// cleared.
 
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::apply_mass_matrix_mirror(
@@ -744,7 +742,6 @@ void Particles<NStructReal, NStructInt>::apply_mass_matrix_mirror(
         ge[iDim] = gs[iDim];
         const Box strip(gs, ge);
 
-        const bool isReflect = (faceBc == ParticleBC::reflect);
         const int di = (iDim == 0) ? (isLo ? 1 : -1) : 0;
         const int dj = (iDim == 1) ? (isLo ? 1 : -1) : 0;
         const int dk = (iDim == 2) ? (isLo ? 1 : -1) : 0;
@@ -754,9 +751,8 @@ void Particles<NStructReal, NStructInt>::apply_mass_matrix_mirror(
           auto& ghost = mmArr(i, j, k);
           for (int iBlock = 0; iBlock < nBlock; ++iBlock) {
             for (int iRow = 0; iRow < 3; ++iRow) {
-              const Real coef = (isReflect && iRow == iDim) ? 0.0 : 2.0;
               for (int iCol = 0; iCol < 3; ++iCol) {
-                edge[iBlock * 9 + iRow * 3 + iCol] *= coef;
+                edge[iBlock * 9 + iRow * 3 + iCol] *= 2.0;
                 ghost[iBlock * 9 + iRow * 3 + iCol] = 0.0;
               }
             }
