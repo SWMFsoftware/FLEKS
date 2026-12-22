@@ -643,9 +643,10 @@ public:
   void calc_jhat(amrex::MultiFab& jHat, amrex::MultiFab& nodeBMF,
                  const amrex::MultiFab* nodeB0MF, amrex::Real dt);
 
+  // Half-volume wall scaling for jHat and the implicit mass matrix rows at
+  // reflect and inflow domain faces (preserves ECsim adjointness on E_n).
   void apply_jhat_mirror(amrex::MultiFab& jHat, int iLev = 0);
 
-  // The mirror condition of apply_jhat_mirror for the rows of the mass matrix.
   void apply_mass_matrix_mirror(NodeMMFab& nodeMM, int iLev = 0);
 
   // It is real 'thermal velocity'. When isFluidMoments is false, computes
