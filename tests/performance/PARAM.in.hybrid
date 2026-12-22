@@ -4,8 +4,8 @@ whistler wave (the standard hybrid workload) on a 1D periodic grid sized to be a
 representative scaling benchmark: 128 X cells, 2000 macroparticles/cell, so the
 particle mover and the explicit Ohm's-law + Faraday field advance both dominate
 the wall-clock.  This is the hybrid counterpart of performance/PARAM.in (the
-full-PIC beam benchmark) and is exercised by tests/validate_performance.py and
-by the memory regression selection in tests/capture_memory.py.
+full-PIC beam benchmark) and is exercised by tests/scripts/validate_performance.py and
+by the memory regression selection in tests/scripts/capture_memory.py.
 
 The solver setup is the one validated by tests/whistler/PARAM.in.hybrid: the
 same Hall-only Ohm's law, the default upwind dissipation, and the B

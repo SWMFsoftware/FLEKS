@@ -1,0 +1,4 @@
+group = "boundary"
+
+[cases.full]
+description = "Inflow / outflow open-boundary regression test for the hybrid solver:"

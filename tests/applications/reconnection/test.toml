@@ -1,0 +1,30 @@
+group = "applications"
+benchmark = ["asym_pic", "fadeev_hybrid", "fadeev_hybrid_long", "fadeev_pic", "gem_hybrid", "gem_pic"]
+slow = ["forcefree_hybrid", "forcefree_pic"]
+
+[cases.asym_pic]
+description = "2D asymmetric magnetic reconnection benchmark with double current sheets"
+
+[cases.fadeev_hybrid]
+description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the HYBRID"
+
+[cases.fadeev_hybrid_long]
+description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the HYBRID"
+
+[cases.fadeev_pic]
+description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the FULL PIC"
+
+[cases.forcefree_hybrid]
+description = "Magnetic reconnection from a force-free current sheet (Le et al. 2016)"
+
+[cases.forcefree_hybrid_adaptive]
+description = "Magnetic reconnection from a force-free current sheet (Le et al. 2016)"
+
+[cases.forcefree_pic]
+description = "Force-free current sheet magnetic reconnection benchmark (Le et al. 2016)"
+
+[cases.gem_hybrid]
+description = "Classic GEM Challenge magnetic reconnection benchmark (Birn et al. 2001)"
+
+[cases.gem_pic]
+description = "Classic GEM Challenge magnetic reconnection benchmark (Birn et al. 2001)"

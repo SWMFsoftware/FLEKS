@@ -1495,3 +1495,11 @@ void Domain::write_plots(bool doForce) {
   if (pic)
     pic->write_plots(doForce);
 }
+
+//========================================================
+void Domain::write_logs(bool doForce) {
+  if (pic)
+    pic->write_log(doForce, false);
+  if (pt)
+    pt->write_log(doForce, false);
+}

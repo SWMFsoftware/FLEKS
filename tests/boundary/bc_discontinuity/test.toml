@@ -1,0 +1,7 @@
+group = "boundary"
+
+[cases.full]
+description = "BC_DISCONTINUITY (TD): 2D tilted tangential discontinuity across x-lo and y-lo."
+
+[cases.rd]
+description = "BC_DISCONTINUITY (RD): Rotational discontinuity propagating along +x."

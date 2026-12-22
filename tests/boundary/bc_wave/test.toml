@@ -1,0 +1,29 @@
+group = "boundary"
+slow = ["window", "turbulent", "turb_multiface", "mono"]
+
+[cases.alfven]
+description = "Wave injection (shear Alfven): a By wave plus matching velocity kick is injected at the -x boundary face via the WAVEBC boundary into an initially uniform magnetized hybrid plasma, and propagates along +x."
+
+[cases.alfven_inflow]
+description = "Wave injection (shear Alfven with flowing kinetic inflow): a By wave plus"
+
+[cases.explicit]
+description = "Wave injection (Explicit Full PIC with subcycling): a Bz wave is injected at the x-lo boundary face via the WAVEBC boundary and propagates into a pure-EM domain with nSubcycle=2."
+
+[cases.mono]
+description = "Wave injection (monochromatic): a Bz wave is injected at the x-lo boundary face via the WAVEBC boundary and propagates into a pure-EM domain."
+
+[cases.multiface]
+description = "Multi-face wave injection on a 2x2-block non-periodic 2D grid with reversed"
+
+[cases.turb_multiface]
+description = "Non-periodic 2D 3-face turbulent inflow with PLANETRADIUS length conversion"
+
+[cases.turb_restart]
+description = "Checkpoint/restart continuity test for TURBULENTINFLOW with PLANETRADIUS unit"
+
+[cases.turbulent]
+description = "Broadband Alfvenic turbulence injection via TURBULENTINFLOW (FULL-PIC"
+
+[cases.window]
+description = "Wave injection with a spatial window (FULL-PIC semi-implicit). A uniform solar"

@@ -1,0 +1,7 @@
+group = "hybrid"
+
+[cases.full]
+description = "Hybrid-PIC hyper-resistivity test in a frozen plasma (no particles)."
+
+[cases.region]
+description = "Hybrid-PIC regional hyper-resistivity test in a frozen plasma (no particles)."

@@ -9,7 +9,7 @@ name: Memory Regression
 #
 # Only the binary comes from the base: the capture scripts live in tests/ and do
 # not exist on the merge base, so the PR tree must be checked out while
-# capturing. Only memory is compared; see tests/compare_memory.py.
+# capturing. Only memory is compared; see tests/scripts/compare_memory.py.
 
 on:
   pull_request:
@@ -21,7 +21,7 @@ on:
       - 'userfiles/**'
       - 'tests/**'
       - '!tests/performance/**'
-      - '!tests/validate_performance.py'
+      - '!tests/scripts/validate_performance.py'
       - 'Config.pl'
       - 'Makefile'
       - 'Makefile.*'
@@ -66,7 +66,7 @@ jobs:
           # the profiler parser / the selection in validate_tests.py) must not
           # reuse a reference captured by older code.  The bump to v4 drops
           # every v3 entry as well.
-          key: memory-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.amrex-hash }}-${{ github.event.pull_request.base.sha }}-${{ hashFiles('tests/capture_memory.py', 'tests/profiler.py', 'tests/validate_tests.py') }}
+          key: memory-v8-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.amrex-hash }}-${{ github.event.pull_request.base.sha }}-${{ hashFiles('tests/validate_tests.py', 'tests/scripts/**') }}
 
       - name: Checkout PR head
         working-directory: SWMF/PC/FLEKS
@@ -125,23 +125,26 @@ jobs:
           # #UNIFORMSTATE rho from amu/cc to 1/cc makes the base binary inject
           # 100x too many electrons for tests/beam, which changes the
           # CFL-limited step count and produced a fake nalloc/call regression.
+          rm -rf tests
           git checkout "${{ github.event.pull_request.base.sha }}" -- tests
           # The measuring instrument, however, comes from the PR, so both
           # captures are analysed by exactly the same code.
+          rm -rf tests/scripts
           git checkout "${{ github.event.pull_request.head.sha }}" -- \
-            tests/capture_memory.py tests/profiler.py tests/validate_tests.py
-          python3 tests/capture_memory.py \
+            tests/validate_tests.py tests/scripts
+          python3 tests/scripts/capture_memory.py \
             --exe "$RUNNER_TEMP/FLEKS_base.exe" \
             --out memory_master.json --ref master \
             --commit "${{ github.event.pull_request.base.sha }}"
-          # Back to the PR tree for the candidate capture.
+          # Back to the PR tree for the candidate capture without git overlay leftovers.
+          rm -rf tests
           git checkout "${{ github.event.pull_request.head.sha }}" -- tests
 
       - name: Capture candidate memory
         working-directory: SWMF/PC/FLEKS
         shell: bash
         run: |
-          python3 tests/capture_memory.py \
+          python3 tests/scripts/capture_memory.py \
             --exe "$RUNNER_TEMP/FLEKS_pr.exe" \
             --out memory_pr.json --ref pr \
             --commit "${{ github.event.pull_request.head.sha }}"
@@ -155,7 +158,7 @@ jobs:
           # fails; the workflow is meant to go red on a regression, but the PR
           # comment still has to be posted.
           set +e
-          python3 tests/compare_memory.py \
+          python3 tests/scripts/compare_memory.py \
             memory_master.json memory_pr.json \
             --out memory_diff.md > memory_diff_stdout.txt
           status=$?

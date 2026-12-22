@@ -26,6 +26,7 @@ void EventCtr::init(const Real dtIn, const int dnIn) {
     nCount = floor(tc->get_time_si() / dtEvent);
     nextTime = nCount * dtEvent;
     lastTime = (nCount - 1) * dtEvent;
+    nLast = tc->get_cycle() - 1;
   }
 
   if (useDn) {
@@ -44,6 +45,7 @@ bool EventCtr::is_time_to(bool doForce) {
   while (useDt && (tc->get_time_si() >= nextTime - dtEvent * 1e-6)) {
     nCount++;
     lastTime = tc->get_time_si();
+    nLast = tc->get_cycle();
     nextTime = nCount * dtEvent;
     isTime = true;
   }
@@ -70,9 +72,11 @@ bool EventCtr::is_time_to(bool doForce) {
     }
 
     if (useDt) {
-      if (fabs(lastTime - tc->get_time_si()) > dtEvent * 1e-6) {
+      if (nLast != tc->get_cycle() ||
+          fabs(lastTime - tc->get_time_si()) > dtEvent * 1e-6) {
         isTime = true;
         lastTime = tc->get_time_si();
+        nLast = tc->get_cycle();
       }
     }
   } // doForce

@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -227,9 +228,17 @@ int main(int argc, char* argv[]) {
 
     amrex::Print() << "\nSimulation finished at time = "
                    << domain.tc->get_time_si() << std::endl;
+    {
+      std::ostringstream oss;
+      oss << std::scientific << std::setprecision(17)
+          << "FLEKS_FINAL_STATE cycle=" << domain.tc->get_cycle()
+          << " time_si=" << domain.tc->get_time_si();
+      amrex::Print() << oss.str() << std::endl;
+    }
 
     // 5. Final output
     domain.write_plots(true);
+    domain.write_logs(true);
     fleksDomains.clear();
   }
 

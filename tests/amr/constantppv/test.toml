@@ -1,0 +1,6 @@
+group = "amr"
+requires = ["amr"]
+dim = "3d"
+
+[cases.full]
+description = "Constant particles per volume on a 2-level 3D AMR grid (CONSTANTPPV with"

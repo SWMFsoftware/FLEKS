@@ -1,0 +1,36 @@
+group = "waves"
+smoke_3d = ["rk4"]
+slow = ["rk4_hyper", "rk4", "rk4_mc", "ssprk3_pc", "rk4_pc", "explicit"]
+
+[cases.explicit]
+description = "Explicit full PIC (kinetic ions AND kinetic electrons, leapfrog) parallel"
+
+[cases.full]
+description = "Full PIC (kinetic ions AND kinetic electrons) parallel whistler-Alfven wave"
+
+[cases.resistive]
+description = "Hybrid PIC whistler wave test exercising the full generalized Ohm's law"
+
+[cases.rk4]
+description = "Hybrid PIC (kinetic ions / fluid electrons) parallel whistler-Alfven wave test."
+
+[cases.rk4_hyper]
+description = "Hybrid PIC (kinetic ions / fluid electrons) parallel whistler-Alfven wave test."
+
+[cases.rk4_mc]
+description = "Hybrid PIC (kinetic ions / fluid electrons) parallel whistler-Alfven wave test."
+
+[cases.rk4_pc]
+description = "Hybrid PIC (kinetic ions / fluid electrons) parallel whistler-Alfven wave test."
+
+[cases.rk4_undamped]
+description = "Hybrid PIC (kinetic ions / fluid electrons) parallel whistler-Alfven wave test."
+
+[cases.ssprk3]
+description = "Hybrid PIC (kinetic ions / fluid electrons) parallel whistler-Alfven wave test."
+
+[cases.ssprk3_pc]
+description = "Hybrid PIC (kinetic ions / fluid electrons) parallel whistler-Alfven wave test."
+
+[cases.ssprk3_undamped]
+description = "Hybrid PIC (kinetic ions / fluid electrons) parallel whistler-Alfven wave test."

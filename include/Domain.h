@@ -191,6 +191,7 @@ public:
   void save_restart_data();
   void read_restart();
   void write_plots(bool doForce = false);
+  void write_logs(bool doForce = false);
   //--------------- IO end----------------------------------
 
   //-------------- grid begin-------------------------------

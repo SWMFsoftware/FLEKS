@@ -1,0 +1,4 @@
+group = "instability"
+
+[cases.full]
+description = "2D Counter-streaming two-ion hybrid test (Phobos foreshock setup):"

@@ -1,0 +1,8 @@
+group = "planetary"
+dim = "3d"
+
+[cases.full]
+description = "Ionospheric emission shell (IONOSPHEREEMISSION): H+ at 1e16 /s and O+ at"
+
+[cases.resampling]
+description = "Ionospheric emission shell with #RESAMPLING (maxWeightRatio > 1) and no"

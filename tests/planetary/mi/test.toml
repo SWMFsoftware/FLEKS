@@ -1,0 +1,6 @@
+group = "planetary"
+requires = ["mi"]
+dim = "3d"
+
+[cases.full]
+description = "Fast 3D Hybrid-PIC Magnetosphere-Ionosphere (MI) coupling test."

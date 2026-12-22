@@ -1,0 +1,21 @@
+group = "applications"
+smoke_3d = ["hybrid"]
+slow = ["hybrid_2d", "hybrid_2d_hyper"]
+
+[cases.hybrid]
+description = "1D oblique shock test: flow along x into a reflecting left wall, open inflow"
+
+[cases.hybrid_2d]
+description = "2D oblique shock with the hybrid solver at dx = 0.5 d_i over about three ion"
+
+[cases.hybrid_2d_hyper]
+description = "2D oblique shock with the hybrid solver at dx = 0.5 d_i over about three ion"
+
+[cases.implicit]
+description = "1D oblique shock test: flow along x into a reflecting left wall, open inflow"
+
+[cases."shocktube.hybrid"]
+description = "1D hybrid shock tube test using SHOCKPOSITION and SHOCKTUBE with electron pressure."
+
+[cases."shocktube.implicit"]
+description = "1D semi-implicit PIC shock tube test using SHOCKPOSITION and SHOCKTUBE (2 species: ions and electrons)."

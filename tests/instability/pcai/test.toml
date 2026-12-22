@@ -1,0 +1,5 @@
+group = "instability"
+slow = ["full"]
+
+[cases.full]
+description = "Hybrid PIC (kinetic ions / fluid electrons) Proton Cyclotron Anisotropy"

@@ -1,0 +1,42 @@
+group = "planetary"
+dim = "2d"
+benchmark = ["hybrid_insulating", "hybrid_linetied", "hybrid_reflect", "insulating", "linetied", "mesh_linetied", "mesh_reflect", "reflect", "region_csg"]
+
+[cases.conducting]
+description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
+
+[cases.hybrid_conducting]
+description = "Inner-body (absorbing sphere) test using the hybrid PIC solver: a uniform"
+
+[cases.hybrid_insulating]
+description = "Inner-body (absorbing sphere) test using the hybrid PIC solver: a uniform"
+
+[cases.hybrid_linetied]
+description = "Inner-body (absorbing sphere) test using the hybrid PIC solver: a uniform"
+
+[cases.hybrid_linetied_mc]
+description = "Inner-body (absorbing sphere) test using the hybrid PIC solver: a uniform"
+
+[cases.hybrid_reflect]
+description = "Inner-body (absorbing sphere) test using the hybrid PIC solver: a uniform"
+
+[cases.insulating]
+description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
+
+[cases.linetied]
+description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
+
+[cases.mesh_conducting]
+description = "Inner-body test with a binary STL 2D extruded owl mesh: a uniform plasma streams in +x"
+
+[cases.mesh_linetied]
+description = "Inner-body test with a closed 2D extruded owl mesh: a uniform plasma streams in +x"
+
+[cases.mesh_reflect]
+description = "Inner-body test with a closed 2D extruded owl mesh: specular particle reflection on"
+
+[cases.reflect]
+description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
+
+[cases.region_csg]
+description = "Inner-body test with a CSG region body: union of a sphere and an ellipsoid"

@@ -1,0 +1,4 @@
+group = "basic"
+
+[cases.full]
+description = "Zero-current hybrid-PIC wave test."

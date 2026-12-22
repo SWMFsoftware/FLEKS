@@ -1,0 +1,15 @@
+group = "particle_tracker"
+requires = ["amr"]
+dim = "3d"
+
+[cases.amr]
+description = "Test particle tracker: 2-level 3D AMR + reflecting X walls + dipole + body."
+
+[cases.full]
+description = "Test particle tracker: relativistic Boris crossed E x B drift benchmark."
+
+[cases.hc]
+description = "Test particle tracker: relativistic Higuera-Cary (2017) crossed E x B drift"
+
+[cases.vay]
+description = "Test particle tracker: relativistic Vay (2008) crossed E x B drift benchmark."

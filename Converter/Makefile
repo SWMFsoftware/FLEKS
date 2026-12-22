@@ -43,8 +43,8 @@ CONVERTER: ${CONVERTEREXE}
 
 ${CONVERTEREXE}: ${OBJECTS} ${SHARED_OBJECTS}
 	mkdir -p ../bin
-	${LINK.f90} -o ${CONVERTEREXE} ${OBJECTS} ${SHARED_OBJECTS} \
-		-L${LIBDIR} -lSHARE ${LflagMpi} ${NOMAINFLAG} ${ZLIBLIB} -pthread
+	${LINK.cpp} -o ${CONVERTEREXE} ${OBJECTS} ${SHARED_OBJECTS} \
+		-L${LIBDIR} -lSHARE ${OPENMPFLAG} ${AMREXLIB} ${CPPLIB} ${MPILIB} ${ZLIBLIB} -pthread
 	@echo
 	@echo ${CONVERTEREXE} has been brought up to date.
 	@echo

@@ -1,0 +1,7 @@
+group = "planetary"
+
+[cases.dipole]
+description = "Magnetized 2D line-dipole full-PIC test for #BODYRESERVOIR with an ambipolar,"
+
+[cases.full]
+description = "Inner-boundary volume plasma reservoir test (#BODYRESERVOIR) with full PIC,"

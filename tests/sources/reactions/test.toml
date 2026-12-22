@@ -1,0 +1,31 @@
+group = "sources"
+requires = ["exo"]
+exclude_dim = ["2d"]
+slow = ["cx"]
+
+[cases.chemistry]
+description = "Mars Chemistry Test: 10 BATSRUS ModUserMars reactions with 4 ion species"
+
+[cases.cx]
+description = "Charge exchange H+ + H -> H + H+ (CHARGEEXCHANGE) with a drifting H+ beam."
+
+[cases.cx_multi]
+description = "Charge Exchange Source Test for H+O with Chamberlain Neutral Profile"
+
+[cases.electronimpact]
+description = "Electron Impact Ionization Test for H+O with Chamberlain Neutral Profile"
+
+[cases.ionneutral]
+description = "Ion-neutral chemistry A+ + N -> B+ (+ N') in a uniform, drifting hybrid plasma."
+
+[cases.recombination]
+description = "Dissociative recombination O2+ + e -> O + O in a full (semi-implicit) PIC plasma"
+
+[cases.recombination_hybrid]
+description = "Dissociative recombination O2+ + e -> O + O in a hybrid plasma (n_e = n_i)."
+
+[cases.stiff]
+description = "Stiff ion-neutral chemistry A+ + N -> B+: nu = 30 /s, nu*dt = 3. The loss"
+
+[cases.weightfloor]
+description = "Photoionization with the source-particle weight floor (SOURCEPARTICLES)."

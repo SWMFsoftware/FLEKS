@@ -1,0 +1,22 @@
+group = "hybrid"
+
+[cases.divb]
+description = "Hybrid-PIC upwind (Rusanov) dissipation in a noisy 2D plasma: kinetic ions,"
+
+[cases.full]
+description = "Hybrid-PIC upwind (Rusanov) dissipation of the Ohm's-law E in a frozen plasma"
+
+[cases.mc]
+description = "Hybrid-PIC upwind (Rusanov) dissipation of the Ohm's-law E in a frozen plasma"
+
+[cases.sensor_grid]
+description = "Grid-scale sensor of the upwind dissipation (upwindSensorFloor = 0.1) in a"
+
+[cases.sensor_long]
+description = "Grid-scale sensor of the upwind dissipation (upwindSensorFloor = 0.1) in a"
+
+[cases.whistler]
+description = "Damping of a resolved whistler by the upwind (Rusanov) dissipation of the"
+
+[cases.whistler_sensor]
+description = "Damping of a resolved whistler by the upwind (Rusanov) dissipation of the"

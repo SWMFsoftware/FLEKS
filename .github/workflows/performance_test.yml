@@ -5,7 +5,7 @@ name: Performance Test
 # and benchmarks both executables in this job, alternating run by run.
 # Absolute timings are not comparable across GitHub runners, whose hardware
 # differs by up to a factor of two, so a metric fails only if the PR is slower
-# than the base by more than the tolerance of tests/validate_performance.py.
+# than the base by more than the tolerance of tests/scripts/validate_performance.py.
 # Each executable runs the benchmark decks of its own commit. The base
 # executable is cached on the base SHA and the AMReX build.
 
@@ -19,8 +19,7 @@ on:
       - 'srcInterface/**'
       - 'userfiles/**'
       - 'tests/performance/**'
-      - 'tests/_shared/**'
-      - 'tests/validate_performance.py'
+      - 'tests/scripts/**'
       - 'Config.pl'
       - 'Makefile'
       - 'Makefile.*'
@@ -130,7 +129,7 @@ jobs:
         run: |
           ls -lh "$RUNNER_TEMP/FLEKS_pr.exe" "$RUNNER_TEMP/perf_base/FLEKS.exe"
           ldd "$RUNNER_TEMP/FLEKS_pr.exe"
-          python3 validate_performance.py --suite all \
+          python3 scripts/validate_performance.py --suite all \
             --exe "$RUNNER_TEMP/FLEKS_pr.exe" \
             --base-exe "$RUNNER_TEMP/perf_base/FLEKS.exe" \
             --base-decks "$RUNNER_TEMP/perf_base_decks"

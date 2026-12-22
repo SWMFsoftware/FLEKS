@@ -1,0 +1,8 @@
+group = "waves"
+benchmark = ["landau"]
+
+[cases.full]
+description = "Hybrid PIC (kinetic ions / fluid electrons) ion acoustic wave (IAW) test."
+
+[cases.landau]
+description = "Ion Landau Damping Multi-period Test - HYBRID PIC"

@@ -1,0 +1,9 @@
+group = "waves"
+requires = ["amr"]
+dim = "3d"
+
+[cases.explicit]
+description = "3D Light Wave in Periodic Explicit Full PIC with AMR (standalone FLEKS)"
+
+[cases.implicit]
+description = "3D Light Wave in Periodic PIC with AMR (standalone FLEKS)"

@@ -1,0 +1,18 @@
+group = "basic"
+smoke_3d = ["full"]
+slow = ["upwind", "full", "hybrid_inflow"]
+
+[cases.full]
+description = "Free-stream (uniform-equilibrium) regression test of the FULL PIC"
+
+[cases.hybrid]
+description = "Free-stream (uniform-equilibrium) regression test of the HYBRID field solver"
+
+[cases.hybrid_2d]
+description = "2D Free-stream uniform-equilibrium regression test of the HYBRID field solver"
+
+[cases.hybrid_inflow]
+description = "2D hybrid free-stream through a fixed-field/inflow-particle face: no Bx layer"
+
+[cases.upwind]
+description = "Free-stream (uniform-equilibrium) regression test of the FULL PIC"

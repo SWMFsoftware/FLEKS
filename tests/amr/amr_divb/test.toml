@@ -1,0 +1,24 @@
+group = "amr"
+requires = ["amr"]
+dim = "3d"
+
+[cases.full]
+description = "Semi-implicit PIC AMR div(B) preservation test: magnetized drifting plasma"
+
+[cases.implicit1]
+description = "Semi-implicit PIC AMR div(B) preservation test: magnetized drifting plasma"
+
+[cases.implicit1_amrex]
+description = "Semi-implicit PIC AMR div(B) preservation test: magnetized drifting plasma"
+
+[cases.inflow]
+description = "Non-periodic semi-implicit PIC AMR inflow/outflow test: magnetized drifting"
+
+[cases.scalar]
+description = "AMR div(B) comparison variant: legacy scalar upwind with hyperbolic cleaning."
+
+[cases.uniform]
+description = "Uniform mesh div(B) preservation test: curl-form upwind on a single-level grid."
+
+[cases.uniform_implicit1]
+description = "Uniform mesh div(B) preservation test: curl-form upwind on a single-level grid."

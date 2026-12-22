@@ -83,7 +83,7 @@ runs:
         path: SWMF/util/AMREX
         # "-v3" invalidates earlier caches that were saved with an unoptimized
         # / debug AMReX build (-debug yes).
-        key: ${{ runner.os }}-amrex-v3-${{ steps.amrex-hash.outputs.hash }}-${{ inputs.amrex-cache-suffix }}
+        key: ${{ runner.os }}-amrex-v4-${{ steps.amrex-hash.outputs.hash }}-${{ inputs.amrex-cache-suffix }}
 
     - name: Cache SWMF
       id: cache-swmf

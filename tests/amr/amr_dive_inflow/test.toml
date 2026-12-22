@@ -1,0 +1,9 @@
+group = "amr"
+requires = ["amr"]
+dim = "3d"
+
+[cases.comoving_b0]
+description = "Non-periodic 3D semi-implicit PIC AMR inflow, div(E), and co-moving intrinsic-B"
+
+[cases.full]
+description = "Non-periodic semi-implicit PIC AMR inflow + div(E) boundary regression test."
