@@ -11,18 +11,7 @@ ifeq (${USE_MI_COUPLING},yes)
 endif
 FLAGC_EXTRA = -D_${COMPONENT}_COMPONENT_ ${VERBOSE_GMRES} ${MI_FLAGS}
 
-# GPU build: extra nvcc warning/error flags and device linking when Makefile.conf
-# uses share/build/Makefile.nvcc (./Config.pl -cuda).
-ifeq (${C_COMPILER_NAME},nvcc)
-  CUDA_HOME ?= $(patsubst %/bin/nvcc,%,$(shell which nvcc))
-  CUDA_LIBS = -L${CUDA_HOME}/lib64 -L${CUDA_HOME}/lib64/stubs -lcudart
-  FLAGCC += -Wno-psabi --Werror cross-execution-space-call \
-	--Werror ext-lambda-captures-this --display-error-number \
-	--diag-error 20092 -Xcudafe --diag_suppress=esa_on_defaulted_function_ignored
-  DLINK_OBJ = dlink.o
-else
-  FLAGCC += ${SIMD_FLAGS}
-endif
+FLAGCC += ${SIMD_FLAGS}
 
 -include Makefile.DEPEND
 
@@ -48,16 +37,9 @@ default: EXE
 EXE:
 	$(MAKE) LIB
 	$(MAKE) main.o
-ifeq (${C_COMPILER_NAME},nvcc)
-	$(MAKE) dlink.o
-endif
 	mkdir -p ../bin
-	${LINK.f90} -o ../bin/FLEKS.exe main.o ${DLINK_OBJ} \
-		-L. -lFLEKS -L${LIBDIR} -lSHARE ${LflagMpi} ${CUDA_LIBS} ${NOMAINFLAG}
-
-# Device link of all relocatable device code (FLEKS and AMReX).
-dlink.o: main.o ${LIBFLEKS}
-	${LINK.cpp} -dlink main.o ${LIBFLEKS} ${AMREXLIB} -o $@
+	${LINK.cpp} -o ../bin/FLEKS.exe main.o \
+		-L. -lFLEKS -L${LIBDIR} -lSHARE ${OPENMPFLAG} ${AMREXLIB} ${CPPLIB} ${MPILIB}
 
 DEPEND:
 	@perl ${SCRIPTDIR}/depend.pl ${SEARCH_C} ${OBJECTS} main.o
@@ -72,7 +54,7 @@ ${LIBFLEKS}:${OBJECTS}
 	${AR} ${LIBFLEKS} ${OBJECTS}
 
 clean:
-	-@(rm -f ${OBJECTS} mi/*.o main.o dlink.o ${LIBFLEKS})
+	-@(rm -f ${OBJECTS} mi/*.o main.o ${LIBFLEKS})
 	-@(rm -rf .d)
 
 distclean: clean

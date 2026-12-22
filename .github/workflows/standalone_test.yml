@@ -158,6 +158,7 @@ jobs:
         shell: bash
         run: |
           ./Config.pl -amrex3d -openmp -mi -lev=2 -u=Exo -O4 -nodebug -simd=x86-64-v3
+          make AMREX -j$(nproc)
 
           AMREX_CONFIG="../../util/AMREX/InstallDir/include/AMReX_Config.H"
           if [ ! -f "$AMREX_CONFIG" ] || ! grep -qE "^#define\s+AMREX_USE_OMP\s+1" "$AMREX_CONFIG"; then

@@ -44,10 +44,12 @@ if (not -f $config and not -f "../../$config"){
         print "--- Cloning SWMFsoftware/util ---\n";
         system("git clone $GITDIR/util") == 0 or die "Error: could not clone util\n";
     }
-    if (not -d "util/AMREX") {
-        print "--- Cloning SWMFsoftware/AMREX ---\n";
-        system("git clone $GITDIR/AMREX util/AMREX") == 0 or die "Error: could not clone AMREX\n";
-    }
+}
+
+if (-f $config and not -d "util/AMREX" and
+    not grep { /^-(uninstall|h(elp)?)$/i } @Arguments) {
+    print "--- Cloning SWMFsoftware/AMREX ---\n";
+    system("git clone $GITDIR/AMREX util/AMREX") == 0 or die "Error: could not clone AMREX\n";
 }
 
 my $AmrexDir = (-f $config) ? "util/AMREX" : "../../util/AMREX";
@@ -64,20 +66,20 @@ if (-f "Makefile.def" and not grep { /^-install(=s)?$/i } @Arguments) {
 }
 
 # GPU (CUDA) and CPU OpenMP builds. -cuda[=ARCH] links FLEKS with a CUDA build
-# of AMReX (InstallDir<N>D_cuda, built on demand), -openmp with an OpenMP build
-# (InstallDir<N>D_omp, built on demand), and -nocuda / -noopenmp with the
-# serial CPU build (InstallDir<N>D). Without these flags the current choice is
-# kept: it is the library InstallDir points to.
+# of AMReX (InstallDir<N>D_cuda), -openmp with an OpenMP build
+# (InstallDir<N>D_omp), and -nocuda / -noopenmp with the serial CPU build
+# (InstallDir<N>D). AMReX compilation is deferred to 'make'; Config.pl records
+# the target by pointing util/AMREX/InstallDir at InstallDir<N>D[_omp|_cuda].
 my $NewCuda;
 my $CudaArch;
-my $UseCuda = &amrex_uses_cuda("$AmrexDir/InstallDir");
 my $NewOmp;
-my $UseOmp = &amrex_uses_omp("$AmrexDir/InstallDir");
+my ($AmrexDimArg, $UseCuda, $UseOmp) = &detect_amrex_state($AmrexDir);
 foreach (@Arguments){
     if(/^-cuda(?:=([\d,]+))?$/i){ $NewCuda = 1; $CudaArch = $1 if defined $1; }
     if(/^-nocuda$/i)            { $NewCuda = 0; }
     if(/^-openmp$/i)            { $NewOmp  = 1; }
     if(/^-noopenmp$/i)          { $NewOmp  = 0; }
+    if(/^-compiler=.*,nvcc$/i)  { $NewCuda = 1; }
 }
 die "Error: -cuda and -openmp cannot be enabled at the same time.\n"
     if $NewCuda and $NewOmp;
@@ -92,62 +94,25 @@ if (defined $NewOmp) {
 }
 
 my $HasDimArg = scalar grep { /^-amrex(2d|3d)?$/i } @Arguments;
-my $AmrexDimArg = "3d";
 foreach (@Arguments){
     if (/^-amrex(2d|3d)?$/i){
         $AmrexDimArg = lc($1 || "3d");
         last;
     }
 }
-unless ($HasDimArg){
-    my $AmrexConfig = "${AmrexDir}/InstallDir/include/AMReX_Config.H";
-    if (-f $AmrexConfig) {
-        open(FILE, $AmrexConfig) or warn "Config.pl WARNING: could not open $AmrexConfig \n";
-        while(<FILE>){
-            $AmrexDimArg = "$1d" if /^#define\s+AMREX_SPACEDIM\s+(\d+)/i;
-        }
-        close FILE;
-    }
-}
+# Strip -amrex* before delegating to share/Scripts/Config.pl so AMReX is not
+# compiled during Config.pl; AMReX compilation is deferred to 'make'.
+@Arguments = grep { !/^-amrex(2d|3d)?$/i } @Arguments;
+
+my $HadMakefileConf = (-f $MakefileConf) ? 1 : 0;
+my $WasInstall = (!$HadMakefileConf or
+                  scalar grep { /^-install(=.*)?$/i } @Arguments) ? 1 : 0;
 
 if(-f $config){
-    # Local FLEKS dependency tree. Turn on AMReX automatically on install, or
-    # if the base CPU AMReX build is missing. When only switching dimension on
-    # an existing install, link_amrex below updates the InstallDir symlink.
-    my $needAmrex = (!-f $MakefileConf or
-                     !-e "$AmrexDir/InstallDir\U$AmrexDimArg\E/lib/libamrex.a" or
-                     grep { /^-install(=.*)?$/i } @Arguments);
-    if ($needAmrex) {
-        &set_c_compiler_conf("gcc_mpicc", undef, $UseOmp) if -f $MakefileConf;
-        push @Arguments, "-amrex$AmrexDimArg"
-            unless grep { /^-amrex(2d|3d)?$/i } @Arguments;
-    } else {
-        @Arguments = grep { !/^-amrex(2d|3d)?$/i } @Arguments;
-        if (defined $NewCuda or defined $NewOmp) {
-            &set_c_compiler_conf($UseCuda ? "nvcc" : "gcc_mpicc",
-                                 "$AmrexDir/InstallDir\U$AmrexDimArg\E_cuda",
-                                 $UseOmp);
-        }
-    }
     push @Arguments, "-show" unless @ARGV;
     push @Arguments, "-nodebug", "-install" unless -f $MakefileConf;
     require $config;
-
-    # Compile share lib if it's not there
-    if (not -f "lib/libSHARE.a") {
-        print "Building libSHARE.a...\n";
-        mkdir "lib" unless -d "lib";
-        system("cd share/Library/src; make LIB") == 0 or die "Error: could not build libSHARE.a\n";
-    }
-
-    die "Error: AMReX does not exist!\n" unless -d $AmrexDir;
-
-    if (($needAmrex and ($UseCuda or $UseOmp)) or $HasDimArg or
-        defined $NewCuda or defined $NewOmp) {
-        &link_amrex($AmrexDimArg, $UseCuda, $UseOmp);
-    }
 }else{
-
     my $IsInstall = 0;
     foreach (@Arguments) {
         if (/^-install$/) {
@@ -156,13 +121,7 @@ if(-f $config){
         $IsInstall = 1 if /^-install(=.*)?$/;
     }
     push @Arguments, "-install=c" unless -f $MakefileConf or $IsInstall;
-    @Arguments = grep { !/^-amrex(2d|3d)?$/i } @Arguments
-        if -e "$AmrexDir/InstallDir\U$AmrexDimArg\E/lib/libamrex.a";
     require "../../$config";
-    if ($UseCuda or $UseOmp or $HasDimArg or
-        defined $NewCuda or defined $NewOmp) {
-        &link_amrex($AmrexDimArg, $UseCuda, $UseOmp);
-    }
 }
 
 # These are inherited from $config
@@ -171,6 +130,36 @@ our $Show;
 our $Help;
 our $ERROR;
 our $WARNING;
+
+if (-f $MakefileConf and not $Help) {
+    if (-d $AmrexDir) {
+        &enable_amrex_conf();
+
+        my $curIsNvcc = &conf_uses_nvcc();
+        if ($UseCuda) {
+            if (defined $NewCuda or defined $CudaArch or !$curIsNvcc) {
+                &set_c_compiler_conf("nvcc", $CudaArch, 0);
+            }
+        } elsif (defined $NewCuda and !$UseCuda) {
+            &set_c_compiler_conf("gcc_mpicc", undef, $UseOmp);
+        } elsif (defined $NewOmp) {
+            if ($curIsNvcc) {
+                &set_c_compiler_conf("gcc_mpicc", undef, $UseOmp);
+            } else {
+                &set_openmp_conf($UseOmp);
+            }
+        }
+
+        if ($WasInstall or $HasDimArg or defined $NewCuda or defined $NewOmp or
+            (not -e "$AmrexDir/InstallDir" and not -l "$AmrexDir/InstallDir")) {
+            &link_amrex($AmrexDimArg, $UseCuda, $UseOmp);
+        }
+    } elsif (-f $config) {
+        die "Error: AMReX does not exist!\n";
+    } else {
+        warn "$WARNING AMReX directory '$AmrexDir' does not exist; skipping AMReX setup.\n";
+    }
+}
 
 my $AmrexDim;
 
@@ -204,11 +193,19 @@ die "$ERROR -u input should use letters, numbers, or underscores.\n"
 
 my $AmrexComp;
 my $AmrexDebug;
-my $AmrexTinyProfile; 
+my $AmrexTinyProfile;
+my $AmrexInstalled = 0;
 
 if ($ListUserSources) {
     &print_user_source_options;
     exit 0;
+}
+
+# Under nvcc, clear host-only SIMD_FLAGS unless the user explicitly passed -simd.
+if ($UseCuda and not defined $SimdFlags and (defined $NewCuda or $WasInstall)) {
+    $SimdFlags = "no";
+} elsif (defined $NewCuda and !$UseCuda and not defined $SimdFlags) {
+    $SimdFlags = "yes";
 }
 
 &get_settings;
@@ -238,30 +235,36 @@ exit 0;
 #############################################################################
 
 sub get_settings{
-    my $AmrexMakefile = "${AmrexDir}/GNUmakefile";
-    open(FILE, $AmrexMakefile) or warn "$WARNING could not open $AmrexMakefile \n";
-    while(<FILE>){
-       	next if /^\s*!/; # skip commented out lines
-       	$AmrexComp = $1 if/^COMP = (\S*)/i;
-    }
-    close FILE;
+    $AmrexInstalled = (-e "${AmrexDir}/InstallDir/lib/libamrex.a" and
+                       -f "${AmrexDir}/InstallDir/include/AMReX_Config.H") ? 1 : 0;
 
-    $AmrexDebug = "False";
-    $AmrexTinyProfile = "False";
-    my $AmrexConfig = "${AmrexDir}/InstallDir/include/AMReX_Config.H";
-    open(FILE, $AmrexConfig) or warn "$WARNING could not open $AmrexConfig \n";
-    while(<FILE>){
-      	$AmrexDebug = "True" if/^#define AMREX_DEBUG/i; 
-        $AmrexTinyProfile = "True" if/^#define AMREX_TINY_PROFILING/i; 
-        $AmrexDim = $1 if/^#define AMREX_SPACEDIM (\S*)/i; 
+    if ($AmrexInstalled) {
+        my $AmrexMakefile = "${AmrexDir}/GNUmakefile";
+        if (open(FILE, $AmrexMakefile)) {
+            while(<FILE>){
+                next if /^\s*!/; # skip commented out lines
+                $AmrexComp = $1 if /^COMP\s*=\s*(\S*)/i;
+            }
+            close FILE;
+        }
+
+        $AmrexDebug = "False";
+        $AmrexTinyProfile = "False";
+        my $AmrexConfig = "${AmrexDir}/InstallDir/include/AMReX_Config.H";
+        open(FILE, $AmrexConfig) or warn "$WARNING could not open $AmrexConfig \n";
+        while(<FILE>){
+            $AmrexDebug = "True" if /^#define AMREX_DEBUG/i;
+            $AmrexTinyProfile = "True" if /^#define AMREX_TINY_PROFILING/i;
+            $AmrexDim = $1 if /^#define AMREX_SPACEDIM (\S*)/i;
+        }
+        close FILE;
     }
-    close FILE;
 
     system("make", "-s", $ConstantsFile) == 0
         or die "$ERROR could not create $ConstantsFile\n";
-    open(FILE, $ConstantsFile) or die "$ERROR could not open $ConstantsFile\n";   
-    while(<FILE>){                                                                      
-	$nLevMax = $2 if /\b(nLevMax\s*=\s*)(\d+)/i;
+    open(FILE, $ConstantsFile) or die "$ERROR could not open $ConstantsFile\n";
+    while(<FILE>){
+        $nLevMax = $2 if /\b(nLevMax\s*=\s*)(\d+)/i;
     }
     close FILE;
 }
@@ -371,17 +374,24 @@ sub get_user_source_options_text{
 }
 ################################################################################
 sub show_settings{
-    &get_settings;    
+    &get_settings;
 
-    print "AMReX: compiler     = $AmrexComp \n";
-    print "AMReX: debug        = $AmrexDebug \n";
-    print "AMReX: nDim         = $AmrexDim \n";
-    print "AMReX: nLevMax      = $nLevMax \n";
-    print "AMReX: tiny profile = $AmrexTinyProfile \n";
-    print "AMReX: OpenMP       = " .
-        (&amrex_uses_omp("$AmrexDir/InstallDir") ? "True" : "False") . " \n";
-    print "AMReX: GPU          = " .
-        (&amrex_uses_cuda("$AmrexDir/InstallDir") ? "CUDA" : "none") . " \n";
+    if ($AmrexInstalled) {
+        print "AMReX: compiler     = " . (defined $AmrexComp ? $AmrexComp : "unknown") . " \n";
+        print "AMReX: debug        = $AmrexDebug \n";
+        print "AMReX: nDim         = $AmrexDim \n";
+        print "AMReX: nLevMax      = $nLevMax \n";
+        print "AMReX: tiny profile = $AmrexTinyProfile \n";
+        print "AMReX: OpenMP       = " .
+            (&amrex_uses_omp("$AmrexDir/InstallDir") ? "True" : "False") . " \n";
+        print "AMReX: GPU          = " .
+            (&amrex_uses_cuda("$AmrexDir/InstallDir") ? "CUDA" : "none") . " \n";
+    } else {
+        my $target = (-l "$AmrexDir/InstallDir")
+            ? readlink("$AmrexDir/InstallDir") : "not configured";
+        print "AMReX: not installed yet (target: $target; run 'make' to compile)\n";
+        print "AMReX: nLevMax      = $nLevMax \n";
+    }
     print "User Source         = " . &get_user_source_info . " \n";
     print "MI Coupling         = " . &get_mi_coupling_info . " \n";
 }
@@ -435,21 +445,124 @@ sub target_makefile_conf{
     return $conf;
 }
 ################################################################################
+sub detect_amrex_state{
+    my ($amrexDir) = @_;
+    my ($dimArg, $useCuda, $useOmp) = ("3d", 0, 0);
+
+    if (-l "$amrexDir/InstallDir") {
+        my $target = readlink("$amrexDir/InstallDir");
+        if (defined $target and $target =~ /InstallDir(\d+)D(?:_(cuda|omp))?\/?$/i) {
+            $dimArg  = "${1}d";
+            $useCuda = (defined $2 and lc($2) eq "cuda") ? 1 : 0;
+            $useOmp  = (defined $2 and lc($2) eq "omp")  ? 1 : 0;
+            return ($dimArg, $useCuda, $useOmp);
+        }
+    }
+
+    my $amrexConfig = "$amrexDir/InstallDir/include/AMReX_Config.H";
+    if (-f $amrexConfig and open(my $fh, "<", $amrexConfig)) {
+        while (<$fh>) {
+            $dimArg  = "${1}d" if /^#define\s+AMREX_SPACEDIM\s+(\d+)/i;
+            $useCuda = 1       if /^#define\s+AMREX_USE_CUDA\s+1/;
+            $useOmp  = 1       if /^#define\s+AMREX_USE_OMP\s+1/;
+        }
+        close $fh;
+        return ($dimArg, $useCuda, $useOmp);
+    }
+
+    if (-f $MakefileConf) {
+        $useCuda = &conf_uses_nvcc();
+        $useOmp  = &conf_uses_omp() unless $useCuda;
+    }
+    return ($dimArg, $useCuda, $useOmp);
+}
+################################################################################
+sub conf_uses_nvcc{
+    my $conf = &target_makefile_conf();
+    return 0 unless -f $conf and open(my $fh, "<", $conf);
+    my $isNvcc = grep { /^\s*C_COMPILER_NAME\s*=\s*nvcc\b/ } <$fh>;
+    close $fh;
+    return $isNvcc ? 1 : 0;
+}
+################################################################################
+sub detect_cuda_arch{
+    # Compute capability of the local GPU, or 80 if there is none. Matches
+    # the fallback in tools/build_amrex.sh so FLEKS and AMReX agree.
+    my $arch = `nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1`;
+    $arch =~ tr/0-9//cd;
+    return $arch ne "" ? $arch : "80";
+}
+################################################################################
+sub conf_uses_omp{
+    my $conf = &target_makefile_conf();
+    return 0 unless -f $conf and open(my $fh, "<", $conf);
+    my $isOmp = grep { /^\s*OPENMPFLAG\s*=/ } <$fh>;
+    close $fh;
+    return $isOmp ? 1 : 0;
+}
+################################################################################
+sub enable_amrex_conf{
+    # Ensure AMREXLIB and AMREXSEARCH (and ${AMREXLIB} in Lflag) are present
+    # in Makefile.conf without triggering share/Scripts/Config.pl's AMReX build,
+    # and ensure LINK.cpp uses ${COMPILE.mpicxx} rather than plain ${COMPILE.c}
+    # so MPI C++ executables link cleanly without editing share/build/*.
+    my $targetConf = &target_makefile_conf();
+    return unless -f $targetConf;
+
+    open(my $fh, "<", $targetConf) or return;
+    my @lines = <$fh>;
+    close $fh;
+
+    my $hasAmrex    = grep { /^\s*AMREXLIB\s*=/ } @lines;
+    my $needsLinkFix = grep { /^LINK\.cpp\s*=\s*\$\{COMPILE\.c\}/ } @lines;
+    return if $hasAmrex and !$needsLinkFix;
+
+    my $amrexDef = "# AMREX library definitions\n" .
+                   "AMREXLIB     = -L\${UTILDIR}/AMREX/InstallDir/lib -lamrex\n" .
+                   "AMREXSEARCH  = -I\${UTILDIR}/AMREX/InstallDir/include\n";
+
+    @ARGV = ($targetConf);
+    while (<>) {
+        if (!$hasAmrex) {
+            if (/^Lflag\s+/ and !/\$\{AMREXLIB\}/) {
+                s/^(Lflag\s+.*?)\$\{CPPLIB\}/$1\$\{AMREXLIB\} \$\{CPPLIB\}/ or
+                    s/^(Lflag\s+.*)/$1 \$\{AMREXLIB}/;
+            }
+            $_ .= $amrexDef if /-lNOMPI/;
+        }
+        s/^LINK\.cpp\s*=\s*\$\{COMPILE\.c\}.*/LINK.cpp = \${COMPILE.mpicxx}/;
+        print;
+    }
+}
+################################################################################
+sub set_openmp_conf{
+    my ($useOmp) = @_;
+    my $targetConf = &target_makefile_conf();
+    return unless -f $targetConf;
+    @ARGV = ($targetConf);
+    while (<>) {
+        s/^#(OPENMPFLAG\s*=)/$1/ if $useOmp;
+        s/^(OPENMPFLAG\s*=)/#$1/ if !$useOmp;
+        print;
+    }
+}
+################################################################################
 sub set_c_compiler_conf{
-    my ($comp, $amrexInstallDir, $useOmp) = @_;
+    my ($comp, $cudaArchArg, $useOmp) = @_;
     my $cMake = (-f "share/build/Makefile.$comp")
         ? "share/build/Makefile.$comp" : "../../share/build/Makefile.$comp";
     my $targetConf = &target_makefile_conf();
     return unless -f $targetConf and -f $cMake;
     my $mpicxxShow = `mpicxx -show 2>/dev/null`;
     my ($cudaArch, @genCode);
-    if ($comp eq "nvcc" and $amrexInstallDir and
-        open(my $pc, "<", "$amrexInstallDir/lib/pkgconfig/amrex.pc")) {
-        while (<$pc>) {
-            push @genCode, /(--generate-code\s+\S+)/g;
-        }
-        close $pc;
-        $cudaArch = join(",", map { /arch=compute_(\d+)/ ? $1 : () } @genCode);
+    if ($comp eq "nvcc" and (not defined $cudaArchArg or $cudaArchArg eq "")) {
+        $cudaArchArg = &detect_cuda_arch();
+        print "Setting CUDA_ARCH to $cudaArchArg in Makefile.conf\n";
+    }
+    if ($comp eq "nvcc") {
+        $cudaArch = $cudaArchArg;
+        @genCode = map { "--generate-code arch=compute_${_},code=sm_${_}" }
+                       split(/,/, $cudaArchArg);
     }
     my ($skip, $isDebug) = (0, 0);
     @ARGV = ($targetConf);
@@ -467,8 +580,9 @@ sub set_c_compiler_conf{
                     $line =~ s/ -lmpi_cxx// if $mpicxxShow !~ /-lmpi_cxx/;
                     $line =~ s/ -lmpi\+\+// if $mpicxxShow !~ /-lmpi\+\+/;
                 }
+                $line =~ s/^LINK\.cpp\s*=\s*\$\{COMPILE\.c\}.*/LINK.cpp = \${COMPILE.mpicxx}/;
                 $line =~ s/^#(DEBUGC\s*=)/$1/ if $isDebug;
-                $line =~ s/^CUDA_ARCH\s*:=.*/CUDA_ARCH := $cudaArch/ if $cudaArch;
+                $line =~ s/^CUDA_ARCH\s*:=.*/CUDA_ARCH := $cudaArch/ if defined $cudaArch;
                 $line =~ s/--generate-code\s+\S+/join(" ", @genCode)/e if @genCode;
                 print $line;
             }
@@ -479,55 +593,58 @@ sub set_c_compiler_conf{
 }
 ################################################################################
 sub link_amrex{
-    # Point $AmrexDir/InstallDir to the serial CPU, OpenMP CPU, or CUDA build
-    # of AMReX, building the requested library on demand, and select
-    # Makefile.nvcc or Makefile.gcc_mpicc in Makefile.conf.
+    # Point $AmrexDir/InstallDir to the serial CPU, OpenMP CPU, or CUDA AMReX
+    # directory without compiling AMReX (compilation is deferred to 'make').
     my ($dimArg, $useCuda, $useOmp) = @_;
     my $nDim = substr($dimArg, 0, 1);
     my $InstallDir = $useCuda ? "InstallDir${nDim}D_cuda"
                    : $useOmp  ? "InstallDir${nDim}D_omp"
                               : "InstallDir${nDim}D";
-    if ($useCuda) {
-        my $arch = $CudaArch ||
-            `nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -dc 0-9` ||
-            "80";
-        (my $archList = $arch) =~ s/,/ /g;
-        my @libArch = (`cat $AmrexDir/$InstallDir/lib/pkgconfig/amrex.pc 2>/dev/null`
-                       =~ /arch=compute_(\d+)/g);
-        if (not -e "$AmrexDir/$InstallDir/lib/libamrex.a" or not @libArch or
-            (defined $NewCuda and join(" ", @libArch) ne $archList)) {
-            my $flags = "USE_CUDA=TRUE USE_OMP=FALSE CUDA_ARCH=\"$archList\" USE_CUDA_FAST_MATH=FALSE " .
-                "NVCC_CCBIN=mpicxx DIM=$nDim AMREX_INSTALL_DIR=$InstallDir";
-            print "Building the CUDA AMReX library in $AmrexDir/$InstallDir (sm_$arch)\n";
-            system("cd $AmrexDir && rm -rf $InstallDir && make clean && make -j 8 $flags && make install $flags") == 0
-                or die "$ERROR could not build $AmrexDir/$InstallDir\n";
+
+    my $prevTarget = (-l "$AmrexDir/InstallDir") ? readlink("$AmrexDir/InstallDir") : "";
+
+    # If InstallDir is a real directory (e.g. from a CI cache), keep it only
+    # when it already matches the requested (dim, cuda, omp) variant.
+    my $keepRealDir = 0;
+    if (-d "$AmrexDir/InstallDir" and not -l "$AmrexDir/InstallDir") {
+        my $cfg = "$AmrexDir/InstallDir/include/AMReX_Config.H";
+        if (-f $cfg and -e "$AmrexDir/InstallDir/lib/libamrex.a") {
+            my $curDim = 0;
+            if (open(my $fh, "<", $cfg)) {
+                while (<$fh>) {
+                    $curDim = $1 if /^#define\s+AMREX_SPACEDIM\s+(\d+)/i;
+                }
+                close $fh;
+            }
+            my $curCuda = &amrex_uses_cuda("$AmrexDir/InstallDir") ? 1 : 0;
+            my $curOmp  = &amrex_uses_omp("$AmrexDir/InstallDir")  ? 1 : 0;
+            $keepRealDir = 1 if ($curDim == $nDim and $curCuda == ($useCuda ? 1 : 0) and $curOmp == ($useOmp ? 1 : 0));
         }
-        &set_c_compiler_conf("nvcc", "$AmrexDir/$InstallDir", 0);
-    } elsif ($useOmp) {
-        if (not -e "$AmrexDir/$InstallDir/lib/libamrex.a" or
-            not &amrex_uses_omp("$AmrexDir/$InstallDir")) {
-            my $flags = "USE_OMP=TRUE USE_CUDA=FALSE DIM=$nDim AMREX_INSTALL_DIR=$InstallDir";
-            print "Building the OpenMP AMReX library in $AmrexDir/$InstallDir\n";
-            system("cd $AmrexDir && rm -rf $InstallDir && make clean && make -j 8 $flags && make install $flags") == 0
-                or die "$ERROR could not build $AmrexDir/$InstallDir\n";
-        }
-        &set_c_compiler_conf("gcc_mpicc", undef, 1);
-    } else {
-        if (not -e "$AmrexDir/$InstallDir/lib/libamrex.a") {
-            my $flags = "USE_OMP=FALSE USE_CUDA=FALSE DIM=$nDim AMREX_INSTALL_DIR=$InstallDir";
-            print "Building the CPU AMReX library in $AmrexDir/$InstallDir\n";
-            system("cd $AmrexDir && rm -rf $InstallDir && make clean && make -j 8 $flags && make install $flags") == 0
-                or die "$ERROR could not build $AmrexDir/$InstallDir\n";
-        }
-        &set_c_compiler_conf("gcc_mpicc", undef, 0);
     }
-    if ((defined $NewCuda or defined $NewOmp) and -f $MakefileConf) {
+
+    if (!$keepRealDir) {
+        if (-d "$AmrexDir/InstallDir" and not -l "$AmrexDir/InstallDir") {
+            system("rm -rf $AmrexDir/InstallDir") == 0
+                or die "$ERROR could not replace $AmrexDir/InstallDir\n";
+        }
+        system("cd $AmrexDir && rm -f InstallDir && ln -s $InstallDir InstallDir") == 0
+            or die "$ERROR could not link $AmrexDir/InstallDir to $InstallDir\n";
+    }
+
+    if ((defined $NewCuda or defined $NewOmp) and $HadMakefileConf) {
         system("make -s clean");
     }
-    system("cd $AmrexDir && rm -f InstallDir && ln -s $InstallDir InstallDir && touch $InstallDir/include/AMReX_Config.H") == 0
-        or die "$ERROR could not link $AmrexDir/InstallDir to $InstallDir\n";
+
     my $label = $useCuda ? "CUDA" : ($useOmp ? "OpenMP CPU" : "CPU");
-    print "Linking FLEKS with the $label AMReX library $InstallDir\n";
+    if (-e "$AmrexDir/InstallDir/lib/libamrex.a" and
+        -f "$AmrexDir/InstallDir/include/AMReX_Config.H") {
+        if ($prevTarget ne $InstallDir) {
+            system("touch $AmrexDir/InstallDir/include/AMReX_Config.H");
+        }
+        print "Linking FLEKS with the $label AMReX library $InstallDir\n";
+    } else {
+        print "AMReX ($InstallDir) is not installed yet; it will be compiled when you run 'make'.\n";
+    }
 }
 ################################################################################
 sub print_help{
@@ -559,11 +676,11 @@ sub print_help{
 
 -openmp       Build with OpenMP multithreading: enable OPENMPFLAG in Makefile.conf
               and link with an OpenMP build of AMReX in util/AMREX/InstallDir<N>D_omp
-              (compiled on first use with USE_OMP=TRUE).
+              (compiled on demand by 'make' with USE_OMP=TRUE).
 -noopenmp     Disable OpenMP flags and link with the serial CPU build of AMReX.
 
 -cuda[=ARCH]  Build for NVIDIA GPUs: link with a CUDA build of AMReX in
-              util/AMREX/InstallDir<N>D_cuda, compiled on first use for compute
+              util/AMREX/InstallDir<N>D_cuda, compiled on demand by 'make' for compute
               capability ARCH (default: auto-detected via nvidia-smi, or 80 if
               no GPU is present). The choice is kept by later Config.pl calls
               until -nocuda is given.
