@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the grouped absorbing-boundary tests (tests/bc_absorb/).
+"""Validator for the grouped absorbing-boundary tests (tests/boundary/bc_absorb/).
 
 Four variants are discovered from this directory:
   - PARAM.in.fields   -> base_name "bc_absorb_fields"   (tophat EM pulse
@@ -18,8 +18,8 @@ import logging
 import math
 import os
 
-from tests._shared import run_dir as _run_dir
-from tests._shared.validators import validate_hybrid_energy_bounded
+from tests.scripts import run_dir as _run_dir
+from tests.scripts.validators import validate_hybrid_energy_bounded
 
 logger = logging.getLogger(__name__)
 

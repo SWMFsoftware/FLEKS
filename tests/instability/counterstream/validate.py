@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the counter-streaming two-ion hybrid test (tests/counterstream/).
+"""Validator for the counter-streaming two-ion hybrid test (tests/instability/counterstream/).
 
 Verifies:
 1. Finite and bounded PIC energy diagnostics (no NaN/blowup).
@@ -15,14 +15,14 @@ import logging
 import math
 import os
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 
 
 def set_run_dir(run_dir):
     """Mirror the runner's RUN_DIR into the shared hybrid helper."""
-    import tests._shared.hybrid as _hyb
+    import tests.scripts.hybrid as _hyb
     _hyb.set_run_dir(run_dir)
 
 
@@ -87,7 +87,7 @@ _col = _run_dir.col
 def validate_plot(test_name):
     """Plot checks: species separation, total moments, opposite velocities,
     and obstacle wake formation."""
-    import tests._shared.hybrid as _hyb
+    import tests.scripts.hybrid as _hyb
     plots_dir = os.path.join(_hyb.RUN_DIR, "PC", "plots")
     out_files = sorted(glob.glob(os.path.join(plots_dir, "*.out")))
     if not out_files:

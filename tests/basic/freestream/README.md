@@ -1,6 +1,6 @@
 # Free-stream — uniform-equilibrium field-solver test
 
-**Test directory:** `tests/freestream/`
+**Test directory:** `tests/basic/freestream/`
 
 A 1D periodic **free-stream** uniform equilibrium test:
 - High-speed bulk flow $u_x = 100\text{ km/s}$ ($u_{\text{code}} = 1.0 = v_A$, Mach 1 Alfvenic flow) across a 3D oblique magnetic field $\vec{B} = (8, 6, 3) \times 10^{-9}\text{ T}$ ($|\vec{B}| \approx 10.44\text{ nT}$).
@@ -24,7 +24,7 @@ The directory holds three parameter files that share the identical grid, normali
 
 ## Validation
 
-All variants are checked by `tests/freestream/validate.py`:
+All variants are checked by `tests/basic/freestream/validate.py`:
 - **Energy log:** Total particle kinetic energy `Epart`, per-species energies `Epart0`/`Epart1`, magnetic energy `Eb`, and electric energy `Ee` are conserved within tight tolerances ($\pm 2\%$ for particle energy, $\pm 5\%$ for field energies in periodic variants; bounded to $\pm 10\%$ for particle energy and $\pm 35\%$ for field energies in the open 2D inflow variant due to open-boundary fluxes).
 - **Plot output:**
   - Bulk velocity: $u_{xS0}$ (and $u_{xS1}$ for full PIC) is preserved to within 5%; transverse velocities remain negligible noise.

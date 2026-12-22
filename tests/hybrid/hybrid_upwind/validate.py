@@ -25,15 +25,21 @@ import logging
 import math
 import os
 
-from tests._shared import run_dir as _run_dir
-from tests._shared.validators import validate_hybrid_energy_bounded
-from tests.hyper_resistivity.validate import (_block_numbers, _fit_decay,
-                                              _named_number)
+from tests.scripts import run_dir as _run_dir
+from tests.scripts.validators import validate_hybrid_energy_bounded
+try:
+    from tests.hybrid.hyper_resistivity.validate import (_block_numbers, _fit_decay,
+                                                         _named_number)
+except ImportError:
+    from tests.hyper_resistivity.validate import (_block_numbers, _fit_decay,
+                                                  _named_number)
 
 logger = logging.getLogger(__name__)
 
+from tests.scripts.repo import find_repo_root
+
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
-REPO_DIR = os.path.dirname(os.path.dirname(TEST_DIR))
+REPO_DIR = find_repo_root(TEST_DIR)
 RUN_DIR = "run_test"  # default; overridden by set_run_dir() if called
 
 

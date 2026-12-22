@@ -1,0 +1,13 @@
+group = "basic"
+
+[cases.accurate_merge]
+description = "1D full-PIC reflecting-wall compression test triggering merge_particles_accurate()"
+
+[cases.full]
+description = "Resampling weight-guard (merge_particles_accurate), #VACUUM open-BC & CFL"
+
+[cases.hybrid_vacuum]
+description = "Hybrid-PIC #VACUUM filtering, #BODY active-node masking, empty-grid fallback,"
+
+[cases.legacy_vacuum]
+description = "Legacy full-PIC adaptive dt test exercising #VACUUM open-BC & CFL filtering,"

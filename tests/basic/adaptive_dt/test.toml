@@ -1,0 +1,7 @@
+group = "basic"
+
+[cases.full]
+description = "2D magnetized semi-implicit full-PIC test with a tenuous hot-electron cavity"
+
+[cases.legacy]
+description = "2D magnetized semi-implicit full-PIC test with a tenuous hot-electron cavity"

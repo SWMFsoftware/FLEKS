@@ -18,10 +18,10 @@ so region names must be allowed to contain spaces.
 
 Usage::
 
-    python3 tests/profiler.py prof.txt              # timing + arena memory
-    python3 tests/profiler.py prof.txt -o prof.json # write JSON
-    python3 tests/profiler.py run.log --load-balance --step 10   # RSS series
-    python3 tests/profiler.py --self-test           # check the parsers
+    python3 tests/scripts/profiler.py prof.txt              # timing + arena memory
+    python3 tests/scripts/profiler.py prof.txt -o prof.json # write JSON
+    python3 tests/scripts/profiler.py run.log --load-balance --step 10   # RSS series
+    python3 tests/scripts/profiler.py --self-test           # check the parsers
 """
 import argparse
 import json

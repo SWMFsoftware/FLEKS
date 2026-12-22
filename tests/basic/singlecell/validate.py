@@ -7,7 +7,7 @@ so the Hall term (J x B)/rho and the convective term U_i x B both vanish
 """
 import logging
 
-from tests._shared.validators import validate_frozen_field
+from tests.scripts.validators import validate_frozen_field
 
 logger = logging.getLogger(__name__)
 

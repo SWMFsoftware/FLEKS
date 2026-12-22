@@ -1,0 +1,16 @@
+group = "planetary"
+
+[cases.filament2d]
+description = "Generic fake-2D filament2d + linear/table waveform verification (opposing out-of-plane 2D line currents with inductive Ez and Faraday consistency)."
+
+[cases.helmholtz_toroidal]
+description = "Generic static coil + toroidal guide field verification (Helmholtz solenoids + 1/R toroidal field without PLANETRADIUS)."
+
+[cases.segment_loop]
+description = "Generic finite straight-wire segment verification (four regularized Biot-Savart COIL segments forming a square loop in z = 0)."
+
+[cases.waveform_hybrid]
+description = "Time-dependent crowbar_rlc COILWAVEFORM coupled into the Hybrid PIC solver exercising inductive Faraday splitting and damped RLC current evolution."
+
+[cases.waveform_static]
+description = "Time-dependent loop coils with cosine_ramp and sinusoid COILWAVEFORMs in static-field mode verifying B0(t), E0(t), curl(E0) = -dB0/dt, and probe extraction."

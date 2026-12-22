@@ -9,7 +9,7 @@ propagate.
 """
 import logging
 
-from tests._shared.validators import validate_frozen_field
+from tests.scripts.validators import validate_frozen_field
 
 logger = logging.getLogger(__name__)
 

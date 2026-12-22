@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the reflecting / conducting wall boundary tests (tests/bc_reflecting/).
+"""Validator for the reflecting / conducting wall boundary tests (tests/boundary/bc_reflecting/).
 
 Five variants are discovered from this directory:
   - PARAM.in.fields          -> base_name "bc_reflecting_fields"
@@ -26,9 +26,9 @@ import os
 
 logger = logging.getLogger(__name__)
 
-import tests._shared.hybrid as _hyb
-from tests._shared import run_dir as _run_dir
-from tests._shared.validators import validate_hybrid_energy_bounded
+import tests.scripts.hybrid as _hyb
+from tests.scripts import run_dir as _run_dir
+from tests.scripts.validators import validate_hybrid_energy_bounded
 
 RUN_DIR = "run_test"
 

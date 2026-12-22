@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the intrinsic-magnetic-field tests (tests/intrinsic_field/).
+"""Validator for the intrinsic-magnetic-field tests (tests/planetary/intrinsic_field/).
 
 Seven variants are discovered from this directory:
 
@@ -34,7 +34,7 @@ input, exactly like the density round-trip check of the beam test.
 import logging
 import math
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 

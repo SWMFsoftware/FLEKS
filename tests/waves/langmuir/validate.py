@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the Langmuir test (tests/langmuir).
+"""Validator for the Langmuir test (tests/waves/langmuir/).
 
 A 1D uniform thermal electron-ion plasma (m_i/m_e = 100, periodic, no drive).
 Its thermal noise excites Langmuir oscillations at every wavenumber, so the
@@ -44,7 +44,7 @@ import math
 
 import numpy as np
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 

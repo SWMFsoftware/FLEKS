@@ -27,7 +27,7 @@ import logging
 import math
 import os
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ INFLOW_LAYER_RATIO = 1.8     # limit relative to the interior (middle third) med
 
 def set_run_dir(run_dir):
     """Mirror the runner's RUN_DIR into the shared hybrid helper."""
-    import tests._shared.hybrid as _hyb
+    import tests.scripts.hybrid as _hyb
     _hyb.set_run_dir(run_dir)
 
 
@@ -195,7 +195,7 @@ def _inflow_layer_check(vidx, rows, side):
 
 def validate_plot(test_name):
     """Strict plot checks: bulk velocities, temperatures, B and E fields."""
-    import tests._shared.hybrid as _hyb
+    import tests.scripts.hybrid as _hyb
     plots_dir = os.path.join(_hyb.RUN_DIR, "PC", "plots")
     out_files = sorted(glob.glob(os.path.join(plots_dir, "*.out")))
     if not out_files:

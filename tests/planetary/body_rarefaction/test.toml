@@ -1,0 +1,14 @@
+group = "planetary"
+dim = "2d"
+
+[cases.magnetized]
+description = "2D Cylindrical Expansion-into-Vacuum (Rarefaction) Benchmark: Config 2 (Magnetized, B0 = B0 x_hat)."
+
+[cases.magnetized_ambipolar]
+description = "2D Cylindrical Expansion-into-Vacuum (Rarefaction) Benchmark: Config 2 (Magnetized, Ambipolar BC)."
+
+[cases.unmagnetized]
+description = "2D Cylindrical Expansion-into-Vacuum (Rarefaction) Benchmark: Config 1 (Unmagnetized)."
+
+[cases.unmagnetized_ambipolar]
+description = "2D Cylindrical Expansion-into-Vacuum (Rarefaction) Benchmark: Config 1 (Unmagnetized, Ambipolar BC)."

@@ -23,8 +23,8 @@ import os
 
 import numpy as np
 
-from tests._shared import run_dir as _run_dir
-from tests._shared.validators import validate_ionisation_source
+from tests.scripts import run_dir as _run_dir
+from tests.scripts.validators import validate_ionisation_source
 
 logger = logging.getLogger(__name__)
 

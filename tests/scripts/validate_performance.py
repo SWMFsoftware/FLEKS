@@ -752,10 +752,11 @@ def main():
     args = parser.parse_args()
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
+    tests_dir = os.path.dirname(script_dir)
     exe = os.path.abspath(args.exe)
     base_exe = os.path.abspath(args.base_exe) if args.base_exe else None
     base_decks = os.path.abspath(args.base_decks) if args.base_decks else None
-    os.chdir(script_dir)
+    os.chdir(tests_dir)
 
     for path in [exe] + ([base_exe] if base_exe else []):
         if not os.path.exists(path):

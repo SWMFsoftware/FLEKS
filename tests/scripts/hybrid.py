@@ -11,7 +11,7 @@ import logging
 import math
 import os
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 RUN_DIR = _run_dir.RUN_DIR

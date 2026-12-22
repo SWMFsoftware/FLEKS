@@ -18,7 +18,7 @@ the test runner (tests/validate_tests.py):
 Both variants seed the identical x-aligned, transverse, circularly-polarized
 RIGHT-HAND (whistler) wave (#TESTCASE HybridWave, #WAVEIC rightHand T,
 frac = 0.02) so the field diagnostics are directly comparable.  The shared,
-solver-agnostic checks in tests/_shared/hybrid.py are used for both:
+solver-agnostic checks in tests/scripts/hybrid.py are used for both:
 
   * validate_log  -> energy-log checks (finite energies, bounded magnetic
     energy, conserved particle number under periodic BCs).
@@ -28,7 +28,7 @@ solver-agnostic checks in tests/_shared/hybrid.py are used for both:
     w/Omega_i = [+-kappa^2 + kappa*sqrt(kappa^2+4)]/2 (kappa = k d_i) from the
     .out plot frames.
 
-Because the dispersion check lives in tests/_shared/hybrid.py and reads only the
+Because the dispersion check lives in tests/scripts/hybrid.py and reads only the
 By/Bz components, it applies unchanged to the full-PIC solver output.
 """
 
@@ -41,8 +41,12 @@ import sys
 logger = logging.getLogger(__name__)
 
 # Make the shared test helpers importable when run directly.
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from _shared import hybrid as hybrid_helpers
+_REPO_ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from tests.scripts import hybrid as hybrid_helpers
 
 RUN_DIR = "run_test"
 MAX_GROWTH = 1.9
@@ -138,7 +142,7 @@ def validate_log(pic_diags, test_name=None):
 def validate_plot(test_name):
     """Seeded-wavelength + whistler-dispersion checks (or resistive damping check).
 
-    The dispersion relation is read from tests/whistler/PARAM.in (the
+    The dispersion relation is read from tests/waves/whistler/PARAM.in (the
     full-PIC variant), which all variants share for geometry / normalization.
     For the hybrid variants that is the exact Hall branch it must reproduce; for
     the full-PIC variant the dominant whistler branch matches this frequency at

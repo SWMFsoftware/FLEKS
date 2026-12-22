@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Memory regression, step 2 of 2: compare two memory profiles.
 
-Run ``tests/capture_memory.py`` (step 1 of 2) first; it produces the JSON this
+Run ``tests/scripts/capture_memory.py`` (step 1 of 2) first; it produces the JSON this
 script takes as input::
 
-    python3 tests/capture_memory.py --out mine.json    # where you are now
-    python3 tests/capture_memory.py --out base.json --ref master   # reference
-    python3 tests/compare_memory.py base.json mine.json
+    python3 tests/scripts/capture_memory.py --out mine.json    # where you are now
+    python3 tests/scripts/capture_memory.py --out base.json --ref master   # reference
+    python3 tests/scripts/compare_memory.py base.json mine.json
 
 It prints a markdown report and exits non-zero if memory regressed.  In CI
 ``.github/workflows/memory_test.yml`` runs both for you on the same runner.
@@ -27,9 +27,9 @@ Two families are compared, both from the same profile document:
 
 Usage::
 
-    python3 tests/compare_memory.py master.json pr.json
-    python3 tests/compare_memory.py master.json pr.json --out diff.md
-    python3 tests/compare_memory.py master.json pr.json --rss-tol 2 --rss-fail-tol 10
+    python3 tests/scripts/compare_memory.py master.json pr.json
+    python3 tests/scripts/compare_memory.py master.json pr.json --out diff.md
+    python3 tests/scripts/compare_memory.py master.json pr.json --rss-tol 2 --rss-fail-tol 10
 """
 import argparse
 import json

@@ -1,0 +1,20 @@
+group = "boundary"
+smoke_3d = ["particles"]
+
+[cases."explicit.fields"]
+description = "Conducting-field wall boundary-condition test (Explicit Full PIC): a tophat EM pulse (Ey/Bz step) seeded in the interior reflects off the conducting (PEC) x-faces, conserving total electromagnetic energy."
+
+[cases.fields]
+description = "Conducting-field wall boundary-condition test: a tophat EM pulse (Ey/Bz step) seeded in the interior reflects off the conducting (PEC) x-faces, conserving total electromagnetic energy."
+
+[cases."hybrid.fields"]
+description = "Hybrid-PIC conducting-field-wall test: a spatially localised Gaussian Alfven"
+
+[cases."hybrid.particles"]
+description = "Reflecting-wall particle-boundary-condition test (pure particle push) - HYBRID PIC"
+
+[cases."largedt.fields"]
+description = "Conducting-field wall test of the semi-implicit field solver at a large time step: the tophat EM pulse (Ey/Bz step) of PARAM.in.fields in vacuum, with c*dt/dx = 3.5 and theta = 0.5 (energy conserving without the extended div(E) stencil), reflects off the conducting x-faces for 80 steps. Total EM energy must be conserved to the linear-solver tolerance; with an inconsistent wall BC in the GMRES operator the energy grows at every reflection."
+
+[cases.particles]
+description = "Reflecting-wall particle-boundary-condition test (pure particle push)."

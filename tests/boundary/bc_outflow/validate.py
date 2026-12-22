@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the outflow field-boundary tests (tests/bc_outflow/).
+"""Validator for the outflow field-boundary tests (tests/boundary/bc_outflow/).
 
   - PARAM.in.largedt.fields -> base_name "bc_outflow_largedt_fields"
       Vacuum GEM field between outflow y-faces, semi-implicit solver at

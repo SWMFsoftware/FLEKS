@@ -15,7 +15,7 @@ import os
 
 logger = logging.getLogger(__name__)
 
-import tests._shared.hybrid as _hyb
+import tests.scripts.hybrid as _hyb
 
 RUN_DIR = "run_test"
 

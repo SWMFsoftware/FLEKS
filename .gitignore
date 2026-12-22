@@ -21,6 +21,7 @@
 *.xmltex
 *.pdf
 run*/
+!tests/runner_tests/
 Makefile.def
 Makefile.RULES
 Makefile.DEPEND

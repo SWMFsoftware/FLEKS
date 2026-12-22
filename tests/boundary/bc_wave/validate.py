@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the grouped wave-injection tests (tests/bc_wave/).
+"""Validator for the grouped wave-injection tests (tests/boundary/bc_wave/).
 
 Two variants are discovered from this directory:
   - PARAM.in.mono  -> base_name "bc_inject_mono"   (Bz wave, pure-EM domain)
@@ -15,7 +15,7 @@ import logging
 import math
 import os
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 
@@ -404,7 +404,10 @@ def _validate_turb_restart_log(pic_diags=None, test_name=None):
     """Run checkpoint-restart comparison including wave_modes.json equality."""
     import json
     import shutil
-    from tests.restart import validate as _restart_val
+    try:
+        from tests.basic.restart import validate as _restart_val
+    except ImportError:
+        from tests.restart import validate as _restart_val
 
     _restart_val.set_run_dir(_run_dir.RUN_DIR)
     mode_path = os.path.join(_run_dir.RUN_DIR, "wave_modes.json")
@@ -433,7 +436,10 @@ def _validate_turb_restart_log(pic_diags=None, test_name=None):
 
 
 def _validate_turb_restart_plot(test_name=None):
-    from tests.restart import validate as _restart_val
+    try:
+        from tests.basic.restart import validate as _restart_val
+    except ImportError:
+        from tests.restart import validate as _restart_val
     return _restart_val.validate_plot(test_name=test_name)
 
 

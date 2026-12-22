@@ -1,0 +1,25 @@
+group = "planetary"
+
+[cases.body]
+description = "Intrinsic magnetic field: dipole plus an absorbing inner body."
+
+[cases.body_conducting]
+description = "Intrinsic magnetic field with a CONDUCTING inner body: the total field is made"
+
+[cases.crustal]
+description = "Intrinsic magnetic field: crustal field from a spherical harmonic file"
+
+[cases.crustal_nm2]
+description = "Intrinsic magnetic field: crustal field from a spherical harmonic file"
+
+[cases.crustal_nm2_signed]
+description = "Intrinsic magnetic field: crustal field from a spherical harmonic file"
+
+[cases.dipole_crustal]
+description = "Intrinsic magnetic field: dipole and crustal field together, the crustal part"
+
+[cases.line2d]
+description = "Intrinsic magnetic field: 2D divergence-free line dipole (DIPOLE line2d) plus"
+
+[cases.line2d_inflow]
+description = "2D line dipole (#DIPOLE line2d) with tilted 45-degree solar wind inflow on +x"

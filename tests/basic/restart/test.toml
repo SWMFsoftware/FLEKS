@@ -1,0 +1,11 @@
+group = "basic"
+smoke_3d = ["implicit"]
+
+[cases.explicit]
+description = "Restart regression test (Full Explicit PIC, FIELDSOLVER explicit)."
+
+[cases.hybrid]
+description = "Restart regression test (Hybrid PIC, FIELDSOLVER hybrid)."
+
+[cases.implicit]
+description = "Restart regression test (Semi-Implicit Full PIC, FIELDSOLVER implicit)."

@@ -48,10 +48,10 @@ Pass criteria reported by this script (see --help for the tolerances):
 
 Usage
 -----
-    python3 tests/whistler/dispersion.py                 # hybrid, modes 1..4
-    python3 tests/whistler/dispersion.py --modes 1 2 3 4 5 6
-    python3 tests/whistler/dispersion.py --variant full   # full-PIC variant
-    python3 tests/whistler/dispersion.py --no-run         # re-analyse a scan
+    python3 tests/waves/whistler/dispersion.py                 # hybrid, modes 1..4
+    python3 tests/waves/whistler/dispersion.py --modes 1 2 3 4 5 6
+    python3 tests/waves/whistler/dispersion.py --variant full   # full-PIC variant
+    python3 tests/waves/whistler/dispersion.py --no-run         # re-analyse a scan
 
 Outputs ``whistler_dispersion.png`` (omega-k, d omega/d k, phase velocity) and
 ``whistler_waveform.png`` (probe time series, hodogram, spectrum) next to this
@@ -73,11 +73,25 @@ MP = 1.67262192e-27  # proton mass [kg]
 QE = 1.60217663e-19  # unit charge [C]
 FOUR_PI = 4.0 * math.pi
 
+def _find_repo_root(start):
+    cur = os.path.abspath(start)
+    while True:
+        if os.path.isfile(os.path.join(cur, "Config.pl")) and os.path.isdir(
+            os.path.join(cur, "src")
+        ):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            raise RuntimeError(f"Could not locate FLEKS repository root above {start}")
+        cur = parent
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+REPO = _find_repo_root(HERE)
 
 DECKS = {
-    "hybrid": "PARAM.in.hybrid",
+    "hybrid": "PARAM.in.rk4",
+    "rk4": "PARAM.in.rk4",
     "full": "PARAM.in",
 }
 

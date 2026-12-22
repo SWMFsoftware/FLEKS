@@ -1,0 +1,18 @@
+group = "instability"
+benchmark = ["instability"]
+slow = ["implicit.30s.waves"]
+
+[cases.explicit]
+description = "Ion Beam-Beam Instability Explicit Full PIC Standalone Test"
+
+[cases.hybrid]
+description = "Ion Beam-Beam Instability Standalone Test - HYBRID PIC"
+
+[cases.implicit]
+description = "Ion Beam-Beam Instability Standalone Test"
+
+[cases."implicit.30s.waves"]
+description = "Ion beam-beam instability in a long thin box, semi-implicit full PIC"
+
+[cases.instability]
+description = "Ion Beam R-mode Instability Standalone Test - HYBRID PIC"

@@ -75,7 +75,7 @@ kappa^2/w^2 = 1 + (n_e/n_i)/(w (1 - w/mu)) - 1/(w (w+1))     right-hand
 kappa^2/w^2 = 1 - (n_e/n_i)/(w (1 + w/mu)) - 1/(w (w-1))     left-hand
 ```
 
-`tests/_shared/hybrid.py` picks the appropriate pair from the deck
+`tests/scripts/hybrid.py` picks the appropriate pair from the deck
 (`#SOLVEEM T` → full cold plasma, otherwise Hall) and bisects for the root.
 
 ## Seeding
@@ -126,10 +126,10 @@ python3 tests/validate_tests.py --test=whistler.ssprk3_undamped # SSPRK3 undampe
 `ω(k)`, and compares against the analytic whistler:
 
 ```bash
-python3 tests/whistler/dispersion.py                          # hybrid, m = 1..4
-python3 tests/whistler/dispersion.py --modes 1 2 3 4 5 6      # wider k range
-python3 tests/whistler/dispersion.py --variant full           # full-PIC deck
-python3 tests/whistler/dispersion.py --no-run                 # re-analyse runs
+python3 tests/waves/whistler/dispersion.py                          # hybrid, m = 1..4
+python3 tests/waves/whistler/dispersion.py --modes 1 2 3 4 5 6      # wider k range
+python3 tests/waves/whistler/dispersion.py --variant full           # full-PIC deck
+python3 tests/waves/whistler/dispersion.py --no-run                 # re-analyse runs
 ```
 
 It writes `whistler_dispersion.png` (ω–k with both analytic branches, `dω/dk`,
@@ -172,11 +172,10 @@ variant measures `ω/Ω_i = 0.790` against the full cold-plasma root `0.786`
 
 ## Validation
 
-`validate.py` runs the shared checks from `tests/_shared/hybrid.py` for **both**
+`validate.py` runs the shared checks from `tests/scripts/hybrid.py` for **both**
 variants: seeded-wavelength (`n = 1`, ≥ 50 % of the non-DC power) and
 bounded-amplitude checks, plus the whistler-dispersion check above.  For the
-hybrid variant it additionally runs the shared hybrid energy-log checks (see
-[hybrid README](../_shared/hybrid.md)).
+hybrid variant it additionally runs the shared hybrid energy-log checks.
 
 ## Gotchas (all verified on this test)
 

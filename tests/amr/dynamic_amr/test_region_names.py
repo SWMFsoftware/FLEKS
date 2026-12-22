@@ -6,7 +6,14 @@ import tempfile
 import unittest
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+def _find_repo_root(start: pathlib.Path) -> pathlib.Path:
+    for parent in [start, *start.parents]:
+        if (parent / "Config.pl").is_file() and (parent / "src").is_dir():
+            return parent
+    raise RuntimeError(f"Could not locate FLEKS repository root above {start}")
+
+
+ROOT = _find_repo_root(pathlib.Path(__file__).resolve().parent)
 EXECUTABLE = ROOT / "bin" / "FLEKS.exe"
 PARAM = pathlib.Path(__file__).with_name("PARAM.in")
 

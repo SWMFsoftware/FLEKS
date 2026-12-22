@@ -22,8 +22,8 @@ import logging
 import math
 import os
 
-import tests._shared.hybrid as _hyb
-from tests._shared.hybrid import validate_hybrid
+import tests.scripts.hybrid as _hyb
+from tests.scripts.hybrid import validate_hybrid
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ def set_run_dir(run_dir):
 def _load_columns(out_file, names):
     """Return {NAME: [values]} for the requested columns of an idl .out file.
 
-    The header layout matches tests/_shared/hybrid.py: variable names on the
+    The header layout matches tests/scripts/hybrid.py: variable names on the
     fifth line, data from the sixth onwards.
     """
     try:

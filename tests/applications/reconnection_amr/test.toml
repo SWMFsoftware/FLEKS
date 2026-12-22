@@ -1,0 +1,21 @@
+group = "applications"
+requires = ["amr"]
+slow = ["hybrid", "implicit", "implicit1", "forcefree_hybrid"]
+
+[cases.forcefree_hybrid]
+description = "2-level AMR force-free current sheet, hybrid PIC: coarse-fine interface quality"
+
+[cases.gem_hybrid]
+description = "2-level AMR GEM-like Harris sheet, hybrid PIC: coarse-fine interface stability"
+
+[cases.hybrid]
+description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the HYBRID"
+
+[cases.implicit]
+description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the FULL PIC"
+
+[cases.implicit1]
+description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the FULL PIC"
+
+[cases.lobe_hybrid]
+description = "2-level AMR hybrid PIC in a uniform lobe plasma: whistlers across the interface"

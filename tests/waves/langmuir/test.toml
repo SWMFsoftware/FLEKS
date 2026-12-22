@@ -1,0 +1,20 @@
+group = "waves"
+slow = ["implicit", "explicit_pc", "explicit_mag", "explicit_sub"]
+
+[cases.explicit]
+description = "Langmuir test, explicit full PIC (leapfrog): a 1D uniform thermal plasma (m_i/m_e = 100) whose E_x noise carries the Langmuir branch; checks energy conservation and the omega-k spectrum against Bohm-Gross. Code units c = 1, n = 1: omega_pe = 35.4, v_te = 0.354, lambda_De = 0.010, dx = 2.8 lambda_De, c dt/dx = 0.36, omega_pe dt = 0.35; 1600 steps (FLEKS issue 170)."
+
+[cases.explicit_mag]
+description = "Langmuir test, explicit full PIC (leapfrog) in a uniform magnetic field at 45 degrees to x (electron w_ce = 0.3 w_pe): a 1D uniform thermal plasma (m_i/m_e = 100) whose E_x noise carries the Langmuir branch; checks energy conservation. Code units c = 1, n = 1: omega_pe = 35.4, v_te = 0.354, lambda_De = 0.010, dx = 2.8 lambda_De, c dt/dx = 0.36, omega_pe dt = 0.35; 1600 steps (FLEKS issue 170)."
+
+[cases.explicit_pc]
+description = "Langmuir test, explicit full PIC (predictor-corrector): a 1D uniform thermal plasma (m_i/m_e = 100) whose E_x noise carries the Langmuir branch; checks energy conservation and the omega-k spectrum against Bohm-Gross. Code units c = 1, n = 1: omega_pe = 35.4, v_te = 0.354, lambda_De = 0.010, dx = 2.8 lambda_De, c dt/dx = 0.36, omega_pe dt = 0.35; 1600 steps (FLEKS issue 170)."
+
+[cases.explicit_sub]
+description = "Langmuir test, explicit full PIC (leapfrog, 2 field subcycles): a 1D uniform thermal plasma (m_i/m_e = 100) whose E_x noise carries the Langmuir branch; checks energy conservation and the omega-k spectrum against Bohm-Gross. Code units c = 1, n = 1: omega_pe = 35.4, v_te = 0.354, lambda_De = 0.010, dx = 2.8 lambda_De, c dt/dx = 0.36, omega_pe dt = 0.35; 1600 steps (FLEKS issue 170)."
+
+[cases.explicit_wall]
+description = "Langmuir test, explicit full PIC (leapfrog) between reflecting walls: the 1D uniform thermal plasma (m_i/m_e = 100) of PARAM.in.explicit with reflecting particle walls and conducting field walls in x; checks energy conservation and that the charge-conserving current keeps Gauss's law at the walls (reflected particles). Code units c = 1, n = 1: omega_pe = 35.4, v_te = 0.354, lambda_De = 0.010, dx = 2.8 lambda_De, c dt/dx = 0.36, omega_pe dt = 0.35; 400 steps."
+
+[cases.implicit]
+description = "Langmuir test, semi-implicit full PIC (cross-solver reference): a 1D uniform thermal plasma (m_i/m_e = 100) whose E_x noise carries the Langmuir branch; checks energy conservation and the omega-k spectrum against Bohm-Gross. Code units c = 1, n = 1: omega_pe = 35.4, v_te = 0.354, lambda_De = 0.010, dx = 2.8 lambda_De, c dt/dx = 0.36, omega_pe dt = 0.35; 1600 steps (FLEKS issue 170)."

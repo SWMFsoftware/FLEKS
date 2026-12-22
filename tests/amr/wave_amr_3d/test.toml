@@ -1,0 +1,9 @@
+group = "amr"
+requires = ["amr"]
+dim = "3d"
+
+[cases.full]
+description = "3D AMR traveling wave propagation across a central 3D AMR box with full PIC"
+
+[cases.hybrid]
+description = "3D AMR traveling wave propagation across a central 3D AMR box with hybrid PIC"

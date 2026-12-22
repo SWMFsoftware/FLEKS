@@ -1,0 +1,8 @@
+group = "boundary"
+dim = "2d"
+
+[cases.drift]
+description = "Open particle boundary drift test: a uniform plasma of H+ and O+ at T = 1e5 K"
+
+[cases.rest]
+description = "Open particle boundary test: a uniform plasma of H+ and O+ at T = 1e5 K at rest,"

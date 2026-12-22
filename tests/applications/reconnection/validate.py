@@ -40,7 +40,7 @@ import os
 
 import numpy as np
 
-import tests._shared.hybrid as _hyb
+import tests.scripts.hybrid as _hyb
 
 RUN_DIR = "run_test"
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent validator for the generic external-coil and probe test suite.
 
-Covers all five variants under ``tests/coil_field/``:
+Covers all five variants under ``tests/planetary/coil_field/``:
   - helmholtz_toroidal : 3D multi-turn solenoids + regularized 1/R toroidal field
   - segment_loop       : 3D square loop built from 4 Biot-Savart segments
   - filament2d         : fake-2D dual wires with linear_ramp & table waveforms
@@ -22,7 +22,7 @@ import sys
 
 import numpy as np
 
-import tests._shared.run_dir as _run_dir
+import tests.scripts.run_dir as _run_dir
 
 
 def _carlson_rf(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> np.ndarray:
@@ -127,8 +127,10 @@ def ellipe(m: np.ndarray | float) -> np.ndarray:
 
 logger = logging.getLogger(__name__)
 
+from tests.scripts.repo import find_repo_root
+
 RUN_DIR = "run_test"
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+REPO_ROOT = find_repo_root(__file__)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 

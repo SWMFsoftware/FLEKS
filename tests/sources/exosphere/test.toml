@@ -1,0 +1,24 @@
+group = "sources"
+requires = ["exo"]
+dim = "3d"
+
+[cases.aligned]
+description = "Photoproduction of an unresolved exponential atmosphere: scale height 1 km,"
+
+[cases.chapman]
+description = "2D Optical-Depth Attenuation with the Chapman Function (curved atmosphere)"
+
+[cases.corona]
+description = "Photoproduction of a Chamberlain corona (Mixed profile, next to an exponential"
+
+[cases.opticaldepth]
+description = "2D Optical-Depth Attenuation of Exospheric Photoionization (plain exp(-tau/mu))"
+
+[cases.shadow]
+description = "2D Photoionization Shadow Cylinder for Mars with Chamberlain Exosphere"
+
+[cases.shifted]
+description = "Photoproduction of an unresolved exponential atmosphere: scale height 1 km,"
+
+[cases.sourceppc]
+description = "Source particles with a level target (CONSTANTPPV): a uniform photoionization"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the inner-body tests (tests/body/).
+"""Validator for the inner-body tests (tests/planetary/body/).
 
 Variants are discovered from this directory:
 
@@ -38,7 +38,7 @@ geometries centered near the origin.
 import logging
 import math
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 

@@ -1,0 +1,13 @@
+group = "boundary"
+
+[cases.fields]
+description = "Absorbing-field boundary-condition test: a tophat EM pulse (Ey/Bz step) seeded in the interior is absorbed at the x-faces."
+
+[cases."hybrid.fields"]
+description = "Hybrid-PIC absorbing-field-wall test: a spatially localised Gaussian Alfven"
+
+[cases."hybrid.particles"]
+description = "Absorbing-particle boundary-condition test - HYBRID PIC variant:"
+
+[cases.particles]
+description = "Absorbing-particle boundary-condition test: ions with bulk +x flow drain out through the absorbing x walls (particles removed + tallied on exit)."

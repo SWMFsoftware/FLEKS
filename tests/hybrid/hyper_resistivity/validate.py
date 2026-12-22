@@ -72,8 +72,9 @@ def _analytic_gamma(param_path=None):
     R(-z) = 1 - z + z^2/2 - z^3/6 + z^4/24 with z = gamma*dt.
     """
     if param_path is None:
+        from tests.scripts.repo import find_repo_root
         run_param = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            find_repo_root(__file__),
             RUN_DIR, "PARAM.in"
         )
         param_path = run_param if os.path.isfile(run_param) else PARAM_PATH

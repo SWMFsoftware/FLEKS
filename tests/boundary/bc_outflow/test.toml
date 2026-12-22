@@ -1,0 +1,4 @@
+group = "boundary"
+
+[cases."largedt.fields"]
+description = "Outflow field faces with the semi-implicit solver at a large time step: the vacuum magnetic field of the GEM Harris sheet (no particles) evolves between outflow y-faces with c*dt/dx = 7 and theta = 0.5 for 60 steps. The zero-gradient outflow condition is not energy conserving, but its energy gain is bounded; with zero ghost nodes in the GMRES operator instead of the zero-gradient ghosts, the field grows exponentially."

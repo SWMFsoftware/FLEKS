@@ -34,10 +34,10 @@ dt, which corrupts the Cauchy norm (it would then compare fields at different
 times) and shifts the least-squares window of the frequency fit.
 
 Usage:
-    python3 tests/order_convergence.py                    # default: ssprk3 on whistler
-    python3 tests/order_convergence.py --integrator rk4   # rk4 single-pass
-    python3 tests/order_convergence.py --test iaw         # acoustic wave test
-    python3 tests/order_convergence.py --dt 0.02          # single dt diagnostics
+    python3 tests/scripts/order_convergence.py                    # default: ssprk3 on whistler
+    python3 tests/scripts/order_convergence.py --integrator rk4   # rk4 single-pass
+    python3 tests/scripts/order_convergence.py --test iaw         # acoustic wave test
+    python3 tests/scripts/order_convergence.py --dt 0.02          # single dt diagnostics
 """
 import argparse
 import cmath
@@ -50,7 +50,20 @@ import sys
 
 import numpy as np
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def _find_repo_root(start):
+    cur = os.path.abspath(start)
+    while True:
+        if os.path.isfile(os.path.join(cur, "Config.pl")) and os.path.isdir(
+            os.path.join(cur, "src")
+        ):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            raise RuntimeError(f"Could not locate FLEKS repository root above {start}")
+        cur = parent
+
+
+REPO = _find_repo_root(os.path.dirname(os.path.abspath(__file__)))
 RUN_DIR = os.path.join(REPO, "run_order")
 EXE = os.path.join(REPO, "bin", "FLEKS.exe")
 
@@ -145,9 +158,11 @@ def run_case(test_name, dt, nsub, nprocs=1, integrator="rk4-pc", time_max=4.0):
     os.makedirs(os.path.join(RUN_DIR, "PC", "restartOUT"), exist_ok=True)
 
     if test_name == "whistler":
-        param_file = os.path.join(REPO, "tests", "whistler", "PARAM.in.rk4")
+        cand = os.path.join(REPO, "tests", "waves", "whistler", "PARAM.in.rk4")
+        param_file = cand if os.path.isfile(cand) else os.path.join(REPO, "tests", "whistler", "PARAM.in.rk4")
     else:
-        param_file = os.path.join(REPO, "tests", "iaw", "PARAM.in")
+        cand = os.path.join(REPO, "tests", "waves", "iaw", "PARAM.in")
+        param_file = cand if os.path.isfile(cand) else os.path.join(REPO, "tests", "iaw", "PARAM.in")
     plot_dt = "%g" % CASES[test_name]["plot_dt"]
 
     with open(param_file) as f:

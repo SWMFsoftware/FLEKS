@@ -1,0 +1,5 @@
+group = "basic"
+smoke_3d = ["full"]
+
+[cases.full]
+description = "Single-cell periodic hybrid-PIC regression test."

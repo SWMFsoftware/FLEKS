@@ -2,11 +2,21 @@ import pathlib
 import sys
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+def _find_repo_root(start: pathlib.Path) -> pathlib.Path:
+    for parent in [start, *start.parents]:
+        if (parent / "Config.pl").is_file() and (parent / "src").is_dir():
+            return parent
+    raise RuntimeError(f"Could not locate FLEKS repository root above {start}")
+
+
+ROOT = _find_repo_root(pathlib.Path(__file__).resolve().parent)
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.dynamic_amr.check_coupled_mesh import check_mesh_change
+try:
+    from tests.amr.dynamic_amr.check_coupled_mesh import check_mesh_change
+except ImportError:
+    from tests.dynamic_amr.check_coupled_mesh import check_mesh_change
 
 
 class CoupledMeshTest(unittest.TestCase):

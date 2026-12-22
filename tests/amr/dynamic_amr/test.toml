@@ -1,0 +1,5 @@
+group = "amr"
+requires = ["amr"]
+
+[cases.full]
+description = "Dynamic AMR multi-session test: move and clear refinement across sessions"

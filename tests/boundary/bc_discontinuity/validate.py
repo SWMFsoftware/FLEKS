@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the planar solar wind discontinuity BC tests (tests/bc_discontinuity/).
+"""Validator for the planar solar wind discontinuity BC tests (tests/boundary/bc_discontinuity/).
 
 Variants:
   - PARAM.in    -> base_name "bc_discontinuity"    (2D tilted TD across x-lo and y-lo)
@@ -12,7 +12,7 @@ import os
 import subprocess
 import tempfile
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +152,7 @@ def _validate_td(out_files):
 
     # 4. Negative startup check: unbalanced TD pressure must abort with hint
     ok, msg = _check_negative_startup_abort(
-        os.path.join("tests", "bc_discontinuity", "PARAM.in"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "PARAM.in"),
         "96110.182               T [K]",
         "20000.0                 T [K]",
         "total pressure is not balanced"
@@ -219,7 +219,7 @@ def _validate_rd(out_files):
 
     # 4. Negative startup check: violating Walen relation must abort
     ok, msg = _check_negative_startup_abort(
-        os.path.join("tests", "bc_discontinuity", "PARAM.in.rd"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "PARAM.in.rd"),
         "-39.01855               uy [km/s]",
         "39.01855                uy [km/s]",
         "Walen relation"

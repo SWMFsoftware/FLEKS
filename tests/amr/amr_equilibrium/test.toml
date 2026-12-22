@@ -1,0 +1,14 @@
+group = "amr"
+requires = ["amr"]
+
+[cases.hybrid]
+description = "Standalone Hybrid PIC AMR Test: Uniform Thermal Equilibrium across a Stationary Central Refined Slab"
+
+[cases.implicit]
+description = "Standalone Full PIC AMR Test: Uniform Thermal Equilibrium across a Stationary Central Refined Slab"
+
+[cases.implicit1]
+description = "Standalone Full PIC AMR Test: Uniform Thermal Equilibrium across a Stationary Central Refined Slab, single implicit solve over both levels (energy conserving)"
+
+[cases.implicit1_wall]
+description = "Standalone Full PIC AMR Test: Uniform Thermal Equilibrium between conducting walls in x with reflected particles. The refined slab extends over all x, so the level edges run into both walls. Single implicit solve over both levels (energy conserving)"

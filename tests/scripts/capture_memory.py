@@ -2,11 +2,11 @@
 """Memory regression, step 1 of 2: capture a memory profile.
 
 To check whether your changes regress memory, run this and then
-``tests/compare_memory.py`` (step 2 of 2), which does the comparison::
+``tests/scripts/compare_memory.py`` (step 2 of 2), which does the comparison::
 
-    python3 tests/capture_memory.py --out mine.json    # where you are now
-    python3 tests/capture_memory.py --out base.json --ref master   # reference
-    python3 tests/compare_memory.py base.json mine.json
+    python3 tests/scripts/capture_memory.py --out mine.json    # where you are now
+    python3 tests/scripts/capture_memory.py --out base.json --ref master   # reference
+    python3 tests/scripts/compare_memory.py base.json mine.json
 
 In CI ``.github/workflows/memory_test.yml`` runs both for you on the same
 runner and posts the result on the PR.
@@ -40,11 +40,24 @@ import subprocess
 import sys
 import time
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def _find_repo_root(start):
+    cur = os.path.abspath(start)
+    while True:
+        if os.path.isfile(os.path.join(cur, "Config.pl")) and os.path.isdir(
+            os.path.join(cur, "src")
+        ):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            raise RuntimeError(f"Could not locate FLEKS repository root above {start}")
+        cur = parent
+
+
+REPO_ROOT = _find_repo_root(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from tests import profiler  # noqa: E402
+from tests.scripts import profiler  # noqa: E402
 from tests import validate_tests  # noqa: E402
 
 # The profiling selection: (test directory, PARAM.in suffix or None, nprocs).
@@ -57,11 +70,11 @@ from tests import validate_tests  # noqa: E402
 # boundary injection (shock), and one 2-rank entry so MPI-related allocations
 # are covered too.
 PROFILE_TESTS = [
-    ("beam", None, 1),
+    ("beam", "implicit", 1),
     ("performance", "hybrid", 1),
     ("reconnection", "fadeev_pic", 1),
-    ("shock", None, 1),
-    ("beam", None, 2),
+    ("shock", "implicit", 1),
+    ("beam", "implicit", 2),
 ]
 
 DEFAULT_RUN_DIR = "run_test_prof"
@@ -97,7 +110,18 @@ def git(*args):
 
 def param_path(test, variant):
     name = "PARAM.in" + ("." + variant if variant else "")
-    return os.path.join(REPO_ROOT, "tests", test, name)
+    direct = os.path.join(REPO_ROOT, "tests", test, name)
+    import glob as _glob
+    grouped = sorted(_glob.glob(os.path.join(REPO_ROOT, "tests", "*", test, name)))
+    has_direct = os.path.isfile(direct)
+    if grouped and has_direct:
+        raise RuntimeError(
+            f"Ambiguous memory profiling input for {test}.{variant or 'full'}: "
+            f"both {direct} and {grouped[0]} exist (stale checkout overlay?)"
+        )
+    if grouped:
+        return grouped[0]
+    return direct
 
 
 def test_key(test, variant, nprocs):
@@ -249,12 +273,21 @@ def capture(selection, run_dir, exe, verbose=False, keep_prof=False,
         if not ok:
             print(f"  SKIP {test_key(test, variant, nprocs)}: {reason}")
             continue
-        if not os.path.isfile(param_path(test, variant)):
-            print(f"  SKIP {test_key(test, variant, nprocs)}: "
-                  f"missing {param_path(test, variant)}")
-            continue
-
         key = test_key(test, variant, nprocs)
+        src_param = param_path(test, variant)
+        if not os.path.isfile(src_param):
+            msg = f"missing configured profiling input: {src_param}"
+            print(f"  FAIL {key}: {msg}")
+            tests[key] = {
+                "test": test,
+                "variant": variant,
+                "nprocs": nprocs,
+                "param": os.path.relpath(src_param, REPO_ROOT),
+                "error": msg,
+                "profile": {},
+                "load_balance": {},
+            }
+            continue
         print(f"  RUN  {key} ...", flush=True)
         record = run_one(test, variant, nprocs, run_dir, exe,
                          keep_prof=keep_prof, keep_log=keep_log,

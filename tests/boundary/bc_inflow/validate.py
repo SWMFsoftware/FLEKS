@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validator for the inflow/outflow open-boundary hybrid test (tests/bc_inflow/).
+"""Validator for the inflow/outflow open-boundary hybrid test (tests/boundary/bc_inflow/).
 
 See README.md for the deck and the list of checks.
 """
@@ -8,7 +8,7 @@ import logging
 import math
 import os
 
-from tests._shared import run_dir as _run_dir
+from tests.scripts import run_dir as _run_dir
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ ANISO_TOL = 0.25             # Pxx/Pyy/Pzz isotropy (finite-particle noise)
 
 def set_run_dir(run_dir):
     """Mirror the runner's RUN_DIR into the shared hybrid helper."""
-    import tests._shared.hybrid as _hyb
+    import tests.scripts.hybrid as _hyb
     _hyb.set_run_dir(run_dir)
 
 
@@ -124,7 +124,7 @@ def _deck_species():
     used below, so the normalisation cancels.
     """
     candidates = [os.path.join(_run_dir.RUN_DIR, "PARAM.in"),
-                  os.path.join("tests", "bc_inflow", "PARAM.in")]
+                  os.path.join(os.path.dirname(os.path.abspath(__file__)), "PARAM.in")]
     path = next((p for p in candidates if os.path.isfile(p)), None)
     if path is None:
         return []
@@ -193,7 +193,7 @@ def validate_plot(test_name):
     the inflow face, and the cross-species density/temperature ratios set by
     the deck (they fail loudly if one #INFLOW block is broadcast to all
     species or if the thermal speed ignores the species mass)."""
-    import tests._shared.hybrid as _hyb
+    import tests.scripts.hybrid as _hyb
     plots_dir = os.path.join(_hyb.RUN_DIR, "PC", "plots")
     out_files = sorted(glob.glob(os.path.join(plots_dir, "*.out")))
     if not out_files:

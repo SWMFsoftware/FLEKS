@@ -12,8 +12,8 @@ import os
 
 logger = logging.getLogger(__name__)
 
-import tests._shared.hybrid as _hyb
-from .._shared.hybrid import validate_hybrid
+import tests.scripts.hybrid as _hyb
+from tests.scripts.hybrid import validate_hybrid
 
 RUN_DIR = "run_test"
 
@@ -125,7 +125,7 @@ def _frame_time(out_file):
 
 def _t_norm_from_param():
     """Return tNorm = lNormSI/uNormSI (s per code-time unit) from PARAM.in."""
-    p = os.path.join("tests", "pcai", "PARAM.in")
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "PARAM.in")
     l = u = None
     try:
         with open(p) as f:

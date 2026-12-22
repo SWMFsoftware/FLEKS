@@ -22,8 +22,8 @@ import logging
 import math
 import os
 
-from tests._shared import run_dir as _run_dir
-from .._shared.hybrid import validate_hybrid
+from tests.scripts import run_dir as _run_dir
+from tests.scripts.hybrid import validate_hybrid
 
 logger = logging.getLogger(__name__)
 
