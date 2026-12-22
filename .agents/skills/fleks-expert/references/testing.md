@@ -12,11 +12,14 @@ sources); use coupled tests for interface changes (`FleksInterface.cpp`,
 
 ## Standalone tests (`tests/`)
 
-One directory per scenario, each with a `PARAM.in`, a `README.md` and (for most
-tests) its own `validate.py` holding that test's validators. The unified runner
-`tests/validate_tests.py` keeps only the shared infrastructure and dynamically
-loads the `validate.py` of the test it is about to run, so one test never
-imports another's code. Code shared by several tests lives in `tests/_shared/`.
+Standalone families are organized under `tests/<group>/<family>/` (plus top-level
+`tests/particle_tracker/` and `tests/performance/`). Each family ships a
+declarative `test.toml` manifest, `PARAM.in*` decks, a `README.md`, reviewed
+two-line final-state references under `reference/*.ref`,
+and (for most families) its own `validate.py`. The entry point
+`tests/validate_tests.py` delegates to `tests/scripts/{build,selection,execute,logs,report}.py`
+and dynamically loads only the `validate.py` for the active test. Shared helpers
+and secondary test utilities also live in `tests/scripts/`.
 
 | Test | Dir | Physics |
 |---|---|---|
@@ -66,12 +69,17 @@ back.
 ### Run
 
 ```bash
-python3 tests/validate_tests.py                 # all tests, serial
-python3 tests/validate_tests.py --test=beam     # one test
-python3 tests/validate_tests.py -n 2            # 2 MPI ranks (mpirun -n 2)
-python3 tests/validate_tests.py -n 2 --omp-threads 2  # 2 MPI x 2 OpenMP threads
-python3 tests/validate_tests.py --verbose       # per-check diagnostics
-python3 tests/validate_performance.py           # scaling benchmark
+python3 tests/validate_tests.py                                      # local uncapped default
+python3 tests/validate_tests.py -n 2 -j 2 --suite regression --require-log-ref  # PR suite
+python3 tests/validate_tests.py -n 2 -j 2 --suite all --require-log-ref         # full nightly suite
+python3 tests/validate_tests.py --list --suite regression            # inspect PR selection
+python3 tests/validate_tests.py --check-catalog                      # validate manifests & .ref integrity
+python3 tests/validate_tests.py --test=beam                          # one family (or beam.hybrid)
+python3 tests/validate_tests.py --group=basic                        # one logical group
+python3 tests/validate_tests.py -n 2 --omp-threads 2 --no-log-ref    # OpenMP run
+python3 tests/validate_tests.py -n 2 --test=singlecell --update-log-ref  # refresh .ref (2 ranks)
+python3 tests/validate_tests.py --verbose                            # per-case diagnostics
+python3 tests/scripts/validate_performance.py                        # scaling benchmark
 ```
 
 With `-n 1` (or omitted) the executable is invoked directly as `./FLEKS.exe`;

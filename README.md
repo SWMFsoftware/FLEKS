@@ -35,9 +35,10 @@ FLEKS can also be built and run standalone (no SWMF):
 ./Config.pl -lev=2 -u=Exo   # 2 AMR levels + Exosphere source
 make -j4
 python3 tests/validate_tests.py --test=singlecell   # run a single test
+python3 tests/validate_tests.py -n 2 -j 2 --suite regression --require-log-ref
 ```
 
-See `tests/README.md` for the full test catalogue and runner options.
+See `tests/README.md` for the grouped test catalogue, suites, and `.ref` baseline workflow.
 
 ## Documentation
 ### Parameter reference manual

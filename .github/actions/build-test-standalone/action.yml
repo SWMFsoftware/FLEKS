@@ -44,6 +44,14 @@ inputs:
     description: "Whether to enable MI coupling (-mi) in Config.pl ('true'/'false')."
     required: false
     default: 'false'
+  suite:
+    description: 'Standalone test suite to run (regression, verification, benchmark, all).'
+    required: false
+    default: 'regression'
+  require-log-ref:
+    description: "Whether to require reviewed final-state .ref comparison ('true'/'false')."
+    required: false
+    default: 'true'
 runs:
   using: 'composite'
   steps:
@@ -114,13 +122,29 @@ runs:
         sudo apt-get install -y python3-numpy
         python3 -c "import numpy; print('numpy', numpy.__version__)"
 
+    - name: Run Test Framework Self-Tests and Catalog Check
+      working-directory: SWMF/PC/FLEKS
+      shell: bash
+      run: |
+        python3 -m unittest discover -s tests/runner_tests -v
+        python3 tests/validate_tests.py --check-catalog
+        if [ "${{ inputs.amrex-dim }}" = "3d" ]; then
+          python3 -m unittest tests/amr/dynamic_amr/test_coupled_mesh.py tests/amr/dynamic_amr/test_region_names.py -v
+        fi
+
     - name: Run Standalone FLEKS Tests (Parallel, 2 Procs)
       id: test-parallel
       working-directory: SWMF/PC/FLEKS/tests
       shell: bash
       run: |
         ldd ../bin/FLEKS.exe
-        python3 validate_tests.py -n 2 -j ${{ inputs.jobs }} --summary-file ${{ inputs.parallel-summary }} --summary-title "${{ inputs.summary-title }}"
+        REF_FLAG=""
+        if [ "${{ inputs.require-log-ref }}" = "true" ]; then
+          REF_FLAG="--require-log-ref"
+        fi
+        echo "=== Selected cases (--suite ${{ inputs.suite }}) ==="
+        python3 validate_tests.py --list --suite "${{ inputs.suite }}"
+        python3 validate_tests.py -n 2 -j ${{ inputs.jobs }} --suite "${{ inputs.suite }}" --strict $REF_FLAG --summary-file ${{ inputs.parallel-summary }} --summary-title "${{ inputs.summary-title }}"
 
     - name: Write Job Summary
       if: always()

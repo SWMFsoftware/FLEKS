@@ -5,38 +5,59 @@ Simulator) particle-in-cell (PIC) solver, independent of SWMF coupling.
 
 ## Directory Structure
 
-Each test case is contained within its own dedicated subdirectory containing a
-`PARAM.in` configuration file and a README file:
+Standalone families are organized under `tests/<group>/<family>/` (with `tests/particle_tracker/` and `tests/performance/` at top level). Each family contains a `test.toml` manifest, `PARAM.in*` decks, a `README.md`, reviewed two-line final-state references under `reference/*.ref`, and an optional `validate.py`.
 
-| Test                  | Dir                   | Description                                                  | Readme |
-|-----------------------|-----------------------|--------------------------------------------------------------|--------|
-| Beam instability      | `beam/`               | 1D ion-beam cyclotron instability; energy conservation; one long-thin-box 2D semi-implicit variant (~55 s) | [README](beam/README.md) |
-| Photoionization       | `photoionization/`    | Chamberlain neutral atmosphere with photoionization           | [README](photoionization/README.md) |
-| Electron impact       | `electronimpact/`     | Voronov 1997 electron-impact ionization of hot electrons      | [README](electronimpact/README.md) |
-| Charge exchange       | `chargeexchange/`     | Constant-cross-section charge exchange with solar wind ions   | [README](chargeexchange/README.md) |
-| Whistler & Ohm's law  | `whistler/`           | 1D whistler–Alfvén wave, full generalized Ohm's law, and 4 hybrid timestepping schemes (rk4, rk4-pc, ssprk3, ssprk3-pc) | [README](whistler/README.md) |
-| Hybrid upwind         | `hybrid_upwind/`      | `#HYBRIDUPWIND` Rusanov dissipation of the Ohm's-law E: analytic first-order decay rate, MC-limited rate bounds, div(B) preserved in a noisy 2D plasma, damping of a resolved whistler, exact rates of the grid-scale sensor | [README](hybrid_upwind/README.md) |
-| Free-stream           | `freestream/`         | 1D uniform free-stream                                        | [README](freestream/README.md) |
-| Light wave            | `lightwave/`          | 3D vacuum light wave on a periodic AMR grid | [README](lightwave/README.md) |
-| PCAI                  | `pcai/`               | Proton-cyclotron anisotropy instability (`T_perp/T_par=3`, `gamma/Omega_ci=0.162`) | [README](pcai/README.md) |
-| Reconnection          | `reconnection/`       | Current-sheet reconnection: force-free sheet in CI; Fadeev, classic GEM challenge, and asymmetric reconnection are expensive variants | [README](reconnection/README.md) |
-| AMR reconnection      | `reconnection_amr/`   | Fadeev current-sheet reconnection on a two-level AMR grid; short force-free and GEM-like hybrid decks check the coarse-fine interface | [README](reconnection_amr/README.md) |
-| AMR equilibrium       | `amr_equilibrium/`    | Uniform thermal equilibrium across a stationary AMR interface | [README](amr_equilibrium/README.md) |
-| Constant PPV AMR      | `constantppv/`        | Constant particles per volume with splitting/merging on a 2-level 3D grid | [README](constantppv/README.md) |
-| AMR div(E) + inflow   | `amr_dive_inflow/`    | Tight L0 inflow buffer with `#DIVE`, `#PRESPLITTING`, and clearance warning | [README](amr_dive_inflow/README.md) |
-| 3D AMR wave           | `wave_amr_3d/`        | 3D traveling wave propagation across a central 3D AMR box (hybrid PIC) | [README](wave_amr_3d/README.md) |
-| Reflecting & PEC BC   | `bc_reflecting/`      | Specular reflecting particle walls + conducting (PEC) field walls (4 variants: full/hybrid fields/particles) | [README](bc_reflecting/README.md) |
-| Absorbing BC          | `bc_absorb/`          | Absorbing field + particle boundaries (4 variants: full/hybrid fields/particles) | [README](bc_absorb/README.md) |
-| Wave injection        | `bc_wave/`            | Grouped wave-injection tests: mono Bz wave + shear Alfvén wave via `#WAVEBC` (one `PARAM.in.<suffix>` per variant) | [README](bc_wave/README.md) |
-| Discontinuity BC      | `bc_discontinuity/`   | Spatio-temporal planar solar wind discontinuity (`#DISCONTINUITY`) across `inflow` boundaries: 2D tilted TD and circular-rotation RD | [README](bc_discontinuity/README.md) |
-| Oblique shock         | `shock/`              | Oblique magnetized shock: 1D full PIC and hybrid; 2D hybrid with hyper-resistivity or upwind dissipation | [README](shock/README.md) |
-| Inner body            | `body/`               | Absorbing spherical inner boundary (`#BODY`): particle absorption, empty interior, wake | [README](body/README.md) |
-| Intrinsic field       | `intrinsic_field/`    | Static planetary magnetic field (`#DIPOLE`, `#CRUSTALFIELD`): analytic dipole, spherical harmonic crustal field | [README](intrinsic_field/README.md) |
-| MI coupling           | `mi/`                 | 3D Hybrid-PIC self-contained magnetosphere-ionosphere coupling (`-mi`): FAC extraction, spherical potential solve, surface E mapping | [README](mi/README.md) |
-| Coil fields           | `coil_field/`         | External coil & toroidal guide fields (`#COIL`, `#TOROIDALFIELD`, `#COILWAVEFORM`), inductive `E0 = -dA0/dt`, and `tools/extract_probes.py` | [README](coil_field/README.md) |
-| Restart               | `restart/`            | Standalone checkpoint/restart continuity across semi-implicit, explicit, and hybrid PIC solvers | [README](restart/README.md) |
-| Particle tracker      | `particle_tracker/`   | Pure test-particle tracing (`PIC F`): relativistic Boris vs Vay vs Higuera-Cary crossed E x B drift, runtime `TPOUTPUT`, 2-level AMR leaf seeding, reflecting walls, and dipole energy conservation | [README](particle_tracker/README.md) |
-| Performance           | `performance/`        | Beam-based scaling benchmark         | — (see `validate_performance.py`) |
+Test framework and utilities:
+
+- `tests/validate_tests.py` — main standalone test runner CLI.
+- `tests/scripts/` — runner modules (`build.py`, `selection.py`, `execute.py`, `logs.py`, `report.py`), shared validator helpers (`hybrid.py`, `validators.py`, `run_dir.py`, `repo.py`), and standalone benchmark, profiling, and convergence utilities (`validate_performance.py`, `capture_memory.py`, `compare_memory.py`, `profiler.py`, `order_convergence.py`).
+- `tests/runner_tests/` — unit and integration tests for the test framework itself (`python3 -m unittest discover -s tests/runner_tests -v`).
+
+| Group | Family | Dir | Decks | Dim | Readme |
+| :--- | :--- | :--- | ---: | :--- | :--- |
+| amr | `amr_divb` | `amr/amr_divb/` | 7 | 3d | [README](amr/amr_divb/README.md) |
+| amr | `amr_dive_inflow` | `amr/amr_dive_inflow/` | 2 | 3d | [README](amr/amr_dive_inflow/README.md) |
+| amr | `amr_equilibrium` | `amr/amr_equilibrium/` | 4 | 2d/3d | [README](amr/amr_equilibrium/README.md) |
+| amr | `constantppv` | `amr/constantppv/` | 1 | 3d | [README](amr/constantppv/README.md) |
+| amr | `dynamic_amr` | `amr/dynamic_amr/` | 1 | 2d/3d | [README](amr/dynamic_amr/README.md) |
+| amr | `wave_amr_3d` | `amr/wave_amr_3d/` | 2 | 3d | [README](amr/wave_amr_3d/README.md) |
+| applications | `reconnection` | `applications/reconnection/` | 9 | 2d/3d | [README](applications/reconnection/README.md) |
+| applications | `reconnection_amr` | `applications/reconnection_amr/` | 6 | 2d/3d | [README](applications/reconnection_amr/README.md) |
+| applications | `shock` | `applications/shock/` | 6 | 2d/3d | [README](applications/shock/README.md) |
+| basic | `adaptive_dt` | `basic/adaptive_dt/` | 2 | 2d/3d | [README](basic/adaptive_dt/README.md) |
+| basic | `freestream` | `basic/freestream/` | 5 | 2d/3d | [README](basic/freestream/README.md) |
+| basic | `resample_cfl` | `basic/resample_cfl/` | 4 | 2d/3d | [README](basic/resample_cfl/README.md) |
+| basic | `restart` | `basic/restart/` | 3 | 2d/3d | [README](basic/restart/README.md) |
+| basic | `singlecell` | `basic/singlecell/` | 1 | 2d/3d | [README](basic/singlecell/README.md) |
+| basic | `zerocurrent` | `basic/zerocurrent/` | 1 | 2d/3d | [README](basic/zerocurrent/README.md) |
+| boundary | `bc_absorb` | `boundary/bc_absorb/` | 4 | 2d/3d | [README](boundary/bc_absorb/README.md) |
+| boundary | `bc_discontinuity` | `boundary/bc_discontinuity/` | 2 | 2d/3d | [README](boundary/bc_discontinuity/README.md) |
+| boundary | `bc_inflow` | `boundary/bc_inflow/` | 1 | 2d/3d | [README](boundary/bc_inflow/README.md) |
+| boundary | `bc_outflow` | `boundary/bc_outflow/` | 1 | 2d/3d | [README](boundary/bc_outflow/README.md) |
+| boundary | `bc_reflecting` | `boundary/bc_reflecting/` | 6 | 2d/3d | [README](boundary/bc_reflecting/README.md) |
+| boundary | `bc_wave` | `boundary/bc_wave/` | 9 | 2d/3d | [README](boundary/bc_wave/README.md) |
+| boundary | `openboundary` | `boundary/openboundary/` | 2 | 2d | [README](boundary/openboundary/README.md) |
+| hybrid | `electron_pressure` | `hybrid/electron_pressure/` | 14 | 2d/3d | [README](hybrid/electron_pressure/README.md) |
+| hybrid | `hybrid_upwind` | `hybrid/hybrid_upwind/` | 7 | 2d/3d | [README](hybrid/hybrid_upwind/README.md) |
+| hybrid | `hyper_resistivity` | `hybrid/hyper_resistivity/` | 2 | 2d/3d | [README](hybrid/hyper_resistivity/README.md) |
+| instability | `beam` | `instability/beam/` | 5 | 2d/3d | [README](instability/beam/README.md) |
+| instability | `counterstream` | `instability/counterstream/` | 1 | 2d/3d | [README](instability/counterstream/README.md) |
+| instability | `pcai` | `instability/pcai/` | 1 | 2d/3d | [README](instability/pcai/README.md) |
+| particle_tracker | `particle_tracker` | `particle_tracker/` | 4 | 3d | [README](particle_tracker/README.md) |
+| planetary | `body` | `planetary/body/` | 13 | 2d | [README](planetary/body/README.md) |
+| planetary | `body_rarefaction` | `planetary/body_rarefaction/` | 4 | 2d | [README](planetary/body_rarefaction/README.md) |
+| planetary | `bodyreservoir` | `planetary/bodyreservoir/` | 2 | 2d/3d | [README](planetary/bodyreservoir/README.md) |
+| planetary | `coil_field` | `planetary/coil_field/` | 5 | 2d/3d | [README](planetary/coil_field/README.md) |
+| planetary | `intrinsic_field` | `planetary/intrinsic_field/` | 8 | 2d/3d | [README](planetary/intrinsic_field/README.md) |
+| planetary | `ionosphereemission` | `planetary/ionosphereemission/` | 2 | 3d | [README](planetary/ionosphereemission/README.md) |
+| planetary | `mi` | `planetary/mi/` | 1 | 3d | [README](planetary/mi/README.md) |
+| sources | `exosphere` | `sources/exosphere/` | 7 | 3d | [README](sources/exosphere/README.md) |
+| sources | `reactions` | `sources/reactions/` | 9 | 3d | [README](sources/reactions/README.md) |
+| waves | `iaw` | `waves/iaw/` | 2 | 2d/3d | [README](waves/iaw/README.md) |
+| waves | `langmuir` | `waves/langmuir/` | 6 | 2d/3d | [README](waves/langmuir/README.md) |
+| waves | `lightwave` | `waves/lightwave/` | 2 | 3d | [README](waves/lightwave/README.md) |
+| waves | `whistler` | `waves/whistler/` | 11 | 2d/3d | [README](waves/whistler/README.md) |
+| performance | `performance` | `performance/` | 5 | 3d | — (see `scripts/validate_performance.py`) |
 
 ### Ionization Parameter Commands
 
@@ -150,6 +171,21 @@ python3 tests/validate_tests.py --test=beam
 python3 tests/validate_tests.py --test beam
 python3 tests/validate_tests.py --test=constantppv,wave_amr_3d.hybrid,dynamic_amr
 
+# Run all families in a logical group:
+python3 tests/validate_tests.py --group=basic
+
+# Run a named suite (regression, verification, benchmark, all):
+python3 tests/validate_tests.py -n 2 -j 2 --suite regression --require-log-ref
+python3 tests/validate_tests.py -n 2 -j 2 --suite all --require-log-ref
+
+# Inspect suite selection or validate all test.toml manifests and .ref files:
+python3 tests/validate_tests.py --list --suite regression
+python3 tests/validate_tests.py --check-catalog
+
+# Generate or skip .ref log baselines (use --strict in CI when skipping .ref):
+python3 tests/validate_tests.py -n 2 --test=singlecell --update-log-ref
+python3 tests/validate_tests.py -n 2 --omp-threads 2 --strict --no-log-ref
+
 # Run with N MPI processes:
 python3 tests/validate_tests.py -n 2
 python3 tests/validate_tests.py --nprocs 2
@@ -173,23 +209,29 @@ python3 tests/validate_tests.py --summary-file my_summary.md --summary-title "My
 # Show detailed per-check diagnostics (energy numbers, ratios, etc.):
 python3 tests/validate_tests.py --verbose
 python3 tests/validate_tests.py -v
+
+# Run unit and integration tests for the test framework itself:
+python3 -m unittest discover -s tests/runner_tests -v
 ```
 
 The runner itself needs only the Python standard library. Some validators
 (e.g. `reconnection`, `reconnection_amr`, `langmuir`, `amr_equilibrium`,
 `wave_amr_3d`, and the expensive `beam.instability` and `iaw.landau`) also need
-numpy; without it those tests are reported as SKIPPED ("needs the Python
-package 'numpy'") and the rest run normally. The CI installs numpy, so there
-every test is validated.
+`numpy`; in default local runs without `numpy`, those tests are reported as
+SKIPPED ("needs the Python package 'numpy'") and the rest run normally. Under
+strict mode (`--strict`, or implicitly with `--require-log-ref` /
+`--update-log-ref`), missing Python dependencies, unexpected skips, or zero
+executed tests fail the run instead of being skipped. The CI installs `numpy`
+and runs in strict mode, so every test is validated.
 
 When `-n 1` (or the flag is omitted), the executable is invoked directly as
 `./FLEKS.exe` without `mpirun`. When `-n N` with `N > 1`, it uses
 `mpirun -n N ./FLEKS.exe` (or `mpirun --bind-to none -n N` when
 `--omp-threads > 1` so OpenMP threads are not pinned to one core).
 
-The `--test NAME` (or `--test=NAME`) option selects a single test to run from
-the available test subdirectories (`beam`, `photoionization`, `electronimpact`,
-`chargeexchange`, ...), or a specific variant such as `--test=reconnection.forcefree`.
+The `--test NAME` (or `--test=NAME`) option selects a single test family from
+the available families (`beam`, `singlecell`, `whistler`, `exosphere`,
+`reactions`, ...), or a specific variant such as `--test=reconnection.forcefree`.
 If the given name does not match any test, the script exits with an error listing
 the available tests. When the flag is omitted, all standard tests are run (the default behavior).
 The flag may be combined with `-n`/`--nprocs`.
@@ -214,10 +256,10 @@ python3 tests/validate_tests.py --include-expensive
 
 ```bash
 # Absolute targets (a quick local check):
-python3 tests/validate_performance.py
+python3 tests/scripts/validate_performance.py
 
 # Against a reference build on the same machine (what the CI does):
-python3 tests/validate_performance.py --exe bin/FLEKS.exe \
+python3 tests/scripts/validate_performance.py --exe bin/FLEKS.exe \
     --base-exe /path/to/FLEKS_master.exe --base-decks /path/to/master/tests/performance
 ```
 
@@ -248,16 +290,16 @@ per `BL_PROFILE` region, and the FLEKS load-balance report gives process RSS.
 Two scripts capture and compare them — timings are not compared:
 
 ```bash
-python3 tests/capture_memory.py --out mine.json                # step 1: your tree
-python3 tests/capture_memory.py --out base.json --ref master   # step 1: reference
-python3 tests/compare_memory.py base.json mine.json            # step 2: compare
+python3 tests/scripts/capture_memory.py --out mine.json                # step 1: your tree
+python3 tests/scripts/capture_memory.py --out base.json --ref master   # step 1: reference
+python3 tests/scripts/compare_memory.py base.json mine.json            # step 2: compare
 ```
 
 `compare_memory.py` prints a table and exits non-zero on a regression. Run
 either script with `--help` for the options; the ones worth knowing are
-`capture_memory.py --list` (which decks are captured — beam,
-performance.hybrid, reconnection.fadeev_pic, shock and 2-rank beam, ~25 s in
-total), `--timeout` (per-test wall-clock limit, 900 s by default: a deck that
+`capture_memory.py --list` (which decks are captured — `beam.implicit`,
+`performance.hybrid`, `reconnection.fadeev_pic`, `shock.implicit` and 2-rank
+`beam.implicit`, ~25 s in total), `--timeout` (per-test wall-clock limit, 900 s by default: a deck that
 diverges into an endless loop is killed and recorded as an error instead of
 hanging the job), and `--verify`, which reports how reproducible memory is on
 your machine and is what `--rss-tol` should be tuned from. The report
@@ -287,8 +329,8 @@ Two notes:
 To inspect a single run report outside the regression workflow:
 
 ```bash
-python3 tests/profiler.py prof.txt --top 10          # timing + arena memory
-python3 tests/profiler.py run.log --load-balance     # RSS series
+python3 tests/scripts/profiler.py prof.txt --top 10          # timing + arena memory
+python3 tests/scripts/profiler.py run.log --load-balance     # RSS series
 ```
 
 ### PARAM Validity Check (CI)
@@ -300,7 +342,7 @@ standalone mode:
 ```bash
 # From the FLEKS root of an SWMF tree (the ../.. path is the SWMF share/):
 ../../share/Scripts/CheckParam.pl -S -p=double -s=nDim:3 -x=PARAM.XML \
-    tests/<name>/PARAM.in
+    tests/<group>/<family>/PARAM.in
 ```
 
 `CheckParam.pl` is *positional*: every documented parameter of a command that
@@ -327,3 +369,132 @@ The step fails only on reported errors, not on the exit status: `param_error()`
 sets the status even while its message is suppressed, which happens for every
 multi-part `strings` parameter, e.g. the `plotString` of `#SAVEPLOT`. SWMF's
 `Scripts/TestParam.pl` judges `CheckParam.pl` by its output too.
+
+## Suites, Dimension Splitting, Capping, and `.ref` Baselines
+
+### Named suites
+
+| Suite | Selection | Checks | Typical trigger |
+| :--- | :--- | :--- | :--- |
+| `default` (no `--suite`) | All non-benchmark cases compatible with active build, uncapped | Physics validators + optional `.ref` checks | Local dev |
+| `regression` | `--split-by-dim` (1-cell decks on 2D, 3D decks + `smoke_3d` on 3D); slow cases capped at 50 steps (`max_steps`) | Mandatory `.ref` comparison (`--require-log-ref`); uncapped cases keep full physics validators | PR CI |
+| `verification` | All compatible non-benchmark cases at full length | Full physics validators + full-length `.ref` | Local / manual |
+| `benchmark` | Long research benchmarks at full length | Reviewed `.ref` + physics validators | Nightly / manual |
+| `all` | Union of `verification` and `benchmark` at full length | Full-length checks + `.ref` | Nightly CI |
+
+### Reviewing `.ref` diffs and diagnosing numerical differences
+
+- Each `reference/*.ref` file has **exactly two lines**: the native diagnostic log header and the final nonblank row (verified against the driver's `FLEKS_FINAL_STATE` cycle and time).
+- Default comparison tolerances are `rtol = 1e-6`, `atol = 1e-12` (with category scale floors computed from reference values only for energies, face fluxes, body charges, and PT momenta), and exact integer matching (`count_atol = 0`) for `nStep` and particle/body counts.
+- On failure, the runner prints the exact case, dimension, profile, stream, column, expected value, actual value, error, and limit. Only relax per-case tolerances (`rtol`, `atol`, `count_atol`, `count_rtol` in `test.toml`) after investigating the physical/numerical cause across platforms.
+
+## Adding a New Test
+
+### 1. Choose location and files
+
+- **Adding a variant to an existing family:** add `PARAM.in.<variant>` inside `tests/<group>/<family>/` and add a `[cases.<variant>]` entry to its `test.toml`.
+- **Creating a new family:** create `tests/<group>/<family>/` under one of the 10 valid groups (`basic`, `waves`, `instability`, `hybrid`, `amr`, `boundary`, `sources`, `planetary`, `particle_tracker`, `applications`) containing:
+  - `PARAM.in` (maps to variant token `full`) and/or `PARAM.in.<variant>` decks,
+  - `test.toml` manifest,
+  - `README.md` describing the physics setup and expected behavior,
+  - `reference/*.ref` baselines (generated by the runner in step 5),
+  - `validate.py` (optional; see step 3).
+
+### 2. Declare the family and cases in `test.toml`
+
+Every deck in the directory must have a matching `[cases.<variant>]` entry. Family-level keys act as defaults and can be overridden per case:
+
+```toml
+group = "waves"          # required; one of the 10 valid groups
+dim = "both"             # "2d", "3d", or "both" (default: "both")
+requires = []            # optional build features: "amr", "exo", "mi"
+
+[cases.full]
+description = "Short summary of what PARAM.in tests"
+
+[cases.hybrid]
+description = "Hybrid variant (PARAM.in.hybrid)"
+slow = true              # cap at max_steps (default 50) in --suite regression
+max_steps = 50           # optional cap override
+smoke_3d = false         # set true to also run a 2D-home case in 3D PR regression
+```
+
+Other supported case/family keys: `exclude_dim` (`["2d"]` or `["3d"]`), `streams` (`["pic"]`, `["pt"]`, or both), `postproc` (`true`/`false`), `cap_eligible` (`true`/`false`), `benchmark` (`true` for long nightly-only decks), and tolerance overrides (`rtol`, `atol`, `count_atol`, `count_rtol`).
+
+Dimension-routing and capping guidelines:
+
+- Build constraints (`dim`, `exclude_dim`, `requires`) are honored first; otherwise `nCellZ > 1` routes to 3D and `nCellZ == 1` routes to 2D in `--suite regression` (use `smoke_3d = true` for selected 2D-home cases that should also smoke-test 3D).
+- Mark a non-benchmark deck `slow = true` only when full runtime exceeds ~5 s and first-session steps exceed `max_steps` (default `50`) without restart or multi-session dependencies.
+
+### 3. Add physics checks in `validate.py` (optional)
+
+Every case automatically gets strict two-line `.ref` log comparison. Add a `validate.py` in the family directory when you also want analytical, conservation, dispersion, or plot-file checks. The runner dynamically loads `validate.py` and invokes any of these optional hooks:
+
+- `validate_log(pic_diags, test_name) -> (bool, str)` — checks parsed PIC log diagnostics (`pic_diags` is a list of row dicts such as `[{"time": 0.0, "cycle": 0, "Etot": ...}, ...]`, parsed by `tests.scripts.logs.read_pic_log`; `test_name` is the lowercase internal base name, e.g. `"singlecell"` for `PARAM.in` or `"whistler_rk4"` for `PARAM.in.rk4`).
+- `validate_plot(test_name) -> (bool, str)` — checks postprocessed plot outputs in the active run directory.
+- `PARTICLE_TOL` — optional dict of tolerances enabling built-in test-particle log checks.
+
+Shared helpers live in `tests/scripts/`:
+
+- `tests.scripts.run_dir` (`RUN_DIR`, `set_run_dir(...)`, `plot_files(...)`, `load_first_out(...)`, `load_last_out(...)`) for reading plot frames from the active worker run directory,
+- `tests.scripts.hybrid` (`validate_hybrid`, wave/dispersion helpers),
+- `tests.scripts.validators` (`validate_frozen_field`, `validate_hybrid_energy_bounded`, `validate_ionisation_source`),
+- `tests.scripts.repo.find_repo_root` for locating the repository root without hardcoded parent depths.
+
+Minimal example `validate.py`:
+
+```python
+from tests.scripts import run_dir as _run_dir
+
+
+def validate_log(pic_diags, test_name):
+    if not pic_diags:
+        return False, f"{test_name}: empty PIC log"
+    e0 = pic_diags[0]["Etot"]
+    e1 = pic_diags[-1]["Etot"]
+    if abs(e1 - e0) > 1e-2 * abs(e0):
+        return False, f"{test_name}: energy drift {e0:.4e} -> {e1:.4e}"
+    return True, "Passed"
+
+
+def validate_plot(test_name):
+    vidx, rows = _run_dir.load_last_out()
+    if not rows or "BX" not in vidx:
+        return False, f"{test_name}: missing final plot output"
+    return True, "Passed"
+```
+
+### 4. Custom initial conditions (if needed)
+
+Initial conditions are plug-ins selected by `#TESTCASE` through `ICRegistry` (`include/InitialCondition.h`, `src/ic/RegisterAll.cpp`):
+
+- **Wave / sinusoidal setups need no C++:** use `#TESTCASE waveic` with a `#WAVEIC` block in `PARAM.in`.
+- **Dedicated setups:** subclass `InitialCondition` in `src/ic/`, register it in `src/ic/RegisterAll.cpp`, and add the `.cpp` file to `src/Makefile`.
+
+### 5. Generate `.ref` baselines and verify
+
+Generate references on **2 MPI ranks** (the standard reference rank count) and verify both the run and catalogue:
+
+```bash
+# 1. Generate full-length .ref on the current build (e.g. 3D):
+python3 tests/validate_tests.py -n 2 --test=<family>.<variant> --update-log-ref
+
+# 2. If slow = true, also generate & parity-verify the capped regression .ref:
+python3 tests/validate_tests.py -n 2 --suite regression --test=<family>.<variant> --update-log-ref
+
+# 3. Verify strict .ref comparison passes:
+python3 tests/validate_tests.py -n 2 --test=<family>.<variant> --require-log-ref
+
+# 4. Validate manifests, decks, and reference completeness:
+python3 tests/validate_tests.py --check-catalog
+```
+
+For `slow = true` cases, `--update-log-ref` with `--suite regression` automatically compares the capped final row against the matching cycle of an unmodified run before accepting the capped `.ref` (to change the cap length, edit `max_steps` in `test.toml` rather than passing `--max-slow-steps`).
+
+Note: Default local runs (`python3 tests/validate_tests.py` on 1 MPI rank or with `OMP_NUM_THREADS > 1`) skip `.ref` comparison automatically because references are generated at `-n 2` with `OMP_NUM_THREADS=1`; pass `--require-log-ref` to force `.ref` comparison.
+
+If the case supports 2D (`dim = "2d"` or `"both"`), also configure a 2D build (`./Config.pl -amrex2d -lev=2 -u=Exo && make -j4`) and repeat steps 1–4 so both 2D and 3D `.ref` baselines are present. Finally, if you added a new family, add a row to the Directory Structure table at the top of `tests/README.md`.
+
+### Retiring a test case
+
+Confirm a surviving test covers the same solver path, observable, and failure sensitivity; delete the deck, its `test.toml` entry, its `reference/*.ref` files, and any dead validator branches; then verify `python3 tests/validate_tests.py --check-catalog` passes.

@@ -1,0 +1,72 @@
+name: Standalone Nightly
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nightly-3d:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout FLEKS (for local composite actions)
+        uses: actions/checkout@v6
+
+      - name: Setup SWMF dependency tree
+        uses: ./.github/actions/setup-swmf
+        with:
+          fleks-path: SWMF/PC/FLEKS
+          fleks-cache-exclude: PC/FLEKS
+          amrex-cache-suffix: 3d
+          config-components: PC/FLEKS,GM/BATSRUS
+          verify-amrex: 'true'
+
+      - name: Build and test standalone FLEKS (3D, full suite)
+        uses: ./.github/actions/build-test-standalone
+        with:
+          amrex-dim: 3d
+          cache-key: fleks-standalone-v6
+          enable-mi: 'true'
+          suite: all
+          require-log-ref: 'true'
+          jobs: '2'
+          parallel-summary: summary_nightly_3d.md
+          summary-title: Standalone FLEKS Nightly 3D Test Results
+          post-pr-comment: 'false'
+
+  nightly-2d:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout FLEKS (for local composite actions)
+        uses: actions/checkout@v6
+
+      - name: Setup SWMF dependency tree
+        uses: ./.github/actions/setup-swmf
+        with:
+          fleks-path: SWMF/PC/FLEKS
+          fleks-cache-exclude: PC/FLEKS
+          amrex-cache-suffix: 2d
+          config-components: PC/FLEKS,GM/BATSRUS
+          verify-amrex: 'true'
+
+      - name: Build and test standalone FLEKS (2D, full suite)
+        uses: ./.github/actions/build-test-standalone
+        with:
+          amrex-dim: 2d
+          cache-key: fleks-standalone-2d-v5
+          suite: all
+          require-log-ref: 'true'
+          jobs: '2'
+          parallel-summary: summary_nightly_2d.md
+          summary-title: Standalone FLEKS Nightly 2D Test Results
+          post-pr-comment: 'false'
