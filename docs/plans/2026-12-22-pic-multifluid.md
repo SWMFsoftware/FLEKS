@@ -14,7 +14,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 **Decision.** Keep a shared Maxwell solver. Limit the first deliverable to a validated, fixed PIC–fluid interface. Start representative performance measurements (Phase 0C) and stability analysis (Phase 0A) now. Defer the nonlinear prototype comparison (Phase 0B) until a candidate passes the linear tests and has a credible cost advantage. Dynamic switching remains the long-term goal.
 
-**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Require the same discretization to pass charge continuity, field–matter work, and moving-plasma stability tests together. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. No production integrator has been selected. The converged midpoint scheme is an accuracy reference and probably misses the cost target (Section 3.5). The leading single-solve candidate is the staggered scheme with a time-centered drift current (Section 2.6), which has passed linear uniform-plasma tests only.
+**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Require the same discretization to pass charge continuity, field–matter work, and moving-plasma stability tests together. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. No production integrator has been selected. The converged midpoint scheme is an accuracy reference and probably misses the cost target (Section 3.5). The lead candidate is the staggered-pressure scheme in Section 2.6. It needs one field solve per step and has passed uniform linear tests in 1D–3D and a nonlinear 1D test. It has not been tested in current sheets, in nonlinear 2D or 3D flow, or next to PIC.
 
 ## 1. Design choices
 
@@ -161,33 +161,118 @@ Here $T$ is the linear stability polynomial of three-stage SSPRK3. It is inexpen
 
 The composition is formally second-order for smooth, resolved dynamics. Pressure and magnetic forces act at different stages, so equilibria and charge continuity need independent checks. **The centered variant above fails the drift test in Section 3.3.** Keep it as a diagnostic control. A revised one-solve scheme must account for the difference between time-integrated transport current and the current used in Ampère's law, then pass the full stability tests before nonlinear development.
 
-### 2.6 Staggered material variables as a single-solve candidate
+### 2.6 Lead candidate: a staggered-pressure scheme with one field solve
 
-PIC already stores positions half a step away from velocities. Test an analogous fluid scheme with density and pressure at half steps and velocity and E at integer steps. Advance momentum and fields from $n$ to $n+1$ using the known half-step thermodynamic state. Then advance density and pressure to $n+3/2$. This could remove the outer pressure iteration and avoid inferring pressure from a partially cancelled midpoint velocity.
+PIC pushes velocities with positions half a step away. The fluid analog evaluates pressure at the half step from known data and treats everything else in the electromagnetic step implicitly. Each step needs one linear solve for the midpoint field $\bar E$. All stored variables $(\rho,\mathbf m,\mathcal E)_s^n$, $E^n$, and $B^n$ sit at integer steps, so startup, restart, and a change of $h$ need no extra data.
 
-**Time-center the drift current.** With common drift $U_0$, the linearized current contains $q_sU_0\delta n_s$. Evaluating it with $n^{n+1/2}$ alone is unstable when drift and B are both perpendicular to the wavevector. Use the average of the integer-level densities at both ends of the step,
+**Notation.** $\mathbf G=DW^\dagger$ is the centered cell gradient with the transverse averaging of Section 2.1, where $D$ is the node-to-cell gradient. $\mathcal B=WW^\dagger B$ is the averaged magnetic field, $e=\mathcal E-|\mathbf m|^2/(2\rho)$ the internal energy, and $a_s=q_s/m_s$. Bars mark midpoint values. Species subscripts are dropped. For a mass flux $\mathbf M$ and a vector $\mathbf v$ define
 
 $$
-\tilde n=\tfrac14\left(n^{n-1/2}+2n^{n+1/2}+n^{n+3/2}\right),\qquad
-\delta J^{n+1/2}=\sum_s q_sW^\dagger\left[n_{s0}\frac{\delta u_s^n+\delta u_s^{n+1}}2+U_0\,\delta\tilde n_s\right].
+A(\mathbf M,\mathbf v)=\tfrac12[\mathbf G\cdot(\mathbf M\mathbf v)+\mathbf M\cdot\mathbf G\mathbf v-\mathbf v\,\mathbf G\cdot\mathbf M],\qquad
+\Pi(\mathbf M,\mathbf v)=A(\mathbf M,\mathbf v)+\mathbf v\,\mathbf G\cdot\mathbf M .
 $$
 
-Define charge at integer steps as $\rho_q^n=\sum_sq_s(n_s^{n-1/2}+n_s^{n+1/2})/2$. With the averaged fluxes of Section 2.1 and implicit centered advection, this current balances the change in $\rho_q$, so the scheme preserves the Gauss residual. The balance requires the initial $n^{-1/2}$ and $n^{1/2}$ to satisfy the discrete continuity equation with $u^0$. Initialize and restart them accordingly.
+$A$ approximates $\mathbf M\cdot\nabla\mathbf v$ and does no net work on $\mathbf v$. $\Pi$ is the divergence of a shared face momentum flux.
 
-The table gives the maximum $\rho(G)-1$ from [the magnetized drift test](check_magnetized_drift.py), using averaged B and the parameters of Section 2.1 with $|\Omega_e|=0.2\,\omega_{pe}$.
+**Step 1. Predict from known data.**
 
-| Density in the drift current | $\omega_{pe}h$ | 1D | 2D | 3D |
-|---|---:|---:|---:|---:|
-| $n^{n+1/2}$ | 1 | 4.8e-4 | 3.3e-4 | 9.2e-5 |
-| $n^{n+1/2}$ | 10 | 0.028 | 0.023 | 0.023 |
-| $n^{n+1/2}$ | 100 | 0.041 | 0.039 | 0.036 |
-| $\tilde n$ | 1, 10, 100 | < 1e-10 | < 1e-10 | < 1e-10 |
+$$
+p^{1/2}=p^n-\tfrac h2(\mathbf u^n\cdot\mathbf Gp^n+\gamma p^n\,\mathbf G\cdot\mathbf u^n),\qquad
+\tilde\rho=\rho^n-\tfrac h2\mathbf G\cdot\mathbf m^n .
+$$
 
-The growth in the first three rows falls as the time step is refined, so it is a time-centering error. An earlier longitudinal test without B missed it. In that test explicit second-order Adams–Bashforth advection also grew at nonzero drift, so keep the advection implicit.
+**Step 2. Solve for the midpoint.** The unknowns are $\bar E$, $\bar{\mathbf u}$, $\bar\rho$, and the mass flux $\bar{\mathbf M}$.
 
-**What remains open.** These results cover linear isentropic modes of a uniform plasma. The time-centered current depends on $n^{n+3/2}$, which depends on $u^{n+1}$ and therefore on the unknown E. Eliminating the fluid then couples E through a wider stencil than the existing `nodeMM`. Derive conservative nonlinear momentum and energy updates, check the work identity, and test nonuniform equilibria before adopting the scheme.
+$$
+\bar{\mathbf u}=\mathbf u^n-\frac{h}{2\tilde\rho}[N(\bar{\mathbf u})+\mathbf Gp^{1/2}]
++\frac{ha}2[W\bar E+\bar{\mathbf u}\times\mathcal B^n+\mathbf u^n\times(\bar{\mathcal B}-\mathcal B^n)],
+$$
 
-An implicit advection factor such as $(I+hU_0D/2)^{-1}$ is scalar for each Fourier mode but generally couples multiple cells in physical space. Compare a matrix-free action for the extra terms, an enlarged stencil, and an inner iteration that lags them. Repeat the stability tests for any lagged variant. Count extra spatial solves and MPI exchanges in the cost even if GMRES is called only once.
+$$
+N(\mathbf v)=A(\tilde\rho\mathbf u^n,\mathbf v)+A(\tilde\rho\mathbf v,\mathbf u^n)-A(\tilde\rho\mathbf u^n,\mathbf u^n),
+$$
+
+$$
+\bar{\mathbf M}=\tilde\rho\bar{\mathbf u}+\mathbf u^n(\bar\rho-\tilde\rho),\qquad
+\bar\rho=\rho^n-\tfrac h2\mathbf G\cdot\bar{\mathbf M},
+$$
+
+$$
+\bar B=B^n-\tfrac h2C\bar E,\qquad
+\bar E=E^n+\tfrac h2\Big(C^\dagger\bar B-4\pi\sum_sa_sW^\dagger\bar{\mathbf M}_s-4\pi\bar J_{PIC}\Big).
+$$
+
+These equations are linear because each product of two midpoint unknowns is linearized about time $t^n$ or $\tilde\rho$. The midpoint error of that linearization is second order in $h$.
+
+**Matrix–vector product.** Eliminating everything but $\bar E$ gives one nonsymmetric system. For a trial $E$, drop all known terms and do the following for each species.
+
+1. Form $\bar B-B^n=-\tfrac h2CE$ and average it to cells with $WW^\dagger$.
+2. Solve for $\bar{\mathbf u}$ by sweeps. Each sweep applies the local rotation $\alpha_b$ with $\mathbf b=\tfrac h2a\mathcal B^n$ and evaluates $N$ from the previous sweep.
+3. Solve for $\bar\rho$ by sweeps of the density equation and form $\bar{\mathbf M}$.
+4. Deposit $a\,W^\dagger\bar{\mathbf M}$ and add it to the field terms and the PIC product `nodeMM`$\cdot E$.
+
+Use the same fixed number of sweeps in the right-hand side, in every product, and in Step 3. GMRES then sees one fixed matrix, and the accepted current is the current it solved for. The sweeps converge at a rate of about $\tfrac h2\sum_d|u_d|/\Delta x_d$. The fluid term needs a wider stencil than `nodeMM`, so apply it without storing a matrix.
+
+**Step 3. Accept.** Let $\mathbf L=2(\bar{\mathbf u}-\mathbf u^n)+\tfrac h{\tilde\rho}[N(\bar{\mathbf u})+\mathbf Gp^{1/2}]$ be the Lorentz impulse per unit mass from Step 2. Then
+
+$$
+\rho^{n+1}=\rho^n-h\,\mathbf G\cdot\bar{\mathbf M},\qquad
+\mathbf m^{n+1}=\mathbf m^n+\bar\rho\,\mathbf L-h[\Pi(\bar{\mathbf M},\bar{\mathbf u})+\mathbf Gp^{1/2}],
+$$
+
+$$
+\mathcal E^{n+1}=\mathcal E^n+ha\,\bar{\mathbf M}\cdot W\bar E
+-h\Big[K+\bar{\mathbf u}\cdot\mathbf Gp^{1/2}+p^{1/2}\mathbf G\cdot\bar{\mathbf u}+\mathbf G\cdot\Big(\frac{e^n+e^{n+1}}2\bar{\mathbf u}\Big)\Big],
+$$
+
+with $E^{n+1}=2\bar E-E^n$ and $B^{n+1}=2\bar B-B^n$. If $\mathbf G_{ij}$ are the antisymmetric coefficients of $\mathbf G$, the kinetic energy flux divergence is
+
+$$
+K_i=\sum_j\mathbf G_{ij}\cdot(\bar{\mathbf M}_i+\bar{\mathbf M}_j)\,\tfrac14(\mathbf u_i^n\cdot\mathbf u_j^n+\mathbf u_i^{n+1}\cdot\mathbf u_j^{n+1}).
+$$
+
+The energy equation is a scalar advection solve for $e^{n+1}$, done with the same kind of sweeps. Reject the step if $\tilde\rho$, $p^{1/2}$, $\rho^{n+1}$, or $e^{n+1}$ is not positive.
+
+**Properties.**
+
+- **Charge.** The same $\bar{\mathbf M}$ updates density and enters Ampère's law, and $\mathbf G\cdot=D_EW^\dagger$. The Gauss residual is therefore preserved for any number of sweeps, up to the linear solver tolerance.
+- **Energy.** All fluid energy fluxes are shared between cells, and the work $a\bar{\mathbf M}\cdot W\bar E$ is exactly what the field loses. Total fluid plus field energy is conserved up to the solver tolerance. Time errors in kinetic energy appear as heat, so monitor the energy partition.
+- **Momentum.** Fluid momentum changes only through the Lorentz force. Total fluid plus field momentum is not exactly conserved.
+- **Time step.** Pressure is equivalent to a leapfrog variable, which requires $c_sh\|\mathbf G\|<2$ at rest, with $\|\mathbf G\|\le(\sum_d\Delta x_d^{-2})^{1/2}$. The linear tests found no limit from the plasma, cyclotron, or light-wave frequencies. Accuracy still requires resolving the modes of interest.
+- **Gyration.** Pressure is never taken from a partly cancelled midpoint velocity, so the bias in Section 2.4 does not arise.
+
+**Three choices are essential.** The linear test rejects each shortcut below.
+
+| Shortcut | Largest growth per step, $\omega_{pe}h=10$ |
+|---|---:|
+| Half-step density in the drift current | 0.028 |
+| Known $B^n$ in the fluid force | 0.052 |
+| Two transport sweeps | 9e-4 |
+| Four transport sweeps | 7e-5 |
+| Six transport sweeps | 8e-7 |
+| Transport solved, as above | < 1e-9 |
+
+These values are maxima over random wavevectors, drifts, and field directions in 1D–3D with the parameters of Section 2.1. The last row also holds at $\omega_{pe}h=1$ and 100. The PIC mass matrix rotates velocities with $B^n$. Since that lag destabilizes the fluid, run the same drift test on pure PIC before interpreting mixed runs.
+
+**Nonlinear test.** [The 1D prototype](check_staggered_scheme.py) implements these equations with one spatial dimension and three velocity components. Transport is iterated to roundoff.
+
+    python3 docs/plans/check_staggered_scheme.py
+
+| Test | Result |
+|---|---|
+| Nonlinear waves with oblique drift, 200 steps | Mass, energy, and Gauss residual change by less than 1e-14 (relative). Total momentum changes by 3e-8 |
+| Translation of a 50% neutral density variation, 100 steps | Velocity error 2e-13, pressure error 2e-10 |
+| Time refinement at fixed grid | Orders 1.91, 1.98, 2.01 |
+| Cross-field drift with noise, 2,000 steps | No growth, including a 50% density variation at constant pressure |
+| One step with $\lvert\Omega_e\rvert h=20$ | Relative pressure change 7e-10. The Section 2.4 formula predicts a midpoint error of 5.0 |
+| GMRES products at tolerance 1e-6 | 1.00–1.03 times the count with the drift terms removed from the matrix |
+
+**Limits.**
+
+- There is no dissipation or limiter. A compression at twice the ion sound speed lost positivity at the same time for both step sizes tested. Keep such regions in PIC.
+- The equal GMRES counts do not include the sweeps. Six sweeps for each of velocity and density mean roughly a dozen ghost exchanges per product unless wider ghost layers are used. Measure this cost as part of $r$ and $D$ in Section 3.5.
+- The nonlinear test is one-dimensional and has no PIC region. The 2D and 3D evidence is linear and uniform.
+- Differential electron–ion drift, current sheets, magnetic force balance, wave dispersion, preconditioning, and the coupling to PIC charge at an interface are untested.
 
 ## 3. Stability, accuracy, and computational cost
 
@@ -338,7 +423,7 @@ Overhead $D$ and a smaller fluid region both shrink an already limited gain. **P
 | $E^n$ | 1e-10 | 11–12 | 13–19 |
 | Previous pass | 1e-10 | 11–12 | 5.6–7.6 |
 
-The counts exclude rebuilding the fluid matrix, transport, and communication. The test has no preconditioner, so FLEKS ratios may differ. Even with warm starts, simple outer iteration exceeds the limits above. Treat converged midpoint as the accuracy reference and do not plan production around it unless a coupled preconditioner or an accelerated iteration brings $r$ below the limit.
+The counts exclude rebuilding the fluid matrix, transport, and communication. The test has no preconditioner, so FLEKS ratios may differ. Even with warm starts, simple outer iteration exceeds the limits above. Treat converged midpoint as the accuracy reference and do not plan production around it unless a coupled preconditioner or an accelerated iteration brings $r$ below the limit. The scheme in Section 2.6 needs one solve with nearly the same number of products as the local mass matrix, so $r$ close to one is plausible. Its transport sweeps are extra and must be timed on the target hardware.
 
 #### Memory budget
 
@@ -461,13 +546,13 @@ Run upstream PPC reductions by factors of 2, 5, and 10 where feasible. Measure c
 
 ### Phase 0A — Verify the coupled discretization (open)
 
-Use the failures in Sections 3.2, 3.3, 3.6, and 3.7 as regression controls. Keep the averaged-B centered midpoint as the reference. Make the staggered scheme with the time-centered drift current the lead candidate, and settle its solver stencil, work identity, and nonuniform equilibria first. If the grid placement prevents compatible coupling, compare nodal control volumes and subcell quadrature. Reevaluate pass counts for each new operator. Require stable physical modes, convergent iterations where needed, consistent work, and compatible charge transport on the same update.
+Use the failures in Sections 3.2, 3.3, 3.6, and 3.7 as regression controls. Keep the averaged-B centered midpoint as the reference. Make the staggered-pressure scheme of Section 2.6 the lead candidate. Its solver structure, work identity, and one constant-pressure drifting equilibrium are done. Test differential drift, magnetic force balance, and low-frequency phase speeds next, and run the drift test on pure PIC. If the grid placement prevents compatible coupling, compare nodal control volumes and subcell quadrature. Reevaluate pass counts for each new operator. Require stable physical modes, convergent iterations where needed, consistent work, and compatible charge transport on the same update.
 
 Random drift, field, and propagation directions are now covered in 1D–3D for uniform common drift. Rerun that test whenever an operator changes. Extend it to differential electron–ion drift in a consistent equilibrium. Check strong-field limits and phase errors on low-frequency branches. Use a periodic variable-density equilibrium with constant pressure and zero flow to test the assembled linear operator where independent Fourier modes no longer apply. Compare growth to the linearized physical model and a time-refined solution. Reject unexplained growth in stable equilibria even when the total CFL is below 0.4.
 
 ### Phase 0B — Compare nonlinear prototypes after 0A and 0C
 
-Build a standalone finite-volume prototype with one spatial dimension and three velocity components. Compare the three pressure treatments in Section 2.4. Use averaged-B converged midpoint only within its verified range. Check it against time and space refinement. Admit a revised single-solve candidate only after it passes Phase 0A. Use identical initial states, grids, physical durations, and error budgets. Test uniform-field gyromotion, nonuniform rotation, neutral density advection, warm longitudinal waves, low-frequency ion acoustic waves, and whistlers. Then test oblique waves in two dimensions, Harris equilibrium, and Nyquist noise.
+Build a standalone finite-volume prototype with one spatial dimension and three velocity components. Compare the three pressure treatments in Section 2.4. Use averaged-B converged midpoint only within its verified range. Check it against time and space refinement. Start from [the Section 2.6 prototype](check_staggered_scheme.py) and carry it forward only after it passes the remaining Phase 0A tests. Use identical initial states, grids, physical durations, and error budgets. Test uniform-field gyromotion, nonuniform rotation, neutral density advection, warm longitudinal waves, low-frequency ion acoustic waves, and whistlers. Then test oblique waves in two dimensions, Harris equilibrium, and Nyquist noise.
 
 - Refine time and space independently at three or more resolutions. Target an asymptotic order of at least 1.8 for smooth solutions and less than 2% phase-speed error on the low-frequency branches of interest.
 - Compare fast-mode frequency times step size of 0.1, 1, 10, and 100 over equal physical durations. Exclude parameter ranges that fail. Check low-pressure errors. Separate errors reduced by tighter solver tolerances from discretization errors that require mesh or time refinement.

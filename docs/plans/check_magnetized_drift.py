@@ -123,6 +123,72 @@ def staggered_gauss(k, wp):
     return row
 
 
+def staggered_step(k, drift, b0, wp, sweeps=0, implicit_b=True, sound=SOUND):
+    """One step of the full five-moment scheme of Section 2.6.
+
+    State: (rho, m, total energy) per species, E, B, all at integer levels.
+    Quantities at the midpoint are affine in the unknown midpoint E and are
+    stored as (known, response) pairs. sweeps = 0 solves transport exactly.
+    implicit_b = False replaces the midpoint B in the force by B^n.
+    """
+    gamma = 5 / 3
+    w, grad = symbols(k)
+    div = 1j * w * grad[None, :]
+    curl = 1j * cross(grad)
+    x = (div @ drift)[0]
+    u0 = drift[:, None]
+    b0 = 0.2 * b0 / np.linalg.norm(b0)
+    eye, eye3 = np.eye(16, dtype=complex), np.eye(3)
+    e, b = eye[10:13], eye[13:16]
+    source, matrix, fluid = 0, 0, []
+    for j, sign, mass in [(0, -1.0, 1.0), (5, 1.0, MASS_RATIO)]:
+        a, p0 = sign * wp / mass, sound**2 / gamma
+        rho, m, energy = eye[j : j + 1], eye[j + 1 : j + 4], eye[j + 4 : j + 5]
+        u = (m - u0 @ rho) / mass
+        p = (gamma - 1) * (energy - drift[None] @ m + drift @ drift / 2 * rho)
+        p_half = p - (x * p + gamma * p0 * div @ u) / 2
+        push = a * w * w * cross(drift)
+        rhs = (
+            u + (push @ b - div.T @ p_half / mass) / 2,
+            (a * w * eye3 - implicit_b * push @ curl / 2) / 2,
+        )
+        turn = eye3 + a * cross(b0) / 2
+        ub, rb = [], []
+        for part, start in zip(rhs, (u, 0 * eye3)):
+            if sweeps == 0:
+                v = np.linalg.solve(turn + x / 2 * eye3, part)
+            else:
+                v = start
+                for _ in range(sweeps):
+                    v = np.linalg.solve(turn, part - x / 2 * v)
+            ub.append(v)
+        for v, old in zip(ub, (rho, 0 * div)):
+            known = old - mass * div @ v / 2
+            if sweeps == 0:
+                n = known / (1 + x / 2)
+            else:
+                n = old - div @ m / 2 if old is rho else old
+                for _ in range(sweeps):
+                    n = known - x / 2 * n
+            rb.append(n)
+        flux = [mass * v + u0 @ n for v, n in zip(ub, rb)]
+        source = source + a * w * flux[0]
+        matrix = matrix + a * w * flux[1]
+        fluid.append((j, mass, p0, rho, u, p, ub, flux))
+    left = eye3 + LIGHT**2 / 4 * curl @ curl + matrix / 2
+    mid = np.linalg.solve(left, e + (LIGHT**2 * curl @ b - source) / 2)
+    new = np.zeros((16, 16), complex)
+    for j, mass, p0, rho, u, p, ub, flux in fluid:
+        v, f = (part[0] + part[1] @ mid for part in (ub, flux))
+        rho1 = rho - div @ f
+        m1 = mass * (2 * v - u) + u0 @ rho1
+        p1 = (p * (1 - x / 2) - gamma * p0 * div @ v) / (1 + x / 2)
+        new[j], new[j + 1 : j + 4] = rho1, m1
+        new[j + 4] = p1 / (gamma - 1) + drift[None] @ m1 - drift @ drift / 2 * rho1
+    new[10:13], new[13:16] = 2 * mid - e, b - curl @ mid
+    return new
+
+
 def radius(g):
     return np.max(np.abs(np.linalg.eigvals(g)))
 
@@ -217,7 +283,40 @@ def check_staggered():
             assert centered or rates[-1] < rates[0] / 4
 
 
+def check_full_scheme():
+    print("\nFull five-moment staggered scheme, max spectral radius - 1")
+    cases = {
+        "transport solved": {},
+        "transport, 2 sweeps": dict(sweeps=2),
+        "transport, 4 sweeps": dict(sweeps=4),
+        "transport, 6 sweeps": dict(sweeps=6),
+        "B^n in the force": dict(implicit_b=False),
+    }
+    for name, kw in cases.items():
+        row = [
+            max(
+                radius(staggered_step(k, u, b, wp, **kw))
+                for k, u, b in samples(dim, 300)
+            )
+            - 1
+            for dim in [1, 2, 3]
+            for wp in [1.0, 10.0, 100.0]
+        ]
+        print(f"  {name:20}", " ".join(f"{g:.1e}" for g in row))
+        if not kw:
+            assert max(row) < 1e-9
+        elif "implicit_b" in kw:
+            assert min(row) > 1e-5
+    print("  columns: 1D, 2D, 3D, each at omega_pe*h = 1, 10, 100")
+    k, b0 = np.array([np.pi / 2, 0, 0]), np.array([1.0, 0, 0])
+    for sound in [1.9, 2.1]:
+        growth = radius(staggered_step(k, 0 * b0, b0, 10.0, sound=sound)) - 1
+        print(f"  rest, c_s*h/dx={sound}: {growth:.1e}")
+        assert (growth > 1e-3) == (sound > 2)
+
+
 if __name__ == "__main__":
     check_equivalence()
     check_midpoint()
     check_staggered()
+    check_full_scheme()
