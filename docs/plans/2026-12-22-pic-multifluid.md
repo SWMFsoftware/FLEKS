@@ -14,7 +14,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 **Decision.** Keep a shared Maxwell solver. Limit the first deliverable to a validated, fixed PIC–fluid interface. Start representative performance measurements (Phase 0C) and stability analysis (Phase 0A) now. Defer the nonlinear prototype comparison (Phase 0B) until a candidate passes the linear tests and has a credible cost advantage. Dynamic switching remains the long-term goal.
 
-**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Require the same discretization to pass charge continuity, field–matter work, and moving-plasma stability tests together. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. No production integrator has been selected.
+**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Require the same discretization to pass charge continuity, field–matter work, and moving-plasma stability tests together. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. No production integrator has been selected. The converged midpoint scheme is an accuracy reference and probably misses the cost target (Section 3.5). The leading single-solve candidate is the staggered scheme with a time-centered drift current (Section 2.6), which has passed linear uniform-plasma tests only.
 
 ## 1. Design choices
 
@@ -55,7 +55,19 @@ $$
 F_n(U)=(m_n,\ \mathbf m u_n+p\mathbf n,\ (\mathcal E+p)u_n).
 $$
 
-For smooth waves, average the two adjacent cell-centered physical fluxes and set $L(U)=-\mathrm{div}_{FV}F$. This gives second-order spatial accuracy without high-frequency damping. Use it first because its Fourier symbol separates field coupling errors from numerical viscosity. It leaves grid-scale modes undamped, so a successful smooth-wave test alone cannot qualify it for interface runs.
+For smooth waves, average the two adjacent cell-centered physical fluxes. In 2D and 3D, then average each face flux with weights $[1,2,1]/4$ along every active transverse direction. Apply this to the mass, momentum, and energy fluxes, including pressure and pressure work, and set $L(U)=-\mathrm{div}_{FV}F$. The averaged flux is still shared by the two neighboring cells, so the update stays conservative. This gives second-order spatial accuracy without high-frequency damping. Use it first because its Fourier symbol separates field coupling errors from numerical viscosity. It leaves grid-scale modes undamped, so a successful smooth-wave test alone cannot qualify it for interface runs.
+
+**The transverse average is required.** Without it, the divergence that moves charge differs from the divergence of the nodal current in Ampère's law. The table shows the maximum $\rho(G)-1$ for the converged midpoint update over 1,000 random wavevectors, drift directions, and field directions with $|U_0|h/\Delta x=0.3$, $c_{s,e}h/\Delta x=0.1$, $ch/\Delta x=10$, $\omega_{pe}h=10$, and $|\Omega_e|h=2$. There is no GL correction, which might reduce the growth but should not be needed for stability.
+
+| Fluid operators | 1D | 2D | 3D |
+|---|---:|---:|---:|
+| Raw B, averaged flux | 0.0035 | 0.0083 | 0.020 |
+| Averaged B, plain face flux | < 1e-10 | 0.38 | 0.49 |
+| Averaged B, averaged flux | < 1e-10 | < 1e-10 | < 1e-10 |
+
+With plain fluxes, 2D modes with at least eight cells per wavelength along each axis still grow by up to 0.065 per step. Section 3.6 explains why the last row is stable. Reproduce the table with [the magnetized drift test](check_magnetized_drift.py).
+
+    python3 docs/plans/check_magnetized_drift.py
 
 **No dissipative fallback is qualified yet.** Keep steep gradients inside PIC for the first comparison. Monotonized central (MC) reconstruction limits slopes near extrema, and local Rusanov dissipation uses the larger of the two values of $|u_n|+\sqrt{\gamma p/\rho}$ without a full characteristic decomposition. These are useful properties near sharp gradients. However, the unlimited MUSCL–Rusanov variant fails the moving-plasma tests in Section 3.7. Test the nonlinear limiter and any first-order fallback separately, including cells where the stencil changes. Reject and count steps with nonpositive density or pressure. Never reset energy silently.
 
@@ -153,9 +165,29 @@ The composition is formally second-order for smooth, resolved dynamics. Pressure
 
 PIC already stores positions half a step away from velocities. Test an analogous fluid scheme with density and pressure at half steps and velocity and E at integer steps. Advance momentum and fields from $n$ to $n+1$ using the known half-step thermodynamic state. Then advance density and pressure to $n+3/2$. This could remove the outer pressure iteration and avoid inferring pressure from a partially cancelled midpoint velocity.
 
-In a preliminary longitudinal Fourier test, implicit centered advection produced spectral radii consistent with unity at common speeds 0, 0.1, and 0.3 for $\omega_{pe}h=0.1,1,10,100$. Explicit second-order Adams–Bashforth advection exhibited growth at nonzero drift. This is a limited screen. Derive conservative momentum and energy transfers, specify the charge time level, and test magnetized drift before adopting the scheme.
+**Time-center the drift current.** With common drift $U_0$, the linearized current contains $q_sU_0\delta n_s$. Evaluating it with $n^{n+1/2}$ alone is unstable when drift and B are both perpendicular to the wavevector. Use the average of the integer-level densities at both ends of the step,
 
-An implicit advection factor such as $(I+hU_0D/2)^{-1}$ is scalar for each Fourier mode but generally couples multiple cells in physical space. Determine whether eliminating the fluid unknowns still permits the existing local mass-matrix stencil. Count extra spatial solves and MPI exchanges in the cost even if GMRES is called only once.
+$$
+\tilde n=\tfrac14\left(n^{n-1/2}+2n^{n+1/2}+n^{n+3/2}\right),\qquad
+\delta J^{n+1/2}=\sum_s q_sW^\dagger\left[n_{s0}\frac{\delta u_s^n+\delta u_s^{n+1}}2+U_0\,\delta\tilde n_s\right].
+$$
+
+Define charge at integer steps as $\rho_q^n=\sum_sq_s(n_s^{n-1/2}+n_s^{n+1/2})/2$. With the averaged fluxes of Section 2.1 and implicit centered advection, this current balances the change in $\rho_q$, so the scheme preserves the Gauss residual. The balance requires the initial $n^{-1/2}$ and $n^{1/2}$ to satisfy the discrete continuity equation with $u^0$. Initialize and restart them accordingly.
+
+The table gives the maximum $\rho(G)-1$ from [the magnetized drift test](check_magnetized_drift.py), using averaged B and the parameters of Section 2.1 with $|\Omega_e|=0.2\,\omega_{pe}$.
+
+| Density in the drift current | $\omega_{pe}h$ | 1D | 2D | 3D |
+|---|---:|---:|---:|---:|
+| $n^{n+1/2}$ | 1 | 4.8e-4 | 3.3e-4 | 9.2e-5 |
+| $n^{n+1/2}$ | 10 | 0.028 | 0.023 | 0.023 |
+| $n^{n+1/2}$ | 100 | 0.041 | 0.039 | 0.036 |
+| $\tilde n$ | 1, 10, 100 | < 1e-10 | < 1e-10 | < 1e-10 |
+
+The growth in the first three rows falls as the time step is refined, so it is a time-centering error. An earlier longitudinal test without B missed it. In that test explicit second-order Adams–Bashforth advection also grew at nonzero drift, so keep the advection implicit.
+
+**What remains open.** These results cover linear isentropic modes of a uniform plasma. The time-centered current depends on $n^{n+3/2}$, which depends on $u^{n+1}$ and therefore on the unknown E. Eliminating the fluid then couples E through a wider stencil than the existing `nodeMM`. Derive conservative nonlinear momentum and energy updates, check the work identity, and test nonuniform equilibria before adopting the scheme.
+
+An implicit advection factor such as $(I+hU_0D/2)^{-1}$ is scalar for each Fourier mode but generally couples multiple cells in physical space. Compare a matrix-free action for the extra terms, an enlarged stencil, and an inner iteration that lags them. Repeat the stability tests for any lagged variant. Count extra spatial solves and MPI exchanges in the cost even if GMRES is called only once.
 
 ## 3. Stability, accuracy, and computational cost
 
@@ -193,7 +225,7 @@ $$
 
 Two iterations are second-order accurate but amplify every nonzero acoustic mode because $|G_2|^2=1+x^4/4$. Three iterations give $|G_3|^2=1-x^4/4+x^6/16$, which does not grow for $|x|\le2$. This scalar argument does not extend to noncommuting magnetized operators.
 
-The resting scan used the local NumPy script below. Both original analysis scripts in Sections 3.2–3.3 are currently untracked. Include them in the repository before relying on these commands in a fresh checkout. Appendix A is self-contained.
+The resting scan used the local NumPy script below.
 
     python3 docs/plans/check_multifluid.py
 
@@ -260,6 +292,7 @@ r < \frac{h_{\rm mix}/h_{\rm PIC}-fP-O-D}{F}.
 $$
 
 Measure $r$ with warm starts and preconditioner setup included. If the bound fails, try caching fixed PIC contributions or preconditioning the coupled equations. Any cheaper integrator must pass the accuracy and stability checks again.
+
 #### Comparison with reduced particles per cell
 
 The November laptop runs spent 21.06–27.95% of elapsed time in the inclusive electric-field update. This includes more than GMRES. Use these quasi-1D figures to illustrate sensitivity and measure production costs separately.
@@ -275,6 +308,38 @@ Assume $P=0.73$, $F=0.27$, $O=D=0$, equal steps, and 90% of original particle wo
 
 The mixed solver beats this reduced-PPC case only if $r<(0.4744-0.073)/0.27\approx1.49$ under these assumptions. This motivates a target of **one effective global field update per step**. If reduced PPC fails the noise or heating criteria, compare against the fastest PIC configuration that passes. Compare actual simulated time per wall second. Fluid acoustic CFL and PIC thermal CFL use different velocities and dimensional factors, so their nominal values do not determine the step ratio.
 
+More generally, let the PIC region retain a fraction $f$ of the particle work and let the alternative reduce PPC by a factor $\kappa$ elsewhere. At equal steps the mixed solver wins only if
+
+$$
+r+\frac DF<1+\frac{(1-f)P}{\kappa F}.
+$$
+
+The table keeps $P=0.73$, $F=0.27$, $O=D=0$ and gives the mixed solver its best case, $r=1$.
+
+| PIC fraction $f$ | PPC reduction $\kappa$ | Speedup, reduced PPC | Speedup, mixed | Extra gain | Largest $r+D/F$ |
+|---:|---:|---:|---:|---:|---:|
+| 0.1 | 5 | 2.11× | 2.92× | 1.38× | 1.49 |
+| 0.1 | 10 | 2.45× | 2.92× | 1.19× | 1.24 |
+| 0.5 | 5 | 1.41× | 1.57× | 1.11× | 1.27 |
+| 0.5 | 10 | 1.49× | 1.57× | 1.06× | 1.14 |
+
+Overhead $D$ and a smaller fluid region both shrink an already limited gain. **Proposed threshold.** Continue past Phase 0C only if the projected speedup over the fastest acceptable alternative is at least 1.3× with $D$ included. Under these assumptions, an acceptable tenfold PPC reduction would end the project.
+
+#### Cost of outer passes
+
+[The pass-cost test](check_pass_cost.py) counts GMRES matrix–vector products for the centered midpoint scheme with averaged B in a linear 1D problem with 50% density variation. The baseline is one solve at relative tolerance $10^{-6}$. The ranges cover four combinations of $\omega_{pe}h$ from 1 to 30 and $ch/\Delta x$ of 3 or 10.
+
+    python3 docs/plans/check_pass_cost.py
+
+| Initial guess for each pass | Tolerance | Passes | Equivalent field solves $r$ |
+|---|---:|---:|---:|
+| $E^n$ | 1e-6 | 7–8 | 7.0–8.0 |
+| Previous pass | 1e-6 | 7–8 | 2.5–3.0 |
+| $E^n$ | 1e-10 | 11–12 | 13–19 |
+| Previous pass | 1e-10 | 11–12 | 5.6–7.6 |
+
+The counts exclude rebuilding the fluid matrix, transport, and communication. The test has no preconditioner, so FLEKS ratios may differ. Even with warm starts, simple outer iteration exceeds the limits above. Treat converged midpoint as the accuracy reference and do not plan production around it unless a coupled preconditioner or an accelerated iteration brings $r$ below the limit.
+
 #### Memory budget
 
 In a 3D double-precision build, [the nodeMM layout](../../include/Array1D.h#L91) uses $243\times8=1{,}944$ bytes per allocated node. This allocation survives a switch to fluid in the baseline design. At an illustrative 72 bytes per particle, two species with 64 PPC each require 9,216 bytes per cell for particle records alone. At eight PPC each they require 1,152 bytes. Measure the actual particle record size and allocated capacity, including spare capacity after conversion.
@@ -288,6 +353,8 @@ At rest the linearized magnetic force contains $\delta u\times B_0$. With drift 
 Use wavevector along x, drift along y, background B along z, and $E_0=-U_0\times B_0$ in normalized units. For the scaled test in Appendix A, $U_0h/\Delta x=0.3$, $ch/\Delta x=10$, $\omega_{pe}h=10$, and $|\Omega_e|h=2$. The original centered spatial operator had maximum real eigenvalue about $0.0125/h$. The continuum symbol showed no corresponding instability. The converged midpoint spectral radius reached 1.003577. In a separate 32-cell nonlinear small-step RK4 check of the spatial operator, the sum of the spatial standard deviations of $E_x,E_y$ reached about 0.057 at time 1,000 with raw B and remained near $3\times10^{-6}$ with averaged B. The RK4 check isolates spatial behavior and does not validate the nonlinear midpoint implementation.
 
 The provisional average in Section 2.2 has symbol $\cos^2(\xi/2)$ for $\xi=k\Delta x$. It removed observed growth in the centered test but halves the magnetic perturbation at four cells per wavelength. Check magnetic force balance, low-frequency phase speeds, and equilibrium drift against mesh refinement before using it for inflow.
+
+**Why the average works.** Let $w$ be the Fourier symbol of $W$ and $i\mathbf d$ that of the node-to-cell gradient. With the averaged B and the averaged fluxes of Section 2.1, define $\mathbf K=w\mathbf d$, $E'=wE$, and $B'=w^2B$. The linearized spatial operator then equals the continuum two-fluid Maxwell operator at wavevector $\mathbf K$, with light speed $c/w$ and the current in Ampère's law multiplied by $w^2$. The magnetized drift test confirms this to roundoff for 500 random 3D cases. For a uniform plasma and $w\ne0$, the averaged operators therefore add no instability that is absent from that rescaled continuum system. The argument excludes nonuniform equilibria, limiters, dissipation, and interfaces.
 
 **Outer convergence is a separate question.** The contraction estimate in Section 3.1 applies at rest. For flow along x perpendicular to B, $U_0h/\Delta x=0.3$, $c_{s,e}h/\Delta x=0.1$, $ch/\Delta x=10$, and $|\Omega_e|/\omega_{pe}=0.2$, the original outer iteration reached spectral radius 0.78 at electron skin depth $d_e/\Delta x=0.1$ and 2.25 near 0.033. Averaging B reduced the first value to about 0.15. Sweep the iteration matrix and the converged physical update independently.
 
@@ -328,7 +395,7 @@ The first divergence comes from the face flux that actually transports charge. O
 
 In one dimension, converged centered fluid fluxes give $J_{i+1/2}=(J_i+J_{i+1})/2$, exactly the nodal current. This preserves the initial Gauss residual. With a finite iteration count the face flux uses the preceding iterate, so measure the mismatch.
 
-In multiple dimensions let $T$ average the normal nodal current over each face's corners. The standard node-to-cell divergence satisfies $D_F T=D_E$. Test $T W^\dagger \mathbf m_s$ as each species' mass flux. Apply the same transverse averaging to the corresponding physical momentum and energy fluxes. On a uniform periodic grid this applies $[1,2,1]/4$ along each transverse direction. It remains second order for smooth data. The additional factor $\prod_{j\ne d}\cos^2(\xi_j/2)$ in each directional acoustic symbol cannot increase the contraction bound, but it weakens high-frequency coupling. Verify the actual 2D and 3D operators. Rusanov dissipation, switching, and PIC deposition can break compatibility.
+In multiple dimensions let $T$ average the normal nodal current over each face's corners. The standard node-to-cell divergence satisfies $D_F T=D_E$. Use $T W^\dagger \mathbf m_s$ as each species' mass flux and apply the same transverse averaging to the momentum and energy fluxes. On a uniform periodic grid this is the $[1,2,1]/4$ average required in Section 2.1. It remains second order for smooth data. The additional factor $\prod_{j\ne d}\cos^2(\xi_j/2)$ in each directional acoustic symbol cannot increase the contraction bound, but it weakens high-frequency coupling. Verify the actual 2D and 3D operators. Rusanov dissipation, switching, and PIC deposition can break compatibility.
 
 Test corrections in this order.
 
@@ -390,13 +457,13 @@ Require several consecutive windows below a stricter threshold before leaving PI
 
 Profile a representative 2D or 3D case on the intended MPI layout. Separate particle push, moment deposition, matrix assembly and reduction, GMRES setup and iterations, GL correction, redistribution, and communication. Avoid double-counting nested timers. Record the slowest rank, memory high-water marks, and wall time per unit simulated time.
 
-Run upstream PPC reductions by factors of 2, 5, and 10 where feasible. Measure changes in field noise, heating, reconnection, and energy partition. Include the existing hybrid mode and MHD-coupled adaptive PIC where their electron and field models suit the use case. Flag differences in retained physics. Set the budget in Section 3.5 from the fastest acceptable alternative. If even the optimistic mixed estimate cannot beat it, reconsider the solver before funding interface work.
+Run upstream PPC reductions by factors of 2, 5, and 10 where feasible. Measure changes in field noise, heating, reconnection, and energy partition. Include the existing hybrid mode and MHD-coupled adaptive PIC where their electron and field models suit the use case. Flag differences in retained physics. Run the PPC study first because it can end the project cheaply. Set the budget in Section 3.5 from the fastest acceptable alternative and apply the proposed 1.3× threshold there before funding interface work.
 
 ### Phase 0A — Verify the coupled discretization (open)
 
-Use the failures in Sections 3.2, 3.3, 3.6, and 3.7 as regression controls. Test the averaged-B centered midpoint reference, then the staggered-density candidate. If the grid placement prevents compatible coupling, compare nodal control volumes and subcell quadrature. Reevaluate pass counts for each new operator. Require stable physical modes, convergent iterations where needed, consistent work, and compatible charge transport on the same update.
+Use the failures in Sections 3.2, 3.3, 3.6, and 3.7 as regression controls. Keep the averaged-B centered midpoint as the reference. Make the staggered scheme with the time-centered drift current the lead candidate, and settle its solver stencil, work identity, and nonuniform equilibria first. If the grid placement prevents compatible coupling, compare nodal control volumes and subcell quadrature. Reevaluate pass counts for each new operator. Require stable physical modes, convergent iterations where needed, consistent work, and compatible charge transport on the same update.
 
-Extend the existing cross-field test to a sweep over drift and magnetic-field angles with a force-balanced background E. Include oblique propagation and differential electron–ion drift in a consistent equilibrium. Check strong-field limits and phase errors on low-frequency branches. Use a periodic variable-density equilibrium with constant pressure and zero flow to test the assembled linear operator where independent Fourier modes no longer apply. Compare growth to the linearized physical model and a time-refined solution. Reject unexplained growth in stable equilibria even when the total CFL is below 0.4.
+Random drift, field, and propagation directions are now covered in 1D–3D for uniform common drift. Rerun that test whenever an operator changes. Extend it to differential electron–ion drift in a consistent equilibrium. Check strong-field limits and phase errors on low-frequency branches. Use a periodic variable-density equilibrium with constant pressure and zero flow to test the assembled linear operator where independent Fourier modes no longer apply. Compare growth to the linearized physical model and a time-refined solution. Reject unexplained growth in stable equilibria even when the total CFL is below 0.4.
 
 ### Phase 0B — Compare nonlinear prototypes after 0A and 0C
 
