@@ -1,4 +1,4 @@
-"""Linear 3D drift tests for the FLEKS PIC-fluid plan (Sections 2.1, 2.6, 3.6).
+"""Linear 3D drift tests for the FLEKS PIC-fluid plan (Sections 2.1, 2.6, 2.7, 3.6).
 
 Run with python3 check_magnetized_drift.py (NumPy only, under a minute).
 
@@ -8,6 +8,9 @@ perturbations are isentropic Fourier modes. State per species: fractional
 density n and velocity u. Fields: E at nodes, B at cells. There is no Gauss
 correction, limiter, entropy mode, particle noise or interface.
 """
+
+import subprocess
+import sys
 
 import numpy as np
 
@@ -123,70 +126,126 @@ def staggered_gauss(k, wp):
     return row
 
 
-def staggered_step(k, drift, b0, wp, sweeps=0, implicit_b=True, sound=SOUND):
-    """One step of the full five-moment scheme of Section 2.6.
+def symmetric(v):
+    """Symmetric 3x3 matrix from xx, yy, zz, xy, xz, yz."""
+    return np.array([[v[0], v[3], v[4]], [v[3], v[1], v[5]], [v[4], v[5], v[2]]])
 
-    State: (rho, m, total energy) per species, E, B, all at integer levels.
-    Quantities at the midpoint are affine in the unknown midpoint E and are
-    stored as (known, response) pairs. sweeps = 0 solves transport exactly.
-    implicit_b = False replaces the midpoint B in the force by B^n.
+
+def components(p):
+    return np.array([p[0, 0], p[1, 1], p[2, 2], p[0, 1], p[0, 2], p[1, 2]])
+
+
+def columns(f, n):
+    return np.array([f(e) for e in np.eye(n)]).T
+
+
+def moment_blocks(k, drift, b0, wp, moments=5, sound=SOUND, closure=0.0):
+    """Linear blocks of each species for the scheme of Sections 2.6 and 2.7.
+
+    State: (n, u, p) or (n, u, P) with pressure divided by background density.
+    Returns transport, local source, response to E, response to B and current.
     """
-    gamma = 5 / 3
     w, grad = symbols(k)
-    div = 1j * w * grad[None, :]
-    curl = 1j * cross(grad)
-    x = (div @ drift)[0]
-    u0 = drift[:, None]
+    div, x = 1j * w * grad, 1j * w * grad @ drift
     b0 = 0.2 * b0 / np.linalg.norm(b0)
-    eye, eye3 = np.eye(16, dtype=complex), np.eye(3)
-    e, b = eye[10:13], eye[13:16]
+    size = 5 if moments == 5 else 10
+    blocks = []
+    for sign, mass in [(-1.0, 1.0), (1.0, MASS_RATIO)]:
+        a, p0 = sign * wp / mass, sound**2 / (5 / 3) / mass
+        move = -x * np.eye(size, dtype=complex)
+        move[0, 1:4] = -div
+        local = np.zeros((size, size), complex)
+        spin = -a * cross(b0)
+        local[1:4, 1:4] = spin
+        if moments == 5:
+            move[1:4, 4] = -div
+            move[4, 1:4] = -5 / 3 * p0 * div
+        else:
+
+            def strain(u):
+                q = p0 * np.outer(div, u)
+                return components(-(p0 * np.eye(3) * (div @ u) + q + q.T))
+
+            def turn(v):
+                p = symmetric(v)
+                deviator = p - np.trace(p) / 3 * np.eye(3)
+                return components(spin @ p + p @ spin.T - closure * deviator)
+
+            move[1:4, 4:] = columns(lambda v: -symmetric(v) @ div, 6)
+            move[4:, 1:4] = columns(strain, 3)
+            local[4:, 4:] = columns(turn, 6)
+        # Magnetic rotation of an isotropic background pressure vanishes.
+        to_e, to_b = np.zeros((2, size, 3), complex)
+        to_e[1:4] = a * w * np.eye(3)
+        to_b[1:4] = a * w * w * cross(drift)
+        current = np.zeros((3, size), complex)
+        current[:, 0] = a * mass * w * drift
+        current[:, 1:4] = a * mass * w * np.eye(3)
+        blocks.append((move, local, to_e, to_b, current))
+    return blocks, 1j * cross(grad)
+
+
+def moment_operator(*args, **kw):
+    """Semidiscrete operator with both species, E and B."""
+    blocks, curl = moment_blocks(*args, **kw)
+    n = len(blocks[0][0])
+    a = np.zeros((2 * n + 6, 2 * n + 6), complex)
+    e, b = slice(2 * n, 2 * n + 3), slice(2 * n + 3, 2 * n + 6)
+    for j, (move, local, to_e, to_b, current) in enumerate(blocks):
+        s = slice(j * n, j * n + n)
+        a[s, s], a[s, e], a[s, b], a[e, s] = move + local, to_e, to_b, -current
+    a[e, b], a[b, e] = LIGHT**2 * curl, -curl
+    return a
+
+
+def moment_step(
+    k, drift, b0, wp, sweeps=0, theta=0.5, implicit_b=True, lagged=False, **kw
+):
+    """One step of the common scheme. sweeps = 0 solves transport exactly.
+
+    The midpoint fluid state is affine in the unknown E^{n+theta} and is kept as
+    a (known, response) pair. implicit_b = False uses B^n in the force. lagged
+    takes the pressure force from an explicit half step of the pressure.
+    """
+    blocks, curl = moment_blocks(k, drift, b0, wp, **kw)
+    n = len(blocks[0][0])
+    eye, one = np.eye(2 * n + 6, dtype=complex), np.eye(n)
+    e, b = eye[2 * n : 2 * n + 3], eye[2 * n + 3 :]
     source, matrix, fluid = 0, 0, []
-    for j, sign, mass in [(0, -1.0, 1.0), (5, 1.0, MASS_RATIO)]:
-        a, p0 = sign * wp / mass, sound**2 / gamma
-        rho, m, energy = eye[j : j + 1], eye[j + 1 : j + 4], eye[j + 4 : j + 5]
-        u = (m - u0 @ rho) / mass
-        p = (gamma - 1) * (energy - drift[None] @ m + drift @ drift / 2 * rho)
-        p_half = p - (x * p + gamma * p0 * div @ u) / 2
-        push = a * w * w * cross(drift)
-        rhs = (
-            u + (push @ b - div.T @ p_half / mass) / 2,
-            (a * w * eye3 - implicit_b * push @ curl / 2) / 2,
+    for j, (move, local, to_e, to_b, current) in enumerate(blocks):
+        old = eye[j * n : j * n + n]
+        known = old + to_b @ b / 2
+        response = to_e / 2 - implicit_b * to_b @ curl / 4
+        if lagged:
+            force, rest = np.zeros((2, n, n), complex)
+            force[1:4, 4:], rest[4:, 4:] = move[1:4, 4:], local[4:, 4:]
+            slope = np.zeros((n, n), complex)
+            slope[4:] = move[4:]
+            half = np.linalg.solve(one - rest / 2, old + slope @ old / 2)
+            known, move = known + force @ half / 2, move - force
+        inverse = np.linalg.inv(one - local / 2 - (sweeps == 0) * move / 2)
+        y0, y1 = (
+            (old, 0 * response) if sweeps else (inverse @ known, inverse @ response)
         )
-        turn = eye3 + a * cross(b0) / 2
-        ub, rb = [], []
-        for part, start in zip(rhs, (u, 0 * eye3)):
-            if sweeps == 0:
-                v = np.linalg.solve(turn + x / 2 * eye3, part)
-            else:
-                v = start
-                for _ in range(sweeps):
-                    v = np.linalg.solve(turn, part - x / 2 * v)
-            ub.append(v)
-        for v, old in zip(ub, (rho, 0 * div)):
-            known = old - mass * div @ v / 2
-            if sweeps == 0:
-                n = known / (1 + x / 2)
-            else:
-                n = old - div @ m / 2 if old is rho else old
-                for _ in range(sweeps):
-                    n = known - x / 2 * n
-            rb.append(n)
-        flux = [mass * v + u0 @ n for v, n in zip(ub, rb)]
-        source = source + a * w * flux[0]
-        matrix = matrix + a * w * flux[1]
-        fluid.append((j, mass, p0, rho, u, p, ub, flux))
-    left = eye3 + LIGHT**2 / 4 * curl @ curl + matrix / 2
-    mid = np.linalg.solve(left, e + (LIGHT**2 * curl @ b - source) / 2)
-    new = np.zeros((16, 16), complex)
-    for j, mass, p0, rho, u, p, ub, flux in fluid:
-        v, f = (part[0] + part[1] @ mid for part in (ub, flux))
-        rho1 = rho - div @ f
-        m1 = mass * (2 * v - u) + u0 @ rho1
-        p1 = (p * (1 - x / 2) - gamma * p0 * div @ v) / (1 + x / 2)
-        new[j], new[j + 1 : j + 4] = rho1, m1
-        new[j + 4] = p1 / (gamma - 1) + drift[None] @ m1 - drift @ drift / 2 * rho1
-    new[10:13], new[13:16] = 2 * mid - e, b - curl @ mid
-    return new
+        for _ in range(sweeps):
+            y0 = inverse @ (known + move @ y0 / 2)
+            y1 = inverse @ (response + move @ y1 / 2)
+        source, matrix = source + current @ y0, matrix + current @ y1
+        fluid.append((old, move, y0, y1))
+    left = np.eye(3) + (theta * LIGHT) ** 2 * curl @ curl + theta * matrix
+    mid = np.linalg.solve(left, e + theta * (LIGHT**2 * curl @ b - source))
+    new = []
+    for old, move, y0, y1 in fluid:
+        y = y0 + y1 @ mid
+        state, exact = 2 * y - old, old + move @ y
+        # Density and internal energy come from the conservative update.
+        state[0] = exact[0]
+        if n == 5:
+            state[4] = exact[4]
+        else:
+            state[4:7] += (exact[4:7].sum(0) - state[4:7].sum(0)) / 3
+        new.append(state)
+    return np.vstack(new + [(mid - (1 - theta) * e) / theta, b - curl @ mid])
 
 
 def radius(g):
@@ -283,40 +342,60 @@ def check_staggered():
             assert centered or rates[-1] < rates[0] / 4
 
 
-def check_full_scheme():
-    print("\nFull five-moment staggered scheme, max spectral radius - 1")
+def check_moment_scheme(moments):
+    print(f"\n{moments}-moment one-solve scheme, max spectral radius - 1")
+    worst = 0.0
+    for k, u, b in samples(3, 50):
+        exact = midpoint(moment_operator(k, u, b, 10.0, moments=moments))
+        step = moment_step(k, u, b, 10.0, moments=moments)
+        worst = max(worst, np.max(abs(step - exact)))
+    print(f"  difference from midpoint of the full operator: {worst:.0e}")
+    assert worst < 1e-11
     cases = {
         "transport solved": {},
-        "transport, 2 sweeps": dict(sweeps=2),
-        "transport, 4 sweeps": dict(sweeps=4),
-        "transport, 6 sweeps": dict(sweeps=6),
+        "solved, 5x sound speed": dict(sound=5 * SOUND),
+        "4 joint sweeps": dict(sweeps=4),
+        "6 joint sweeps": dict(sweeps=6),
+        "8 joint sweeps": dict(sweeps=8),
+        "10 joint sweeps": dict(sweeps=10),
         "B^n in the force": dict(implicit_b=False),
+        "pressure lagged": dict(lagged=True),
+        "theta = 0.51": dict(theta=0.51),
     }
+    if moments == 10:
+        cases["solved, closure 0.2"] = dict(closure=0.2)
     for name, kw in cases.items():
         row = [
             max(
-                radius(staggered_step(k, u, b, wp, **kw))
-                for k, u, b in samples(dim, 300)
+                radius(moment_step(k, u, b, wp, moments=moments, **kw))
+                for k, u, b in samples(dim, 150)
             )
             - 1
             for dim in [1, 2, 3]
             for wp in [1.0, 10.0, 100.0]
         ]
-        print(f"  {name:20}", " ".join(f"{g:.1e}" for g in row))
-        if not kw:
+        print(f"  {name:22}", " ".join(f"{g:8.1e}" for g in row))
+        if "solved" in name:
             assert max(row) < 1e-9
-        elif "implicit_b" in kw:
-            assert min(row) > 1e-5
+        elif name == "10 joint sweeps":
+            assert max(row) < 1e-7
+        elif "implicit_b" in kw or "theta" in kw or (moments == 10 and "lagged" in kw):
+            assert max(row) > 1e-5
     print("  columns: 1D, 2D, 3D, each at omega_pe*h = 1, 10, 100")
-    k, b0 = np.array([np.pi / 2, 0, 0]), np.array([1.0, 0, 0])
-    for sound in [1.9, 2.1]:
-        growth = radius(staggered_step(k, 0 * b0, b0, 10.0, sound=sound)) - 1
-        print(f"  rest, c_s*h/dx={sound}: {growth:.1e}")
-        assert (growth > 1e-3) == (sound > 2)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        check_moment_scheme(int(sys.argv[1]))
+        sys.exit()
+    # The two moment models run beside the other checks.
+    jobs = [
+        subprocess.Popen([sys.executable, __file__, n], stdout=-1, stderr=-2, text=True)
+        for n in ("5", "10")
+    ]
     check_equivalence()
     check_midpoint()
     check_staggered()
-    check_full_scheme()
+    for job in jobs:
+        print(job.communicate()[0], end="")
+    sys.exit(any(job.returncode for job in jobs))
