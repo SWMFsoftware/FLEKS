@@ -10,13 +10,22 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 **Success criteria.** Compare with full PIC on the same hardware over the same simulated time. The adaptive run should reduce wall time and peak memory while keeping key observables, such as reconnection rate and electron–ion energy partition, within agreed error tolerances. Track mass, charge, momentum, and energy through every switch and check for artificial heating, charge layers, and wave reflections at the interface.
 
+## Constraint: do not change the PIC algorithm
+
+**This project must not change the original FLEKS PIC algorithm.** The fluid solvers adapt to PIC, never the reverse. This rule applies to every phase and overrides any other statement in this plan.
+
+- **Do not change** the particle mover, the current and mass-matrix deposition, the time levels of particles and fields, the magnetic field used to rotate particles, `rhoTheta`, or the Gauss's law correction of particles.
+- **Do not implement an implicit PIC drift current.** This means replacing the convective part $\rho_q\mathbf U$ of the deposited PIC current by $\mathbf U\,\nabla\cdot\bar E/(4\pi)$, or by any other term that depends on the new electric field. Do not add it as an input option or as an experiment. An earlier draft proposed it to reduce heating in drifting plasma, and the proposal was rejected. It alters the PIC current, breaks the match between current and particle work, and loses exact energy conservation.
+- **Allowed:** adding the fluid current and fluid response to the shared field solve, reading particle moments, adding or removing particles at an interface or during a mode switch, and choosing values of existing input parameters.
+- **Test:** with no fluid cells, results must be identical to those of the code before this project, for the same input, build, and MPI layout.
+
 ## Current status
 
 **Decision.** Keep a shared Maxwell solver. Limit the first deliverable to a validated, fixed PIC–fluid interface. Start representative performance measurements (Phase 0C) and stability analysis (Phase 0A) now. Defer the nonlinear prototype comparison (Phase 0B) until a candidate passes the linear tests and has a credible cost advantage. Dynamic switching remains the long-term goal.
 
 **The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Require the same discretization to pass charge continuity, field–matter work, and moving-plasma stability tests together. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. No production integrator has been selected. The converged midpoint scheme is an accuracy reference and probably misses the cost target (Section 3.5). The lead candidate in Sections 2.6–2.8 covers five moments, ten moments, and their coupling to PIC. It needs one field solve per step. Both moment models have passed uniform linear tests in 1D–3D and nonlinear 1D tests, including runs that share every cell with PIC. The scheme has not been tested in current sheets, in nonlinear 2D or 3D flow, or at a spatial PIC interface.
 
-**PIC itself needs a fix before mixed runs.** Unmodified FLEKS heats a plasma that drifts across a magnetic field, by hundreds of times its thermal energy in the hardest case tested. Section 2.8 gives the evidence, the existing workaround, and a small change to the PIC current that removes the heating in the prototype.
+**Known limit of mixed runs.** The original PIC algorithm heats a plasma that drifts quickly across a magnetic field when the time step is large. A mixed run inherits this heating in its PIC regions. Section 2.8 gives the measurements and explains how to choose the operating range. PIC itself stays unchanged.
 
 ## 1. Design choices
 
@@ -115,7 +124,7 @@ $$
 
 Set $Y^{(r+1)}=(\rho_*,\mathbf m_*,\mathcal E_*)$. On convergence, advance each of $U,E,B$ by $X^{n+1}=2X_*-X^n$. For the reference calculation evaluate pressure from the midpoint conserved variables. Section 2.4 tests when this choice fails. Reject any step with nonpositive endpoint density or pressure.
 
-**Mixed runs.** Cache PIC deposits once per step at the native $x^{n+1/2},v^n,B^n$. Push particles only when accepting the step. The fluid uses the spatially averaged midpoint magnetic field. Measure mixed-mode accuracy with a time-varying magnetic field, since the two magnetic forces use different time levels. Any change to the PIC magnetic predictor requires separate validation and reassembly.
+**Mixed runs.** Cache PIC deposits once per step at the native $x^{n+1/2},v^n,B^n$. Push particles only when accepting the step. The fluid uses the spatially averaged midpoint magnetic field. Measure mixed-mode accuracy with a time-varying magnetic field, since the two magnetic forces use different time levels. PIC keeps its own rotation with $B^n$.
 
 **Stopping rule.** Substitute the candidate state into the complete midpoint equations. Monitor dimensionless residuals for each species and the fields, and track charge continuity separately. Normalize by background density, thermal momentum, energy, and field scales to avoid division by zero. Start reference runs with an outer tolerance of $10^{-10}$ and a relative linear tolerance of $10^{-12}$. Repeat with both tightened tenfold. Keep the per-step solution error below the local truncation error, scaling at least as $O(h^3)$ in smooth regions. On persistent failure, roll back the full step, halve $h$, and reconstruct half-step particle positions. Report failure directly in fixed-step tests.
 
@@ -333,11 +342,11 @@ The last test compresses electrons across a strong field in a fast wave and meas
 | Response to $\bar E$ | Mass matrix `nodeMM` | Sweeps of Section 2.6 |
 | Field work | Same gather and deposit weights | $W$ and $W^\dagger$ |
 
-The adjoint pairs in the last row make the work on each material equal to the energy the field loses, apart from the drift-current change below. The responses to one $\bar E$ still differ at short wavelengths (Section 3.4).
+The adjoint pairs in the last row make the work on each material equal to the energy the field loses. The responses to one $\bar E$ still differ at short wavelengths (Section 3.4).
 
-**Use $\theta=1/2$ in mixed and fluid runs.** The FLEKS default of 0.51 makes drifting fluids grow by up to 7e-5 per step, or about 7% in 1,000 steps. The growth is absent at rest. Damping of light waves by $\theta>1/2$ must be replaced by a filter that passes the drift test.
+**Use $\theta=1/2$ in mixed and fluid runs.** The FLEKS default of 0.51 makes drifting fluids grow by up to 7e-5 per step, or about 7% in 1,000 steps. The growth is absent at rest. This is an existing input parameter. Pure PIC runs keep their own setting.
 
-**The PIC current also needs a change for drifting plasma.** ECSIM deposits the convective current $\rho_q\mathbf U$ from known particle velocities and positions. This is the half-step density error that Section 2.6 excludes for fluids. A plasma drifting across $B$ then heats itself, even though total energy is conserved to the solver tolerance at $\theta=1/2$. The table shows the gain in electron energy, relative to the initial thermal energy, in the unmodified FLEKS 2D executable. The plasma is uniform with 64 particles per cell. Unless noted, $\omega_{pe}h=10$, $Uh/\Delta x=0.3$, and $ch/\Delta x=10$. The peak is over output at steps 25, 100, 250, 500, and 1,000. These were scratch runs, so archive the decks in Phase 0A.
+**Known limit: fast drift across the magnetic field.** The table shows the gain in electron energy, relative to the initial thermal energy, in the unmodified FLEKS 2D executable. The plasma is uniform with 64 particles per cell. Unless noted, $\omega_{pe}h=10$, $Uh/\Delta x=0.3$, and $ch/\Delta x=10$. The peak is over output at steps 25, 100, 250, 500, and 1,000. These were scratch runs, so archive the decks in Phase 0A.
 
 | FLEKS run | $\theta$ | GL | Peak gain | Gain at step 1,000 |
 |---|---:|---|---:|---:|
@@ -350,27 +359,26 @@ The adjoint pairs in the last row make the work on each material equal to the en
 | Drifting, comoving frame only | 0.51 | on | 25 | 25 |
 | Drifting, comoving frame, upwinding, and current smoothing | 0.51 | on | 0.04 | 0.03 |
 
-The existing comoving recipe therefore controls the heating, but its upwinding and smoothing also act on the fluid and remove the exact work balance. A smaller change suffices in the 1D prototype and has not been tried in FLEKS. Let $\mathbf U_g$ be the PIC bulk velocity at the nodes, known at the start of the step. Replace the explicit convective current by an implicit one,
+The original PIC algorithm stays as it is, so treat this as a limit on where and how to run it.
 
-$$
-\bar J_{PIC}=\hat J+M\bar E-\frac1V\sum_pq_p\mathbf U(\mathbf x_p)S_{gp}
-+\mathbf U_g\,W^\dagger\Big(\frac{D_E\cdot\bar E}{4\pi}-\sum_{s\in\rm fluid}a_s\bar\rho_s\Big),
-$$
+- Run full PIC with the intended settings first. Use a mixed run only where that PIC run has acceptable heating.
+- Compare every mixed run with full PIC at the same settings. The PIC region must not heat more than it does in full PIC.
+- The existing comoving, upwinding, and smoothing options control the heating in these runs. The fluid scheme must therefore work with those options switched on. Upwinding and smoothing also act on the shared fields, and their effect on fluid stability and energy has not been tested.
+- Reducing the time step helps slowly. Heating was still about nine times the thermal energy at $\omega_{pe}h=1$.
 
-where $S_{gp}$ is the shape function. The bracket is the PIC charge at the midpoint implied by Gauss's law. The new term adds one divergence to the matrix–vector product. It moves any Gauss error with the plasma. For uniform $\mathbf U$ it is the comoving formulation with its missing $\rho_q\mathbf U$ term restored. The prototype gives the following results after 600 steps at the drifting parameters above. The mixed runs split each species equally between the two models in every cell.
+The prototype couples each fluid model to the original PIC algorithm, with each species split equally between the two in every cell. Heating is measured over 600 steps with $\omega_{pe}h=10$. The energy error comes from a separate 200-step wave test at rest.
 
-| Prototype run | Final / initial thermal energy, explicit | Implicit |
-|---|---:|---:|
-| PIC at rest | 0.996 | |
-| PIC drifting | 86 | 0.995 |
-| Five moments + PIC | | 0.998 |
-| Ten moments + PIC | Fluid pressure lost at step 399 | 0.998 |
+| Prototype run | Final / initial thermal energy, at rest | Drifting at $Uh/\Delta x=0.3$ | Energy error / thermal, at rest |
+|---|---:|---:|---:|
+| PIC | 0.996 | 86 | not run |
+| Five moments + PIC | 0.997 | Fluid pressure lost at step 399 | 2e-14 |
+| Ten moments + PIC | 0.997 | Fluid pressure lost at step 399 | < 1e-14 |
 
-The cost is exact energy conservation. In the ten-moment + PIC wave test the total energy changed by 4e-3 of the thermal energy in 200 steps, compared with 1e-13 in 50 steps for the explicit form, which later becomes unstable. Report this error in every mixed run.
+At rest the coupling conserves energy to roundoff and adds no heating. In fast drift the noise from PIC eventually destroys the fluid state as well.
 
-**Conversion between models.** FLEKS already deposits density, momentum, and all six pressure components, so the PIC moments define a ten-moment state directly and a five-moment state through the trace. Before binning, move particles back by $\tfrac h2\mathbf v^n$ so that positions and velocities are both at $t^n$. In the other direction, draw velocities from a Gaussian with mean $\mathbf u$ and covariance $P/\rho$, that is $\mathbf v=\mathbf u+L\boldsymbol\xi$ with $LL^T=P/\rho$, and then advance positions by $\tfrac h2\mathbf v$. Section 5 gives the constraints on both. Ten to five moments keeps the trace, and five to ten starts from $P=pI$.
+**Conversion between models.** FLEKS already deposits density, momentum, and all six pressure components, so the PIC moments define a ten-moment state directly and a five-moment state through the trace. Bin particles at $\mathbf x^{n+1/2}-\tfrac h2\mathbf v^n$ so that positions and velocities are both at $t^n$. Compute this position for the conversion only and leave the stored one unchanged. In the other direction, draw velocities from a Gaussian with mean $\mathbf u$ and covariance $P/\rho$, that is $\mathbf v=\mathbf u+L\boldsymbol\xi$ with $LL^T=P/\rho$, and then advance positions by $\tfrac h2\mathbf v$. Section 5 gives the constraints on both. Ten to five moments keeps the trace, and five to ten starts from $P=pI$.
 
-**Order of work.** Implement and test the PIC drift current in FLEKS first, because it affects existing PIC runs and every mixed test depends on it. If it fails in 2D or 3D, use the comoving recipe in PIC regions and measure its effect at the interface. A spatial PIC–fluid interface, exchange of particles, and the conversion rules above are designed but untested.
+**Untested.** A spatial PIC–fluid interface, exchange of particles, and the conversion rules above are designed but untested.
 
 ## 3. Stability, accuracy, and computational cost
 
@@ -584,7 +592,7 @@ Test corrections in this order.
 
 1. Disable GL correction for the compatible fluid-only scheme. Verify that the change from the initial residual falls as linear and outer tolerances tighten. Measure the additional error from dissipation separately.
 2. If needed, use the integrated electron number displacement flux $\Gamma_f=-G_f\phi/(4\pi q_e)$ with $D_FG\phi=R$. Then $\delta\rho_q=-q_eD_F\Gamma=R/(4\pi)$. Do not multiply by $h$ again. Transfer the donor's mass, momentum, and energy per particle together. Limit total outflow and recompute the residual. Closed boundaries preserve global material totals, but mixing can heat cells locally. Log transfers per step and cumulatively.
-3. Retain the existing PIC position response. With a common potential, define $A=\partial(\delta\rho_q)/\partial\phi$. Check the signs, units, time weights, and null spaces of the PIC, fluid, and interface contributions by columnwise finite differences before solving $4\pi A\phi=R$. Account for the existing `centerMM` sign and scaling before combining operators. Initially forbid correction across the interface and measure the integrated residual in each region. If the regional problems are incompatible, add paired conservative transfers across the face. Verify by redeposition. Adjusting particle weights in one cell cannot establish this balance. Resolve this issue before enabling dynamic switching.
+3. Retain the existing PIC position response without changes. With a common potential, define $A=\partial(\delta\rho_q)/\partial\phi$. Check the signs, units, time weights, and null spaces of the PIC, fluid, and interface contributions by columnwise finite differences before solving $4\pi A\phi=R$. Account for the existing `centerMM` sign and scaling before combining operators. Initially forbid correction across the interface and measure the integrated residual in each region. If the regional problems are incompatible, add paired conservative transfers across the face. Verify by redeposition. Adjusting particle weights in one cell cannot establish this balance. Resolve this issue before enabling dynamic switching.
 
 ## 5. Spatial coupling and switching
 
@@ -592,7 +600,7 @@ Test corrections in this order.
 
 Freeze the mode mask before permitting any crossings. This separates the susceptibility and GL operator tests in Phase 2 from errors introduced by particle transfer. Once those tests pass, use midpoint ownership because the material that receives the electromagnetic impulse must also supply the current used for field work.
 
-Start with two planar interfaces in a periodic domain. Test transport without fields before enabling electromagnetic forces. Split PIC motion into a half drift, full electromagnetic kick, and half drift. Store integer-time positions at step boundaries. At fixed $h$ without corrections or boundary events, adjacent half drifts combine into the original full drift. Recheck equivalence after enabling GL, injection, resampling, variable steps, or restarts. Revisit the original `rhoTheta` weighting. Compare trajectories and deposits against the original mover without interfaces.
+Start with two planar interfaces in a periodic domain. Test transport without fields before enabling electromagnetic forces. Keep the original particle mover, with stored positions at $t^{n+1/2}$. To classify crossings, compute the integer-time position $\mathbf x^{n+1}=\mathbf x^{n+1/2}+\tfrac h2\mathbf v^{n+1}$ separately and never store it in the particle. Adapt the fluid side of the exchange to these time levels. Particles that stay in PIC must follow the same trajectories as with the original mover. Recheck this with GL correction, injection, resampling, variable steps, and restarts.
 
 Maintain one signed, integrated transfer $(\Delta M,\Delta\mathbf P,\Delta\mathcal E)$ per shared face. Use each crossing macroparticle's actual mass, momentum, and kinetic energy. Add particles leaving PIC to the fluid balance and subtract particles entering PIC. Remove the entire Euler flux on this face, including pressure and pressure work. For a stationary Maxwellian the net mass flux should vanish while the normal momentum flux equals $p$. Test repeated crossings, simultaneous edge and corner events, MPI ownership, and multicell motion.
 
@@ -644,9 +652,9 @@ Run upstream PPC reductions by factors of 2, 5, and 10 where feasible. Measure c
 
 ### Phase 0A — Verify the coupled discretization (open)
 
-Use the failures in Sections 3.2, 3.3, 3.6, and 3.7 as regression controls. Keep the averaged-B centered midpoint as the reference. Make the scheme of Sections 2.6–2.8 the lead candidate for both moment models. Its solver structure, work identity, uniform-drift stability, one constant-pressure drifting equilibrium, and coupling to PIC in shared cells are done in the prototype. Test differential drift, magnetic force balance, low-frequency phase speeds, and anisotropic ten-moment backgrounds next.
+Use the failures in Sections 3.2, 3.3, 3.6, and 3.7 as regression controls. Keep the averaged-B centered midpoint as the reference. Make the scheme of Sections 2.6–2.8 the lead candidate for both moment models. Its solver structure, work identity, uniform-drift stability, one constant-pressure drifting equilibrium, and coupling to the original PIC algorithm in shared cells at rest are done in the prototype. Test differential drift, magnetic force balance, low-frequency phase speeds, and anisotropic ten-moment backgrounds next.
 
-**Fix the PIC drift current in FLEKS.** The drift test on pure PIC fails (Section 2.8). Archive the test decks, add the implicit convective current behind an input option, and repeat them in 2D and 3D with and without GL correction. Require electron heating within the range of the run at rest. This task does not depend on the fluid solver.
+**Set the PIC operating range.** Archive the drift decks of Section 2.8. Run the original PIC algorithm with the intended production settings and record its heating. Then test the fluid scheme linearly with the existing comoving, upwinding, and smoothing options. Do not modify PIC to widen the range.
 
 **Remaining checks.** If the grid placement prevents compatible coupling, compare nodal control volumes and subcell quadrature. Reevaluate pass counts for each new operator. Require stable physical modes, convergent iterations where needed, consistent work, and compatible charge transport on the same update.
 
@@ -664,7 +672,7 @@ Build a standalone finite-volume prototype with one spatial dimension and three 
 
 ### Phase 1 — Full-domain fluid mode in FLEKS
 
-Implement the five-moment model first, then add the ten-moment pressure equation to the same transport, sweep, and current code. Both are deliverables of this phase. Use a single level with zero particle allocations and pushes. In the linear regime, reproduce the prototype results of Sections 2.6 and 2.7 for each model. Compare against a direct matrix solve and repeat with one box, multiple boxes, MPI, and restarts. Run pure PIC regressions. From identical initial data, compare $J$, $ME$, the fields, work, and mass fluxes individually. Measure simulated time per wall-clock second for both models, including the ghost exchanges in the sweeps, and estimate the benefit at the expected PIC coverage. If the design cannot break even, optimize solve cost or reconsider the method before proceeding.
+Implement the five-moment model first, then add the ten-moment pressure equation to the same transport, sweep, and current code. Both are deliverables of this phase. Use a single level with zero particle allocations and pushes. In the linear regime, reproduce the prototype results of Sections 2.6 and 2.7 for each model. Compare against a direct matrix solve and repeat with one box, multiple boxes, MPI, and restarts. Run pure PIC regressions and require results identical to those before this project. From identical initial data, compare $J$, $ME$, the fields, work, and mass fluxes individually. Measure simulated time per wall-clock second for both models, including the ghost exchanges in the sweeps, and estimate the benefit at the expected PIC coverage. If the design cannot break even, optimize solve cost or reconsider the method before proceeding.
 
 ### Phase 2 — Static mixed response, charge correction, and conversion
 

@@ -206,9 +206,8 @@ class Fluid:
         return u, r, p, flux(u, r), slow(u, p)
 
     def current(self, e, db, affine):
-        """Nodal current and cell charge at the midpoint."""
-        _, r, _, m, _ = self.response(e, db, affine)
-        return self.qom * to_node(m), self.qom * r
+        """Nodal current at the midpoint."""
+        return self.qom * to_node(self.response(e, db, affine)[3])
 
     def accept(self, e, db):
         """Step 3: conservative update from the solved midpoint E."""
@@ -233,7 +232,10 @@ class Fluid:
 
 
 class Particles:
-    """CIC macroparticles with FLEKS time levels: x^{n+1/2} and v^n."""
+    """CIC macroparticles with FLEKS time levels: x^{n+1/2} and v^n.
+
+    This is the original ECSIM algorithm. Do not modify it (Section 2.8).
+    """
 
     def __init__(self, qom, x, v, mass, cells):
         self.qom, self.x, self.v, self.mass, self.n = qom, x, v, mass, cells
@@ -277,42 +279,22 @@ class Particles:
 
     def current(self, e, db, affine):
         j = np.einsum("rgsk,skb->rgb", self.matrix, e)
-        return j + affine * self.source[..., None], None
-
-    def drift_current(self, velocity):
-        """Explicit current of the charge moving with the nodal velocity."""
-        u = self.gather(velocity)
-        return np.stack([self.deposit(self.qom * self.mass * c) for c in u])
+        return j + affine * self.source[..., None]
 
     def accept(self, e, db):
         kick = np.einsum("ijp,jp->ip", self.alpha, self.gather(e[..., 0]))
         self.v = 2 * (self.hat + self.h / 2 * self.qom * kick) - self.v
         self.x = (self.x + self.h * self.v[0]) % self.n
 
-    def mass_velocity(self):
-        rho = self.deposit(self.mass + 0 * self.x)
-        return rho, np.stack([self.deposit(self.mass * c) for c in self.v])
-
 
 class Plasma:
-    def __init__(self, species, e, b, light, theta=0.5, drift_fix=True):
+    def __init__(self, species, e, b, light, theta=0.5):
         self.species, self.light, self.theta = species, light, theta
-        self.e, self.b, self.drift_fix = e[..., None], b[..., None], drift_fix
+        self.e, self.b = e[..., None], b[..., None]
 
     def current(self, e, db, affine):
         """Total midpoint current, linear in E apart from the affine part."""
-        total, fluid_charge = 0.0, 0.0
-        for s in self.species:
-            j, charge = s.current(e, db, affine)
-            total = total + j
-            if charge is not None:
-                fluid_charge = fluid_charge + charge
-        if self.velocity is not None:
-            # PIC charge from Gauss's law, moving with the PIC bulk velocity.
-            charge = to_node(right(e[0]) - e[0] - fluid_charge)
-            total = total + self.velocity[..., None] * charge
-            total = total - affine * self.explicit[..., None]
-        return total
+        return sum(s.current(e, db, affine) for s in self.species)
 
     def matvec(self, e, h):
         t = self.theta
@@ -323,12 +305,6 @@ class Plasma:
     def setup(self, h):
         for s in self.species:
             s.prepare(to_node(self.b), h)
-        moving = [s for s in self.species if isinstance(s, Particles)]
-        self.velocity = None
-        if moving and self.drift_fix:
-            rho, m = (sum(x) for x in zip(*(s.mass_velocity() for s in moving)))
-            self.velocity = m / rho
-            self.explicit = sum(s.drift_current(self.velocity) for s in moving)
         zero = np.zeros_like(self.e)
         source = self.light**2 * curl_b(self.b) - self.current(zero, zero, 1.0)
         return self.e + self.theta * h * source
@@ -417,17 +393,16 @@ def check_conservation():
         name = f"{kinds}, {sweeps or 'converged'} sweeps"
         print(f"  {name}: mass {mass:.0e}, Gauss {gauss:.0e}, energy {energy:.0e}")
         assert max(mass, gauss, energy) < 1e-11
-    for fix in (False, True):
-        s = make({"ten": 0.5, "pic": 0.5}, bump=0.005, drift_fix=fix)
+    print("Fluid and PIC sharing every cell at rest, 200 steps")
+    for name in ("five", "ten"):
+        s = make({name: 0.5, "pic": 0.5}, bump=0.005, drift=(0, 0, 0))
         thermal = 1.5 * 2 * 32 * 0.1**2 / GAMMA
         energy0 = s.total_energy()
-        # The explicit form becomes unstable, so it is measured for 50 steps.
-        for _ in range(200 if fix else 50):
+        for _ in range(200):
             s.step()
         change = abs(s.total_energy() - energy0) / thermal
-        name = "implicit" if fix else "explicit"
-        print(f"  ten + PIC, {name} PIC drift current: energy/thermal {change:.0e}")
-        assert change < (0.05 if fix else 1e-9)
+        print(f"  {name} + PIC: total energy change / thermal {change:.0e}")
+        assert change < 1e-9
 
 
 def check_translation():
@@ -511,21 +486,16 @@ def heating(kinds, steps=600, **kw):
 
 
 def check_pic_drift():
-    print("Thermal energy ratio after 600 steps of cross-field drift")
-    moving = (0, 0.3, 0)
-    cases = [
-        ("PIC at rest, explicit", {"pic": 1}, (0, 0, 0), False),
-        ("PIC, explicit drift current", {"pic": 1}, moving, False),
-        ("PIC, implicit drift current", {"pic": 1}, moving, True),
-        ("five + PIC, implicit", {"five": 0.5, "pic": 0.5}, moving, True),
-        ("ten + PIC, implicit", {"ten": 0.5, "pic": 0.5}, moving, True),
-        ("ten + PIC, explicit", {"ten": 0.5, "pic": 0.5}, moving, False),
-    ]
-    for name, kinds, drift, fix in cases:
-        ratio, count = heating(kinds, drift=drift, drift_fix=fix)
-        text = f"{ratio:.3f}" if count == 600 else f"fluid P < 0 at step {count}"
-        print(f"  {name:30} {text}")
-        assert (ratio > 2) == (drift == moving and not fix)
+    """Known limit of the original PIC algorithm, to be avoided, not fixed."""
+    print("Thermal energy ratio after 600 steps, original PIC algorithm")
+    rest, moving = (0, 0, 0), (0, 0.3, 0)
+    for drift in (rest, moving):
+        for kinds in ({"pic": 1}, {"five": 0.5, "pic": 0.5}, {"ten": 0.5, "pic": 0.5}):
+            ratio, count = heating(kinds, drift=drift)
+            text = f"{ratio:.3f}" if count == 600 else f"fluid P < 0 at step {count}"
+            name = f"{' + '.join(kinds)}, {'drifting' if any(drift) else 'at rest'}"
+            print(f"  {name:22} {text}")
+            assert (ratio > 2) == (drift == moving)
 
 
 def check_gyration():
