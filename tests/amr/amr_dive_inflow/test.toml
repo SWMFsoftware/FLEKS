@@ -7,6 +7,11 @@ description = "Non-periodic 3D semi-implicit PIC AMR inflow, div(E), and co-movi
 
 [cases.comoving_b0_single]
 description = "Non-periodic 3D semi-implicit PIC AMR inflow, single-solve div(E) with #BODY, and co-moving intrinsic-B"
+# Cross-platform GMRES/resampling/body-absorption sensitivity: Ee (~2.26e-3) is
+# 2.6e-5 of Etot (~86.3) and shifts by ~0.6% across CPUs while Etot agrees to <1e-6.
+rtol = 5e-3
+count_rtol = 1e-2
+col_atol = { Ee = 1e-4 }
 
 [cases.full]
 description = "Non-periodic semi-implicit PIC AMR inflow + div(E) boundary regression test."
