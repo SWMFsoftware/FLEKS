@@ -7,8 +7,18 @@ smoke_3d = true
 [cases.wave5]
 description = "Standing ion acoustic wave, five-moment fluids."
 
+[cases.wave6]
+description = "Standing ion acoustic wave along B, six-moment fluids."
+
 [cases.wave10]
 description = "Standing ion acoustic wave, ten-moment fluids."
+
+[cases.alfven6]
+description = "Standing Alfven wave with p_perp = 2 p_par, six-moment fluids."
+
+[cases.sheet6]
+description = "Double current sheet, six-moment electrons and ten-moment ions."
+smoke_3d = true
 
 [cases.sheet10]
 description = "Double current sheet, ten-moment fluids with heat closure."

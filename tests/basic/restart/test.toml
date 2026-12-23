@@ -12,3 +12,6 @@ description = "Restart regression test (Semi-Implicit Full PIC, FIELDSOLVER impl
 
 [cases.momentfluid]
 description = "Restart regression test (moment fluids, MOMENTFLUID)."
+
+[cases.momentfluid6]
+description = "Restart regression test (six-moment fluids, MOMENTFLUID)."

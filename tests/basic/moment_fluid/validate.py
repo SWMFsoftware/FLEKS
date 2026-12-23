@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """Validator for the moment fluids (#MOMENTFLUID, tests/basic/moment_fluid)."""
+
 import math
 
 # Limits of the relative change of the total energy. The solver tolerance is
 # 1e-8 (1e-6 for the current sheet).
-ENERGY_TOL = {"full": 1e-11, "wave5": 1e-10, "wave10": 1e-10, "sheet10": 1e-7}
+ENERGY_TOL = {
+    "full": 1e-11,
+    "wave5": 1e-10,
+    "wave6": 1e-10,
+    "wave10": 1e-10,
+    "alfven6": 1e-10,
+    "sheet6": 1e-7,
+    "sheet10": 1e-7,
+}
 
 
 def _fit_frequency(times, values, guess):
@@ -23,13 +32,25 @@ def _fit_frequency(times, values, guess):
                 rhs[j] -= f * rhs[i]
         sol = [0.0] * 3
         for i in reversed(range(3)):
-            sol[i] = (
-                rhs[i] - sum(mat[i][j] * sol[j] for j in range(i + 1, 3))
-            ) / mat[i][i]
+            sol[i] = (rhs[i] - sum(mat[i][j] * sol[j] for j in range(i + 1, 3))) / mat[
+                i
+            ][i]
         return -sum(s * v for s, v in zip(sol, vec))
 
     trials = [guess * (0.8 + 0.002 * i) for i in range(201)]
     return min(trials, key=residual)
+
+
+def _check_frequency(pic_diags, key, omega, text):
+    """Compare half the frequency of the energy key with omega."""
+    fit = 0.5 * _fit_frequency(
+        [d["time"] for d in pic_diags], [d[key] for d in pic_diags], 2 * omega
+    )
+    error = fit / omega - 1.0
+    text += f", frequency error {100 * error:+.1f}%"
+    if not abs(error) < 0.02:
+        return False, text
+    return True, "Passed (" + text + ")"
 
 
 def validate_log(pic_diags=None, test_name=None):
@@ -61,14 +82,15 @@ def validate_log(pic_diags=None, test_name=None):
         g = 5.0 / 3.0 if case == "wave5" else 3.0
         temperature, k = 5e-4, 2.0 * math.pi / 16.0
         omega = k * math.sqrt(g * 2.0 * temperature / 1.04)
-        fit = 0.5 * _fit_frequency(
-            [d["time"] for d in pic_diags], [d["Ee"] for d in pic_diags], 2 * omega
-        )
-        error = fit / omega - 1.0
-        text += f", frequency error {100 * error:+.1f}%"
-        if not abs(error) < 0.02:
-            return False, text
-    elif case == "sheet10":
+        return _check_frequency(pic_diags, "Ee", omega, text)
+    elif case == "alfven6":
+        # The field starts as the sum of the left- and right-hand waves. Its
+        # energy varies with the sum of their frequencies.
+        speed, d_i, k = 0.05, 0.1, 2.0 * math.pi / 16.0
+        stiffening = 0.232
+        omega = k * speed * math.sqrt(1.0 + stiffening + (k * d_i / 2.0) ** 2)
+        return _check_frequency(pic_diags, "Eb", omega, text)
+    elif case.startswith("sheet"):
         # The tearing sheets turn magnetic into plasma energy.
         ratio = last["Eb"] / first["Eb"]
         text += f", magnetic energy ratio {ratio:.3f}"

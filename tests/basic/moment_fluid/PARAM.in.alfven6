@@ -1,0 +1,108 @@
+#DESCRIPTION
+Standing Alfven wave along the magnetic field with six-moment electrons and ions
+of p_perp = 2 p_par (wpe*dt = 50). The anisotropy stiffens the field lines by
+s = 4 pi sum(p_perp - p_par) / B^2 = 0.232, and the mean frequency of the left-
+and right-hand waves is
+  omega = k * vA * sqrt(1 + s + (k * d_i / 2)^2),  vA = 0.05,  d_i = 0.1.
+Five moments give a frequency that is 10% lower. The state is below the
+threshold of the mirror instability, so the limiter must not act.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-8.0                    xMin
+8.0                     xMax
+-1.0                    yMin
+1.0                     yMax
+-0.5                    zMin
+0.5                     zMax
+
+#NCELL
+32                      nCellX
+4                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+4                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+0.0                     closureK0
+T                       useDissipation
+6                       nMoment
+
+#PLASMA
+2                       nSpecies
+0.04                    mass
+-1.0                    charge
+1.0                     mass
+1.0                     charge
+
+rho_i = 7.958, p_par = 0.0024 and B = 0.51 in code units.
+#UNIFORMSTATE
+518.53                  rho [/cc]
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+365.37                  T [K]      along B
+518.53                  rho [/cc]
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+365.37                  T [K]      along B
+5.3237e-9               bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#TESTCASE
+ConvectionWave
+0.01                    frac
+1                       waveMode
+2.0                     anisoTPerpOverTPar
+
+#TIMESTEPPING
+T                       useFixedDt
+1.0                     dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#EFIELDSOLVER
+1e-8                    EFieldTol
+400                     EFieldIter
+
+#MONITOR
+200                     dnReport
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#PARTICLES
+1                       nParticle per cell in X
+1                       nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#STOP
+800                     MaxIter
+-1.0                    TimeMax

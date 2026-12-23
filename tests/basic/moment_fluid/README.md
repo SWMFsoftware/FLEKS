@@ -1,7 +1,7 @@
 # Moment Fluid Tests (`tests/basic/moment_fluid/`)
 
-Tests of `#MOMENTFLUID`, which replaces the particles of all species by five- or
-ten-moment fluids coupled to the implicit Maxwell solver. The algorithm is
+Tests of `#MOMENTFLUID`, which replaces the particles of all species by five-,
+six- or ten-moment fluids coupled to the implicit Maxwell solver. The algorithm is
 described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 
 | Deck | State | Checks besides conservation |
@@ -9,13 +9,18 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in` | Five-moment electrons and ions drift across B, `wpe*dt = 3`, 1000 steps | The electron energy changes by less than 1e-9 (no numerical heating) |
 | `PARAM.in.wave5` | Standing ion acoustic wave, five moments, B = 0 | Frequency within 2% of `k sqrt((5/3)(pe + pi)/(rho_e + rho_i))` |
 | `PARAM.in.wave10` | The same wave with ten moments | Frequency within 2% of `k sqrt(3 (pe + pi)/(rho_e + rho_i))` |
+| `PARAM.in.wave6` | The same wave along B with six moments | Frequency within 2% of the ten-moment value: only the parallel pressure works |
+| `PARAM.in.alfven6` | Standing Alfven wave, six moments, `p_perp = 2 p_par` | Frequency within 2% of `k vA sqrt(1 + 4 pi sum(p_perp - p_par)/B^2)` with the Hall correction. Five moments are 10% too slow |
+| `PARAM.in.sheet6` | Periodic double current sheet, six-moment electrons and ten-moment ions, limiter on | `0.8 < Eb/Eb(0) < 1` |
 | `PARAM.in.sheet10` | Periodic double current sheet, ten moments, heat closure, active dissipation | The sheets release magnetic energy, `0.8 < Eb/Eb(0) < 1` |
 
 Every case checks that total energy and the mass of each species are conserved
 and that no particles are created. The frequency is fitted to the energy of the
-ambipolar electric field in the log, which varies with twice the wave frequency.
+ambipolar electric field (`alfven6`: the magnetic field) in the log, which varies
+with twice the wave frequency.
 
-The restart of the fluid state is tested by `tests/basic/restart/PARAM.in.momentfluid`.
+The restart of the fluid state is tested by `PARAM.in.momentfluid` and
+`PARAM.in.momentfluid6` in `tests/basic/restart/`.
 
 ## Run
 
