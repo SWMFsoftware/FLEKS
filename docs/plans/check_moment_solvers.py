@@ -218,11 +218,12 @@ class Fluid:
         # tanh makes the endpoint relax by exp(-nu h) for any nu h.
         self.inverse = rotation_inverse(half, np.tanh(h / 2 * self.nu))
 
-    def response(self, e, db, affine):
+    def response(self, e, db, affine, state=None):
         """Step 2: midpoint u, rho, P, mass fluxes and slow force for given E.
 
         affine = 1 includes the known state; affine = 0 is the linear part.
-        self.sweeps is the fixed sweep count; 0 iterates to roundoff.
+        self.sweeps is the fixed sweep count; 0 iterates to roundoff. If state
+        is given, do a single sweep from it and return (new state, slow force).
         """
         h, a, re, u0, p0 = self.h, self.qom, self.guess, self.u, self.p
         sweeps = self.sweeps
@@ -262,6 +263,8 @@ class Fluid:
                 pn = v[order].reshape(pn.shape)
             return un, rn, pn
 
+        if state is not None:
+            return sweep(*state), slow(state[0], state[2])
         shape = np.broadcast_shapes(u0.shape, e.shape)
         state = (
             affine * u0 + np.zeros(shape),
@@ -284,6 +287,33 @@ class Fluid:
         self.count = count + 1
         return u, r, p, flux(u, r), node_flux(r), slow(u, p)
 
+    def lagged(self, db, state):
+        """Pass solver: new state for E = 0 with transport from `state`."""
+        self.mid, self.force = self.response(0 * db, db, 1.0, state)
+        return self.flux_current(self.mid[0], self.mid[1])
+
+    def flux_current(self, u, r):
+        """Mass flux and nodal current of a midpoint velocity and density."""
+        m = self.guess * u + self.u * (r - self.guess)
+        md = -self.mass_diff * face_grad(r)
+        out = self.qom * to_node(m)
+        out[0] += self.qom * md
+        self.flux = m, md
+        return out
+
+    def local(self, e):
+        """Pass solver: change of the velocity caused by E in one cell."""
+        z, spin = self.h / 2 * self.qom * to_cell(e), self.h / 2 * self.qom * self.b
+        return (z + cross(z, spin) + dot(z, spin) * spin) / (1 + dot(spin, spin))
+
+    def complete(self, e):
+        """Pass solver: add the response to the solved E."""
+        u, r, p = self.mid
+        self.mid = u + self.local(e), r, p
+        self.flux_current(*self.mid[:2])
+        # Tuple used by candidate(); force is the one that produced u.
+        return self.mid, (*self.mid, *self.flux, self.force)
+
     def current(self, e, db, affine):
         """Nodal current at the midpoint."""
         _, _, _, m, md, _ = self.response(e, db, affine)
@@ -294,7 +324,6 @@ class Fluid:
     def solve(self, e, db):
         """Midpoint state for the solved E."""
         self.mid = self.response(e, db, 1.0)
-        return self.qom * self.mid[4]
 
     def candidate(self, e, work):
         """Step 3: conservative update. work is the heat from charge diffusion.
@@ -416,11 +445,13 @@ def max_of(arrays):
 
 
 class Plasma:
-    def __init__(self, species, e, b, light, theta=0.5, switch=None):
+    def __init__(self, species, e, b, light, theta=0.5, switch=None, passes=0):
         self.species, self.light, self.theta = species, light, theta
         self.e, self.b = e[..., None], b[..., None]
         # switch: None uses the sensor, a number fixes it (0 = no dissipation).
         self.switch = switch
+        # passes: 0 solves all coupling at once, K uses K passes of Section 2.10.
+        self.passes = passes
         self.retries = self.borrowed = self.mixed = 0
 
     def current(self, e, db, affine):
@@ -461,10 +492,12 @@ class Plasma:
         forced = np.zeros(self.e.shape[1])
         for attempt in range(4):
             self.diffusivity(forced)
-            rhs = self.setup(h)
-            e = self.solve(rhs, h)
-            db = to_node(-h / 2 * curl_e(e))
-            bad = self.try_fluids(e, db)
+            if self.passes:
+                e = self.solve_passes(h)
+                bad = self.candidates(e)
+            else:
+                e = self.solve(self.setup(h), h)
+                bad = self.try_fluids(e, to_node(-h / 2 * curl_e(e)))
             if not np.any(bad):
                 break
             if self.switch is not None:
@@ -484,7 +517,7 @@ class Plasma:
             self.mixed += s.commit()
         for s in self.species:
             if isinstance(s, Particles):
-                s.accept(e, db)
+                s.accept(e, None)
         self.e = (e - (1 - self.theta) * self.e) / self.theta
         self.b = self.b - h * curl_e(e)
 
@@ -496,11 +529,47 @@ class Plasma:
         matrix = self.matvec(basis, h).reshape(size, size)
         return np.linalg.solve(matrix, rhs.ravel()).reshape(rhs.shape)
 
+    def solve_passes(self, h):
+        """Transport from the last pass, E and the local response together."""
+        for s in self.species:
+            s.prepare(to_node(self.b), h)
+        n = self.e.shape[1]
+        size, e = 3 * n, self.e
+        basis = np.eye(size).reshape(3, n, size)
+        t = self.theta * h
+        matrix = basis + (t * self.light) ** 2 * curl_b(curl_e(basis))
+        kinetic = [s for s in self.species if isinstance(s, Particles)]
+        for s in self.fluids:
+            matrix = matrix + t * s.qom * to_node(s.guess[..., :1] * s.local(basis))
+        for s in kinetic:
+            matrix = matrix + t * s.current(basis, None, 0.0)
+        inverse = np.linalg.inv(matrix.reshape(size, size))
+        known = self.light**2 * curl_b(self.b)
+        known = known - sum(s.current(0 * e, None, 1.0) for s in kinetic)
+        states = [(s.u, s.rho, s.p) for s in self.fluids]
+        for _ in range(self.passes):
+            db = to_node(-h / 2 * curl_e(e))
+            lagged = sum(s.lagged(db, y) for s, y in zip(self.fluids, states))
+            e = inverse @ (self.e + t * (known - lagged)).ravel()
+            e = e.reshape(self.e.shape)
+            done = [s.complete(e) for s in self.fluids]
+            states = [state for state, _ in done]
+        for s, (_, result) in zip(self.fluids, done):
+            s.mid = result
+        return e
+
     def try_fluids(self, e, db):
         """Conservative candidates; returns the cells that need a retry."""
         if not self.fluids:
             return False
-        current = sum(s.solve(e, db) for s in self.fluids)
+        for s in self.fluids:
+            s.solve(e, db)
+        return self.candidates(e)
+
+    def candidates(self, e):
+        if not self.fluids:
+            return False
+        current = sum(s.qom * s.mid[4] for s in self.fluids)
         work = to_cell(current * e[0])
         total = sum(trace(s.p) for s in self.fluids)
         bad = False
@@ -887,11 +956,11 @@ def check_shocks():
             assert order > 0.4
 
 
-def rough(name, sweeps, courant, seeds):
+def rough(name, sweeps, courant, seeds, passes=0):
     done, worst, notes = 0, 0.0, np.zeros(3, int)
     for seed in range(seeds):
         rng = np.random.default_rng(seed)
-        s = make({name: 1}, sound=0.05, drift=(0.05, 0.1, 0))
+        s = make({name: 1}, sound=0.05, drift=(0.05, 0.1, 0), passes=passes)
         # Neutral density with jumps up to 100 and cold spots.
         n = s.e.shape[1]
         shape = 10 ** rng.uniform(-1, 1, (n, 1))
@@ -941,6 +1010,128 @@ def check_rough_ten():
 def check_rough_ten_fixed():
     rough_runs("ten", 10, 1.0)
     rough_runs("ten", 10, np.inf)
+
+
+def passes_waves(name):
+    """Pass solver of Section 2.10: conservation, order, drift, accuracy."""
+    print("Pass solver, oblique nonlinear waves, 200 steps")
+    full = make({name: 1}, density=0.2, bump=0.005)
+    for _ in range(20):
+        full.step()
+    for passes in (2, 4, 6):
+        s = make({name: 1}, density=0.2, bump=0.005, passes=passes)
+        gauss0, energy0 = s.gauss(), s.total_energy()
+        for count in range(200):
+            s.step()
+            if count == 19:
+                near = np.max(abs(s.e - full.e)) / np.max(abs(full.e))
+        gauss = np.max(abs(s.gauss() - gauss0)) / 3
+        energy = abs(s.total_energy() / energy0 - 1)
+        print(
+            f"  {name:4} {passes} passes: Gauss {gauss:.0e}, energy {energy:.0e}, "
+            f"E against the full solve {near:.0e}"
+        )
+        assert max(gauss, energy) < 1e-11 and near < 1e-3
+    results = []
+    for steps in (16, 32, 64, 512):
+        case = dict(wp=0.5, wc=0.25, light=2.0, density=0.2, bump=0.03)
+        s = make({name: 1}, passes=4, **case)
+        for _ in range(steps):
+            s.step(16 / steps)
+        results.append(np.concatenate([s.e, 2 * s.b, s.species[0].u]).ravel())
+    err = np.array([np.linalg.norm(x - results[-1]) for x in results[:-1]])
+    orders = np.log2(err[:-1] / err[1:])
+    print(f"  {name:4} 4 passes, orders", " ".join(f"{x:.2f}" for x in orders))
+    assert np.all(orders > 1.8)
+
+
+def check_passes_waves_five():
+    passes_waves("five")
+
+
+def check_passes_waves_ten():
+    passes_waves("ten")
+
+
+def passes_drift(name):
+    print("Pass solver, cross-field drift, omega_pe*h = 10, 1000 steps")
+    case = dict(wp=10.0, wc=2.0, light=10.0, drift=(0, 0.3, 0), b_dir=(0, 0, 1))
+    for passes in (4, 6):
+        s = make({name: 1}, density=0.5, noise=1e-6, passes=passes, **case)
+        level = []
+        for _ in range(1000):
+            s.step()
+            level.append(np.max(abs(s.e - np.mean(s.e, 1, keepdims=True))))
+        ratio = max(level[-200:]) / max(level[:200])
+        print(f"  {name:4} {passes} passes: dE ratio {ratio:.2f}")
+        assert ratio < 3
+
+
+def check_passes_drift_five():
+    passes_drift("five")
+
+
+def check_passes_drift_ten():
+    passes_drift("ten")
+
+
+def passes_rough(name):
+    print("Pass solver, random rough electron-ion states, 100 steps each")
+    for passes in (4, 6):
+        for courant in (0.5, 1.0):
+            done, worst, notes = rough(name, 0, courant, 8, passes)
+            print(
+                f"  {name:4} {passes} passes, h*rate <= {courant:g}: {done}/8 "
+                f"finished, energy and Gauss error {worst:.0e}, retries "
+                f"{notes[0]}, borrowed {notes[1]}, mixed {notes[2]}"
+            )
+            assert (done == 8 or courant > 0.5) and worst < 1e-12
+
+
+def check_passes_rough_five():
+    passes_rough("five")
+
+
+def check_passes_rough_ten():
+    passes_rough("ten")
+
+
+def check_harris():
+    """Pressure balance of a current sheet, two sheets in a periodic box.
+
+    The current is a sheared flow. Collisionless ten moments turn the shear
+    into P_xz, so there this is an equilibrium only with fast isotropization.
+    """
+    print("Current sheet, ions and electrons carry the current, 400 steps")
+    n, wide, light = 64, 5.0, 5.0
+    x = np.arange(n) + 0.5
+    # B_y = b0 * profile on cells; J_z from its discrete nodal curl.
+    b0, wp, rho0 = 0.02, 1.0, 1.0
+    shape = np.tanh((x - n / 4) / wide) - np.tanh((x - 3 * n / 4) / wide) - 1
+    by = b0 * shape
+    current = to_cell((light**2 * (by - np.roll(by, 1)))[:, None])[:, 0]
+    pressure = light**2 * (b0**2 - by**2) / 2 + 0.2 * light**2 * b0**2
+    for name in ("five", "ten"):
+        species = []
+        for sign, mass in [(-1, 1.0), (1, 100.0)]:
+            u = np.zeros((3, n))
+            u[2] = 0.5 * sign * current / (wp * rho0)
+            rho = mass * rho0 + 0 * x
+            count = 5 if name == "five" else 10
+            gas = Fluid(sign * wp / mass, rho, u, pressure / 2, count, 100.0)
+            species.append(gas)
+        # Each species carries half the current and half the pressure, so the
+        # Lorentz force balances each one without E.
+        b = np.stack([0 * x, by, 0 * x])
+        s = Plasma(species, np.zeros((3, n)), b, light, passes=6)
+        flow, error = 0.0, 0.0
+        for _ in range(400):
+            s.step()
+            flow = max(flow, max(np.max(abs(a.u[0])) for a in s.species))
+            error = max(error, np.max(abs(s.b[1, :, 0] - by)) / b0)
+        speed = light * b0 / np.sqrt(101.0)
+        print(f"  {name:4} largest u_x / v_A {flow / speed:.3f}, dB / B0 {error:.3f}")
+        assert flow < 0.1 * speed and error < 0.02
 
 
 def gmres_count(apply, rhs, x0, tol):

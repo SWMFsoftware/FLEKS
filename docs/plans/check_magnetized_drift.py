@@ -188,30 +188,33 @@ def moment_blocks(k, drift, b0, wp, moments=5, sound=SOUND, closure=0.0):
 def add_diffusion(blocks, k, drift, b0, wp, sound, switch, shared=True):
     """Fluid-only dissipation of Section 2.9 added to the blocks of each species.
 
-    shared = False gives every species its own mass diffusivity. Also returns
-    the known neutral density change and the charge-diffusion work per E0.
+    Around each node, a cell exchanges with the mean of the opposite side. For
+    mass, the part between the side means is a nodal flux that carries current.
+    The rest is neutral: both species follow the ion density. shared = False
+    gives every species its own mass diffusivity. Also returns the coefficient
+    of the neutral part and the charge-diffusion work per E0.
     """
-    grad, face = symbols(k)[1], 4 * np.sin(k / 2) ** 2
+    grad = symbols(k)[1]
+    mean = np.cos(k / 2) ** 2
+    pair = 2 * (1 - np.cos(k) * mean[[1, 0, 0]] * mean[[2, 2, 1]])
     e0 = -np.cross(drift, 0.2 * b0 / np.linalg.norm(b0))
     plasma = sound * np.sqrt(2 / (1 + MASS_RATIO))
     n = len(blocks[0][0])
-    out, neutral, work = [], [], []
+    out, work = [], []
     for j, (sign, mass) in enumerate([(-1.0, 1.0), (1.0, MASS_RATIO)]):
         move, local, to_e, to_b, current = blocks[j]
         move, current = move.copy(), current.copy()
         own = switch * (abs(drift) + sound / np.sqrt(mass)) / 2
         common = switch * (abs(drift) + plasma) / 2 if shared else own
-        # Mass moves by a nodal flux, the other variables by face fluxes.
         flux = -1j * common * grad
         move[0, 0] -= np.sum(common * grad**2)
         for q in range(1, n):
-            move[q, q] -= np.sum(own * face)
+            move[q, q] -= np.sum(own * pair)
         current[:, 0] += sign * wp * flux
+        neutral = -np.sum(common * (pair - grad**2))
+        if j == 1:
+            move[0, 0] += neutral
         out.append((move, local, to_e, to_b, current))
-        # The rest of the face Laplacian acts on the ion density for both.
-        row = np.zeros(2 * n + 6, complex)
-        row[n] = -np.sum(common * (face - grad**2))
-        neutral.append(row)
         work.append(symbols(k)[0] * sign * wp * e0 @ flux)
     return out, neutral, work
 
@@ -257,12 +260,16 @@ def moment_step(
     )
     eye, one = np.eye(2 * n + 6, dtype=complex), np.eye(n)
     e, b = eye[2 * n : 2 * n + 3], eye[2 * n + 3 :]
-    source, matrix, fluid = 0, 0, []
-    for j, (move, local, to_e, to_b, current) in enumerate(blocks):
+    source, matrix, fluid = 0, 0, [None, None]
+    # Ions first, because the neutral exchange of the electrons follows them.
+    for j in (1, 0):
+        move, local, to_e, to_b, current = blocks[j]
         old = eye[j * n : j * n + n]
         known = old + to_b @ b / 2
-        known[0] += neutral[j] / 2
         response = to_e / 2 - implicit_b * to_b @ curl / 4
+        if j == 0:
+            known[0] += neutral * fluid[1][2][0] / 2
+            response[0] += neutral * fluid[1][3][0] / 2
         if lagged:
             force, rest = np.zeros((2, n, n), complex)
             force[1:4, 4:], rest[4:, 4:] = move[1:4, 4:], local[4:, 4:]
@@ -278,7 +285,7 @@ def moment_step(
             y0 = inverse @ (known + move @ y0 / 2)
             y1 = inverse @ (response + move @ y1 / 2)
         source, matrix = source + current @ y0, matrix + current @ y1
-        fluid.append((old, move, y0, y1))
+        fluid[j] = old, move, y0, y1
     left = np.eye(3) + (theta * LIGHT) ** 2 * curl @ curl + theta * matrix
     mid = np.linalg.solve(left, e + theta * (LIGHT**2 * curl @ b - source))
     new = []
@@ -287,7 +294,8 @@ def moment_step(
     heat = sum(c * y[0] for c, y in zip(work, states)) / 2
     for j, ((old, move, _, _), y) in enumerate(zip(fluid, states)):
         state, exact = 2 * y - old, old + move @ y
-        exact[0] += neutral[j]
+        if j == 0:
+            exact[0] += neutral * states[1][0]
         gain = heat / (1.0, MASS_RATIO)[j]
         # Density and internal energy come from the conservative update.
         state[0] = exact[0]
@@ -298,6 +306,51 @@ def moment_step(
             state[4:7] += (total - state[4:7].sum(0)) / 3
         new.append(state)
     return np.vstack(new + [(mid - (1 - theta) * e) / theta, b - curl @ mid])
+
+
+def pass_step(k, drift, b0, wp, passes, switch=0.0, **kw):
+    """One step with the pass solver of Section 2.10.
+
+    Each pass takes transport and the change of B from the last pass, and
+    solves E together with the local response of the velocity to E.
+    """
+    blocks, curl = moment_blocks(k, drift, b0, wp, **kw)
+    n = len(blocks[0][0])
+    sound = kw.get("sound", SOUND)
+    blocks, neutral, work = add_diffusion(blocks, k, drift, b0, wp, sound, switch)
+    eye, one = np.eye(2 * n + 6, dtype=complex), np.eye(n)
+    e, b = eye[2 * n : 2 * n + 3], eye[2 * n + 3 :]
+    olds = [eye[j * n : j * n + n] for j in range(2)]
+    invs = [np.linalg.inv(one - block[1] / 2) for block in blocks]
+    left = np.eye(3) + LIGHT**2 / 4 * curl @ curl
+    for (_, _, to_e, _, current), inv in zip(blocks, invs):
+        left = left + current @ inv @ to_e / 4
+    states, mid = olds, e
+    for _ in range(passes):
+        known, source = [], 0
+        for j, (move, _, _, to_b, current) in enumerate(blocks):
+            rhs = olds[j] + move @ states[j] / 2 + to_b @ (b - curl @ mid / 2) / 2
+            if j == 0:
+                rhs[0] += neutral * states[1][0] / 2
+            known.append(invs[j] @ rhs)
+            source = source + current @ known[j]
+        mid = np.linalg.solve(left, e + (LIGHT**2 * curl @ b - source) / 2)
+        states = [
+            y + inv @ block[2] @ mid / 2 for y, inv, block in zip(known, invs, blocks)
+        ]
+    heat = sum(c * y[0] for c, y in zip(work, states)) / 2
+    new = []
+    for j, (old, y) in enumerate(zip(olds, states)):
+        state, exact = 2 * y - old, old + blocks[j][0] @ y
+        gain = heat / (1.0, MASS_RATIO)[j]
+        state[0] = exact[0] + (neutral * states[1][0] if j == 0 else 0)
+        if n == 5:
+            state[4] = exact[4] + 2 / 3 * gain
+        else:
+            total = exact[4:7].sum(0) + 2 * gain
+            state[4:7] += (total - state[4:7].sum(0)) / 3
+        new.append(state)
+    return np.vstack(new + [2 * mid - e, b - curl @ mid])
 
 
 def radius(g):
@@ -481,6 +534,19 @@ def check_moment_scheme(moments):
             assert max(row) > 1e-5
         elif moments == 10 and "lagged" in kw:
             assert max(row) > 1e-5
+    print("  pass solver: transport sweep and local field solve in turn")
+    for passes, switch in [(2, 0), (3, 0), (4, 0), (6, 0), (8, 0), (4, 1), (6, 1)]:
+        row = [
+            max(
+                radius(pass_step(k, u, b, wp, passes, switch, moments=moments))
+                for k, u, b in samples(dim, 150)
+            )
+            - 1
+            for dim in [1, 2, 3]
+            for wp in [1.0, 10.0, 100.0]
+        ]
+        name = f"{passes} passes" + (", dissipation" if switch else "")
+        print(f"  {name:22}", " ".join(f"{g:8.1e}" for g in row))
     print("  columns: 1D, 2D, 3D, each at omega_pe*h = 1, 10, 100")
 
 

@@ -1,6 +1,6 @@
 # A shared Maxwell solver for local PIC and two-fluid regions in FLEKS
 
-December 22, 2026 · Design proposal and reproducible linear analysis
+Updated December 23, 2026 · Design, reproducible tests, and status of the full-domain fluid mode
 
 ## Project goal
 
@@ -21,9 +21,19 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 ## Current status
 
-**Decision.** Keep a shared Maxwell solver. Limit the first deliverable to a validated, fixed PIC–fluid interface. Start representative performance measurements (Phase 0C) and stability analysis (Phase 0A) now. Defer the nonlinear prototype comparison (Phase 0B) until a candidate passes the linear tests and has a credible cost advantage. Dynamic switching remains the long-term goal.
+**Implemented.** FLEKS can replace the particles of all species by five- or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). The input command is `#MOMENTFLUID`, documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
 
-**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Require the same discretization to pass charge continuity, field–matter work, and moving-plasma stability tests together. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. No production integrator has been selected. The converged midpoint scheme is an accuracy reference and probably misses the cost target (Section 3.5). The lead candidate in Sections 2.6–2.10 covers five moments, ten moments, their coupling to PIC, and steep gradients. Section 2.10 lists one time step in order. It needs one field solve per step. Both moment models have passed uniform linear tests in 1D–3D and nonlinear 1D tests, including runs that share every cell with PIC. The scheme has not been tested in current sheets, in nonlinear 2D or 3D flow, or at a spatial PIC interface.
+| Phase | State |
+|---|---|
+| 0A, linear checks | Done, except the PIC heating with the intended production settings |
+| 0B, nonlinear prototype | Main tests pass. PIC comparisons of shocks, mirror and firehose saturation, and mass ratios above 100 are open |
+| 0C, profile | Done on a laptop for GEM decks. The study of reduced particles per cell and the target hardware are open |
+| 1, full-domain fluid | Implemented and tested on CPUs |
+| 2 and 3, coupling to PIC in space | Not started |
+
+**Next decision.** The fluid costs as much as about 5 to 7 particles per cell and species (Section 3.5). By this estimate a mixed run beats full PIC by a wide margin, but it beats PIC with fewer upstream particles by the required 1.3× only if that alternative needs more than about 10. Run the particle-count study of Phase 0C before starting Phase 2.
+
+**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It has not been tested at a spatial PIC interface.
 
 **Known limit of mixed runs.** The original PIC algorithm heats a plasma that drifts quickly across a magnetic field when the time step is large. A mixed run inherits this heating in its PIC regions. Section 2.8 gives the measurements and explains how to choose the operating range. PIC itself stays unchanged.
 
@@ -31,7 +41,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 Both regions contribute current to the existing GMRES electric field solver and share the nodal electric field and cell-centered magnetic field.
 
-The first implementation assigns both species the same mode on fixed physical blocks. Store the mode separately from `activeRegion` and transfer it by physical location when AMReX repartitions boxes. Start with a single level, periodic boundaries, a fixed time step, nonrelativistic motion, and no external sources. Target smooth magnetized waves and inflow far from reconnection sites. Keep shocks, sheaths, strong beams, and electron diffusion regions in PIC.
+The first implementation assigns both species the same mode on fixed physical blocks. Store the mode separately from `activeRegion` and transfer it by physical location when AMReX repartitions boxes. Start with a single level, periodic boundaries, nonrelativistic motion, and no external sources. Target smooth magnetized waves and inflow far from reconnection sites. Keep shocks, sheaths, strong beams, and electron diffusion regions in PIC.
 
 ### Why these choices
 
@@ -172,9 +182,9 @@ Here $T$ is the linear stability polynomial of three-stage SSPRK3. It is inexpen
 
 The composition is formally second-order for smooth, resolved dynamics. Pressure and magnetic forces act at different stages, so equilibria and charge continuity need independent checks. **The centered variant above fails the drift test in Section 3.3.** Keep it as a diagnostic control. A revised one-solve scheme must account for the difference between time-integrated transport current and the current used in Ampère's law, then pass the full stability tests before nonlinear development.
 
-### 2.6 Lead candidate: one implicit scheme for both moment models
+### 2.6 Implemented scheme: one implicit scheme for both moment models
 
-Five- and ten-moment species use the same time step and differ only in the pressure equation (Section 2.7). Like a PIC species, each one returns a current that is affine in the unknown midpoint field $\bar E$, so any mix of five-moment, ten-moment, and PIC species shares one linear solve. The scheme is implicit midpoint with products of two midpoint unknowns linearized about known data. Every stored fluid variable, $E^n$, and $B^n$ sits at an integer step, so startup, restart, and a change of $h$ need no extra data.
+Five- and ten-moment species use the same time step and differ only in the pressure equation (Section 2.7). Like a PIC species, each one returns a current that is affine in the unknown midpoint field $\bar E$, so any mix of five-moment, ten-moment, and PIC species shares one field equation. The scheme is implicit midpoint with products of two midpoint unknowns linearized about known data. Every stored fluid variable, $E^n$, and $B^n$ sits at an integer step, so startup, restart, and a change of $h$ need no extra data.
 
 **Notation.** $\mathbf G=DW^\dagger$ is the centered cell gradient with the transverse averaging of Section 2.1, where $D$ is the node-to-cell gradient. $\mathcal B=WW^\dagger B$ is the averaged magnetic field and $a=q_s/m_s$. $P$ is the pressure tensor, equal to $pI$ for five moments. Bars mark midpoint values and species subscripts are dropped. For a mass flux $\mathbf M$ and a vector $\mathbf v$ define
 
@@ -210,15 +220,17 @@ $$
 
 together with the pressure equation of Section 2.7. As in the existing PIC solver, $\bar E$ stands for $E^{n+\theta}$. Use $\theta=1/2$ (Section 2.8).
 
-**Matrix–vector product.** Eliminating everything but $\bar E$ gives one nonsymmetric system. For a trial $E$, drop all known terms and do the following for each species.
+**Solving Step 2 in passes.** The code alternates transport and field solves a fixed number of times, `nPass`, 6 by default. Start with $\bar E=E^n$ and the fluid state at $t^n$. Each pass does the following.
 
-1. Form $\bar B-B^n=-\tfrac h2CE$ and average it to cells with $WW^\dagger$.
-2. Sweep over $(\bar{\mathbf u},\bar\rho,\bar P)$ together. Each sweep exchanges ghost cells once, evaluates $N$, $\mathbf G\cdot\bar P$, $\mathbf G\cdot\bar{\mathbf M}$, and the pressure terms from the previous sweep, and then applies the local rotations. The velocity rotation is $\alpha_b$ with $\mathbf b=\tfrac h2a\mathcal B^n$.
-3. Deposit $a\,W^\dagger\bar{\mathbf M}$ and add it to the field terms and the PIC product `nodeMM`$\cdot E$.
+1. **Transport.** Evaluate $N$, $\mathbf G\cdot\bar P$, $\mathbf G\cdot\bar{\mathbf M}$, the pressure terms, and $\bar B-B^n=-\tfrac h2C\bar E$ from the last pass. Apply the local rotations, with $\alpha_b$ and $\mathbf b=\tfrac h2a\mathcal B^n$ for the velocity. Leave out the force $W\bar E$. This gives new $\bar\rho$ and $\bar P$, a velocity $\mathbf u^*$, and the current $J^*$ for $\bar E=0$.
+2. **Field solve.** Solve for $\bar E$ with GMRES. The matrix holds the field terms, `nodeMM`, and the local fluid response $\delta J=\tfrac h2a^2W^\dagger[\tilde\rho\,\alpha_bW\bar E]$. The response is a stored $3\times3$ matrix per cell, summed over species, so a product needs no transport and no extra ghost exchange.
+3. **Kick.** Set $\bar{\mathbf u}=\mathbf u^*+\tfrac h2a\,\alpha_bW\bar E$.
 
-The right-hand side is the same operation with $E=0$ and the known terms included. Use one fixed number of sweeps in the right-hand side, in every product, and in Step 3. GMRES then sees one fixed matrix, and the accepted current is the current it solved for. Expect the error to shrink per sweep by a factor of roughly $\tfrac h2(|\mathbf u|+c_{\rm fast})\|\mathbf G\|$, with $\|\mathbf G\|\le(\sum_d\Delta x_d^{-2})^{1/2}$. The fluid term needs a wider stencil than `nodeMM`, so apply it without storing a matrix.
+Each solve starts from the last $\bar E$. All passes are solved to the same absolute error, the solver tolerance times the first residual, so later passes need fewer iterations. The error of the passes shrinks by a factor of roughly $\tfrac h2(|\mathbf u|+c_{\rm fast})\|\mathbf G\|$, with $\|\mathbf G\|\le(\sum_d\Delta x_d^{-2})^{1/2}$.
 
-**Step 3. Accept.** Repeat the sweeps with the solved $\bar E$. Let $\mathbf L=2(\bar{\mathbf u}-\mathbf u^n)+\tfrac h{\tilde\rho}[N(\bar{\mathbf u})+\mathbf G\cdot\bar P]$ be the Lorentz impulse per unit mass and $\bar e$ the midpoint internal energy, $\bar p/(\gamma-1)$ or $\tfrac12\mathrm{tr}\bar P$. Then
+An earlier draft put a fixed number of transport sweeps inside every matrix–vector product. Both forms converge to the same step. The passes are simpler and move the ghost exchanges out of GMRES, at the price of several cheaper solves. The tables call the older form *joint sweeps*.
+
+**Step 3. Accept.** Use the state after the last pass. Let $\mathbf L=2(\bar{\mathbf u}-\mathbf u^n)+\tfrac h{\tilde\rho}[N(\bar{\mathbf u})+\mathbf G\cdot\bar P]$ be the Lorentz impulse per unit mass and $\bar e$ the midpoint internal energy, $\bar p/(\gamma-1)$ or $\tfrac12\mathrm{tr}\bar P$. Then
 
 $$
 \rho^{n+1}=\rho^n-h\,\mathbf G\cdot\bar{\mathbf M},\qquad
@@ -230,7 +242,7 @@ $$
 -h[K+\bar{\mathbf u}\cdot(\mathbf G\cdot\bar P)+\bar P:\mathbf G\bar{\mathbf u}+\mathbf G\cdot(\bar e\bar{\mathbf u})],
 $$
 
-with $E^{n+1}=[\bar E-(1-\theta)E^n]/\theta$ and $B^{n+1}=B^n-hC\bar E$. Every term is known, so no further solve is needed. If $\mathbf G_{ij}$ are the antisymmetric coefficients of $\mathbf G$, the kinetic energy flux divergence is
+with $B^{n+1}=B^n-hC\bar E$. Let $r$ be the residual of the field equation for the accepted current, including the diffusive current of Section 2.9. Then $E^{n+1}=[\bar E+r-(1-\theta)E^n]/\theta$. Adding $r$ makes Ampère's law, and with it Gauss's law, exact for any solver tolerance. Every term is known, so no further solve is needed. If $\mathbf G_{ij}$ are the antisymmetric coefficients of $\mathbf G$, the kinetic energy flux divergence is
 
 $$
 K_i=\sum_j\mathbf G_{ij}\cdot(\bar{\mathbf M}_i+\bar{\mathbf M}_j)\,\tfrac14(\mathbf u_i^n\cdot\mathbf u_j^n+\mathbf u_i^{n+1}\cdot\mathbf u_j^{n+1}).
@@ -240,10 +252,10 @@ The new internal energy is $e^{n+1}=\mathcal E^{n+1}-|\mathbf m^{n+1}|^2/(2\rho^
 
 **Properties.**
 
-- **Charge.** The same $\bar{\mathbf M}$ updates density and enters Ampère's law, and $\mathbf G\cdot=D_EW^\dagger$. The fluid Gauss residual is preserved for any number of sweeps, up to the linear solver tolerance.
-- **Energy.** All fluid energy fluxes are shared between cells, and the work $a\bar{\mathbf M}\cdot W\bar E$ is exactly what the field loses at $\theta=1/2$. Fluid plus field energy is conserved for any number of sweeps, up to the solver tolerance. Time errors in kinetic energy appear as heat, so monitor the energy partition.
+- **Charge.** The same $\bar{\mathbf M}$ updates density and enters Ampère's law, and $\mathbf G\cdot=D_EW^\dagger$. The fluid Gauss residual is preserved to roundoff for any number of passes and any solver tolerance.
+- **Energy.** All fluid energy fluxes are shared between cells, and the work $a\bar{\mathbf M}\cdot W\bar E$ is exactly what the field loses at $\theta=1/2$. Fluid plus field energy is conserved for any number of passes, up to the solver tolerance. Time errors in kinetic energy appear as heat, so monitor the energy partition.
 - **Momentum.** Fluid momentum changes only through the Lorentz force. Total fluid plus field momentum is not exactly conserved.
-- **Stability.** With converged sweeps the linearized step equals the midpoint update of the full operator to 3e-14. By Section 3.6 it adds no instability in a uniform plasma with isotropic pressure. The linear tests found no limit from the sound speed or from the plasma, cyclotron, or light-wave frequencies. The sweeps must still converge, and accuracy requires resolving the modes of interest.
+- **Stability.** With converged passes the linearized step equals the midpoint update of the full operator to 3e-14. By Section 3.6 it adds no instability in a uniform plasma with isotropic pressure. The linear tests found no limit from the sound speed or from the plasma, cyclotron, or light-wave frequencies. The passes must still converge, which limits the flow and thermal speeds (Section 2.9), and accuracy requires resolving the modes of interest.
 - **Gyration.** Pressure has its own equation and is never taken from a partly cancelled midpoint velocity, so the bias in Section 2.4 does not arise.
 
 **Linear tests.** The table gives the largest growth per step over random wavevectors, drifts, and field directions in 1D–3D at $\omega_{pe}h=1$, 10, and 100, with the other parameters of Section 2.1. Reproduce it with [the magnetized drift test](check_magnetized_drift.py).
@@ -256,15 +268,20 @@ The new internal energy is $e^{n+1}=\mathcal E^{n+1}-|\mathbf m^{n+1}|^2/(2\rho^
 | Eight joint sweeps | 2e-6 | 2e-6 |
 | Six joint sweeps | 9e-7 | 2e-6 |
 | Four joint sweeps | 1e-3 | 1e-3 |
+| Eight passes | 1e-7 | 4e-7 |
+| **Six passes, the default** | 9e-6 | 9e-6 |
+| Four passes | 2e-4 | 3e-4 |
+| Three passes | 1e-3 | 1e-3 |
+| Two passes | 2e-2 | 2e-2 |
 | Known $B^n$ in the fluid force | 0.12 | 0.12 |
 | Pressure force from an explicit half step | < 1e-11 | 3e-4 |
 | $\theta=0.51$ | 7e-5 | 7e-5 |
 
-Start with ten sweeps and test the count again whenever the largest flow or thermal Courant number rises. The explicit half-step pressure of an earlier draft works only for five moments. Taking the drift current from half-step density also fails, with growth up to 0.04.
+Six passes leave a growth of at most 9e-6 per step, or 1% in 1,000 steps. Use eight for much longer runs. Test the count again whenever the largest flow or thermal Courant number rises. The explicit half-step pressure of an earlier draft works only for five moments. Taking the drift current from half-step density also fails, with growth up to 0.04.
 
 ### 2.7 Pressure equations
 
-**Five moments.** With $p^n$ known, solve in the same sweeps
+**Five moments.** With $p^n$ known, solve in the same passes
 
 $$
 \bar p=p^n-\tfrac h2[Q(\mathbf u^n,\bar p)+Q(\bar{\mathbf u},p^n)-Q(\mathbf u^n,p^n)],\qquad
@@ -288,19 +305,19 @@ $$
 -\tanh\big(\tfrac{h\nu}2\big)\big(\bar P-\tfrac13\mathrm{tr}(\bar P)I\big).
 $$
 
-In each sweep, evaluate $F$ from the previous sweep and solve for the terms with $\mathcal B^n$ and $\nu$ in each cell. This is a $6\times6$ system whose matrix is fixed during the step, so invert it once per cell and species. The rotation keeps the trace and needs no resolution of the gyroperiod for stability. After Step 3 restore the conservative energy without changing the shape of the tensor,
+In each pass, evaluate $F$ from the last pass and solve for the terms with $\mathcal B^n$ and $\nu$ in each cell. Section 2.10 gives the $6\times6$ system. The rotation keeps the trace and needs no resolution of the gyroperiod for stability. After Step 3 restore the conservative energy without changing the shape of the tensor,
 
 $$
 P^*=2\bar P-P^n,\qquad P^{n+1}=P^*\,\frac{2e^{n+1}}{\mathrm{tr}P^*} .
 $$
 
-**Heat-flux closure.** The last term of the midpoint equation relaxes the tensor toward isotropy at $\nu=v_{th}|k_0|$. The hyperbolic tangent makes the anisotropy decay by exactly $e^{-\nu h}$ per step without overshoot at large $\nu h$. This is the local closure of [Wang et al.](https://arxiv.org/abs/1409.0262). It preserves the trace, so it does not affect total energy. The wavenumber $k_0$ is a model parameter. Start from $1/d_s$, calibrate it for each species against PIC, and report the sensitivity. With $\nu=0$ the model reduces to the double-adiabatic response in strong fields. A large $\nu$ gives the five-moment model.
+**Heat-flux closure.** The last term of the midpoint equation relaxes the tensor toward isotropy at $\nu=v_{th}|k_0|$. The hyperbolic tangent makes the anisotropy decay by exactly $e^{-\nu h}$ per step without overshoot at large $\nu h$. This is the local closure of [Wang et al.](https://arxiv.org/abs/1409.0262). It preserves the trace, so it does not affect total energy. The wavenumber $k_0$ is a model parameter. The input `closureK0` sets $k_0d_s$ with the local inertial length $d_s$, and 0 switches the closure off. Start from 1, calibrate it for each species against PIC, and report the sensitivity. With $\nu=0$ the model reduces to the double-adiabatic response in strong fields. A large $\nu$ gives the five-moment model.
 
 **Which model to use.** Use five moments where collisions or mixing keep the pressure isotropic, and as the reference for testing. Use ten moments where magnetized compression, shear, or flow into a reconnection region drives anisotropy, and as the layer next to PIC. Neither model describes beams or wave–particle resonance. Select the model per species with an input option and share one implementation of Section 2.6.
 
 **Positivity.** Without the method of Section 2.9, reject the step if $\rho^{n+1}$ or $e^{n+1}$ is not positive, or if $P^{n+1}$ has a nonpositive eigenvalue. Strong shear, or unresolved gyration of a nearly singular tensor, can violate it. Section 2.9 replaces rejection by retries and conservative repairs.
 
-**Nonlinear tests.** [The 1D prototype](check_moment_solvers.py) advances any mix of five-moment, ten-moment, and PIC species with one field solve in one spatial dimension and three velocity components. It runs its tests in parallel in one to two minutes.
+**Nonlinear tests.** [The 1D prototype](check_moment_solvers.py) advances any mix of five-moment, ten-moment, and PIC species with one field solve in one spatial dimension and three velocity components. It runs its tests in parallel in about two minutes. Unless noted, the tables use converged or ten joint sweeps. The pass solver gives the same orders, and its $\bar E$ differs from the converged one by 1e-4, 1e-7, and 1e-10 after 2, 4, and 6 passes.
 
     python3 docs/plans/check_moment_solvers.py
 
@@ -325,13 +342,13 @@ The last test compresses electrons across a strong field in a fast wave and meas
 **Limits.**
 
 - The equations above have no dissipation. Section 2.9 adds it for steep gradients.
-- The equal GMRES counts exclude the sweeps. Ten sweeps mean ten ghost exchanges per product, carrying 5 or 10 variables per species, unless wider ghost layers are used. This may be the largest fluid cost. Measure it as part of $r$ and $D$ in Section 3.5.
-- The nonlinear tests are one-dimensional. The 2D and 3D evidence is linear, uniform, and isotropic. A separate linear check of the ten-moment equations with anisotropic backgrounds, not yet archived, showed weak growth even at rest for $p_\parallel/p_\perp=1.5$, about 5e-5 per step at $\omega_{pe}h=1$. Compare such growth with kinetic theory before trusting strongly anisotropic states.
-- The heat-flux closure was tested only for linear stability. Differential electron–ion drift, current sheets, magnetic force balance, wave dispersion, and preconditioning are untested.
+- The equal GMRES counts exclude transport. Section 3.5 gives the measured cost.
+- For $p_\parallel/p_\perp=1.5$ and 3 at rest, ten moments grow by 5e-5 and 2e-4 per step. This is the growth of the ten-moment equations themselves, reproduced to all printed digits, and not a numerical error (Phase 0A). Whether the kinetic plasma grows equally fast has not been checked.
+- The heat-flux closure was tested for linear stability, for its exact decay rate, and in current sheets, but not against PIC. Preconditioning is untested.
 
 ### 2.8 Compatibility with the PIC solver
 
-**One field solve.** All species use the same $\bar E=E^{n+\theta}$, the same nodal $E$, and the same cell-centered $B$. The field matrix is the existing one plus the matrix-free fluid product. The right-hand side is $\hat J_{PIC}$ plus the fluid current for $E=0$.
+**One field solve.** All species use the same $\bar E=E^{n+\theta}$, the same nodal $E$, and the same cell-centered $B$. The field matrix is the existing one plus the local fluid response. The right-hand side is $\hat J_{PIC}$ plus the fluid current for $E=0$. A mixed step deposits PIC once and repeats only the field solve in each pass.
 
 | Quantity | PIC species, as in FLEKS | Fluid species |
 |---|---|---|
@@ -339,14 +356,16 @@ The last test compresses electrons across a strong field in a fast wave and meas
 | Electric force | $\bar E$ gathered by the shape function | $W\bar E$ |
 | Magnetic rotation | Nodal $B^n$ | $\mathcal B^n$, which is the same nodal field averaged to cells, plus $\mathbf u^n\times(\bar{\mathcal B}-\mathcal B^n)$ |
 | Current | $\bar{\mathbf v}$ deposited at $\mathbf x^{n+1/2}$ | $aW^\dagger\bar{\mathbf M}$ |
-| Response to $\bar E$ | Mass matrix `nodeMM` | Sweeps of Section 2.6 |
+| Response to $\bar E$ | Mass matrix `nodeMM` | Local response and passes of Section 2.6 |
 | Field work | Same gather and deposit weights | $W$ and $W^\dagger$ |
 
 The adjoint pairs in the last row make the work on each material equal to the energy the field loses. The responses to one $\bar E$ still differ at short wavelengths (Section 3.4).
 
 **Use $\theta=1/2$ in mixed and fluid runs.** The FLEKS default of 0.51 makes drifting fluids grow by up to 7e-5 per step, or about 7% in 1,000 steps. The growth is absent at rest. This is an existing input parameter. Pure PIC runs keep their own setting.
 
-**Known limit: fast drift across the magnetic field.** The table shows the gain in electron energy, relative to the initial thermal energy, in the unmodified FLEKS 2D executable. The plasma is uniform with 64 particles per cell. Unless noted, $\omega_{pe}h=10$, $Uh/\Delta x=0.3$, and $ch/\Delta x=10$. The peak is over output at steps 25, 100, 250, 500, and 1,000. These were scratch runs, so archive the decks in Phase 0A.
+**Known limit: fast drift across the magnetic field.** The table shows the gain in electron energy, relative to the initial thermal energy, in the unmodified FLEKS 2D executable. The plasma is uniform with 64 particles per cell. Unless noted, $\omega_{pe}h=10$, $Uh/\Delta x=0.3$, and $ch/\Delta x=10$. The peak is over output at steps 25, 100, 250, 500, and 1,000. Reproduce it with [the drift decks](check_pic_drift_fleks.py) in about one minute. The last two rows replace the particles by the fluids of Phase 1.
+
+    python3 docs/plans/check_pic_drift_fleks.py path/to/2D/FLEKS.exe work_dir
 
 | FLEKS run | $\theta$ | GL | Peak gain | Gain at step 1,000 |
 |---|---:|---|---:|---:|
@@ -357,13 +376,18 @@ The adjoint pairs in the last row make the work on each material equal to the en
 | Drifting, $\omega_{pe}h=1$ | 0.51 | on | 9.2 | 9.2 |
 | Drifting at $Uh/\Delta x=0.03$ | 0.51 | on | 2.5 | 2.0 |
 | Drifting, comoving frame only | 0.51 | on | 25 | 25 |
-| Drifting, comoving frame, upwinding, and current smoothing | 0.51 | on | 0.04 | 0.03 |
+| Drifting, `#UPWINDB` only | 0.51 | on | 63 | 37 |
+| Drifting, comoving frame and `#UPWINDB` | 0.51 | on | −0.04 | −0.04 |
+| Drifting, comoving frame, `#UPWINDE`, `#UPWINDB`, and current smoothing | 0.51 | on | 0.04 | 0.03 |
+| Drifting, five-moment fluids, no particles | 0.5 | | < 1e-11 | < 1e-11 |
+| Drifting, ten-moment fluids, no particles | 0.5 | | < 1e-11 | < 1e-11 |
 
 The original PIC algorithm stays as it is, so treat this as a limit on where and how to run it.
 
 - Run full PIC with the intended settings first. Use a mixed run only where that PIC run has acceptable heating.
 - Compare every mixed run with full PIC at the same settings. The PIC region must not heat more than it does in full PIC.
-- The existing comoving, upwinding, and smoothing options control the heating in these runs. The fluid scheme must therefore work with those options switched on. Upwinding and smoothing also act on the shared fields, and their effect on fluid stability and energy has not been tested.
+- The existing comoving, upwinding, and smoothing options control the heating in these runs. **`#UPWINDE` cannot be used with a drifting fluid.** It makes the fluid grow by up to 0.04 per step, so the code refuses it. `#UPWINDB` is stable, with growth below 2e-7 per step, and is allowed. `#COMOVING`, `#SMOOTHE`, and `#SMOOTHJ` are refused because they are untested with fluids.
+- **The comoving frame together with `#UPWINDB` is enough to control the heating here.** Neither works alone, and `#UPWINDE` is not needed. Before Phase 3, make the fluid scheme work with `#COMOVING` and test its stability. Until then a mixed run cannot use the setting that controls the PIC heating.
 - Reducing the time step helps slowly. Heating was still about nine times the thermal energy at $\omega_{pe}h=1$.
 
 The prototype couples each fluid model to the original PIC algorithm, with each species split equally between the two in every cell. Heating is measured over 600 steps with $\omega_{pe}h=10$. The energy error comes from a separate 200-step wave test at rest.
@@ -397,35 +421,46 @@ $$
 \phi=\mathrm{clip}\Big[\max\Big(\frac{\sigma_f-0.02}{0.08},\ \sigma_u-1\Big),0,1\Big].
 $$
 
-Here $c=\sqrt{\gamma p/\rho}$ for five moments and $\sqrt{3P_{dd}/\rho}$ along direction $d$ for ten. Use the largest $\phi$ of all species and of the cells next to the node or face. In smooth flow $\phi$ is exactly zero and the scheme of Section 2.6 is recovered. Particle noise can raise $\phi$ next to PIC, so record how often the sensor fires there.
+Here $c=\sqrt{\gamma p/\rho}$ for five moments and $\sqrt{3P_{dd}/\rho}$ along direction $d$ for ten. Give each face the largest $\phi$ of its two cells and of all species. Give each node the largest $\phi$ of the faces along $d$ that touch it. In smooth flow $\phi$ is exactly zero and the scheme of Section 2.6 is recovered. Particle noise can raise $\phi$ next to PIC, so record how often the sensor fires there.
 
-**Step B. Set the diffusivities** along each direction $d$, at upwind strength when $\phi=1$:
+**Step B. Set the diffusivities** at each node and along each direction $d$, at upwind strength when $\phi=1$. Take the largest speed of the cells around the node:
 
 $$
 \kappa_d=\phi\,\tfrac{\Delta x_d}2\Big[\max_s|u_{s,d}|+\Big(\frac{\sum_s\rho_sc_s^2}{\sum_s\rho_s}\Big)^{1/2}\Big],\qquad
 \kappa_{s,d}=\phi\,\tfrac{\Delta x_d}2(|u_{s,d}|+c_s).
 $$
 
-The first is for mass and **must be the same for electrons and ions**. The second is for the momentum and pressure of species $s$. With separate mass diffusivities the linear drift test grows by up to 0.06 per step. With a common one it does not grow, because a neutral density gradient then carries no current.
+The first is for mass and **must be the same for electrons and ions**. The second is for the momentum and pressure of species $s$. With separate mass diffusivities the linear drift test grows by up to 5e-3 per step. With a common one it does not grow, because a neutral density gradient then carries no current.
 
-**Step C. Diffuse mass with a nodal flux.** Let $\nabla_g$ be the cell-to-node gradient, minus the adjoint of $D_E$. The extra mass flux and its charge current are
+**Which cells exchange.** The dissipation works node by node. Along direction $d$, half of the $2^D$ cells around a node lie on each side of it. A cell $i$ exchanges with the mean of the cells on the **opposite** side:
+
+$$
+(L_\kappa f)_i=\sum_{g\ni i}\sum_d\frac{\kappa_{g,d}}{2^{D-1}\Delta x_d^2}\big(\langle f\rangle_{\rm opposite}-f_i\big).
+$$
+
+In a uniform medium its symbol along $d$ is $-(2\kappa/\Delta x_d^2)\,[1-\cos\xi_d\prod_{t\ne d}\cos^2(\xi_t/2)]$, with $\xi=k\Delta x$. All weights between cells are nonnegative, no mode is invisible, and in 1D it is the usual second difference.
+
+An earlier draft used plain face differences. That fails in 2D and 3D, because the transport terms of Section 2.6 couple cells across corners and face differences do not. Cold streams at Mach 24 along the grid diagonal then reached negative density.
+
+**Step C. Diffuse mass.** Split $L_\kappa\bar\rho$ into two parts.
+
+- **The part that carries current.** Let $\nabla_g$ be the cell-to-node gradient, minus the adjoint of $D_E$. The extra mass flux and its charge current are
 
 $$
 \bar{\mathbf M}^d_g=-\kappa\nabla_g\bar\rho,\qquad
-\bar\rho=\rho^n-\tfrac h2(\mathbf G\cdot\bar{\mathbf M}+D_E\cdot\bar{\mathbf M}^d),\qquad
+\bar\rho=\rho^n-\tfrac h2(\mathbf G\cdot\bar{\mathbf M}+D_E\cdot\bar{\mathbf M}^d-S),\qquad
 \bar J^d=\sum_sa_s\bar{\mathbf M}^d_s .
 $$
 
-Add $\bar J^d$ to the fluid current in Ampère's law. The same nodal flux then moves the charge and appears in the field equation, so Gauss's law holds exactly. This flux is part of the sweeps because $\bar\rho$ is unknown.
+  Add $\bar J^d$ to the fluid current in Ampère's law. The same nodal flux then moves the charge and appears in the field equation, so Gauss's law holds exactly.
+- **The neutral part $S$.** What remains of $L_\kappa$ is an exchange among the cells on the **same** side, with weight $\langle\bar\rho\rangle_{\rm own}-\bar\rho_i$. It is absent in 1D. The lightest charged species does not use its own density here. It moves the number of particles that cancels the charge moved by the other species, so this part carries no current. The density is the one from the last pass, which makes the exchange implicit. Each pair of cells exchanges its mean momentum, and the kinetic energy lost becomes heat.
 
-In 2D and 3D, a nodal flux cannot see checkerboard modes. Add the missing part as a neutral flux known at $t^n$. For each ion species the density change is $h(D_F\kappa\nabla_F-D_E\kappa\nabla_g)\rho_i^n$, where $D_F$ and $\nabla_F$ are the face divergence and gradient. Electrons receive the number change that cancels the ion charge. This part carries no current.
-
-**Step D. Diffuse momentum and pressure with face fluxes.** Let $V\mathbf v=D_F(\rho_F\kappa_s\nabla_F\mathbf v)$, with $\rho_F$ the average of $\tilde\rho$ on the face. Add the following to the equations of Sections 2.6 and 2.7.
+**Step D. Diffuse momentum and pressure** with $L$ and the diffusivity $\kappa_s$ of each species. Let $V\mathbf v$ be the exchange $L$ of $\mathbf v$ with $\kappa_s$ weighted by the mean $\tilde\rho$ of each pair. Add the following to the equations of Sections 2.6 and 2.7.
 
 - In $N(\mathbf v)$, add $A_g(\tilde{\mathbf M}^d,\mathbf v)-V\mathbf v$, where $\tilde{\mathbf M}^d=-\kappa\nabla_g\tilde\rho$.
-- In the pressure equation, add $+\tfrac h2D_F(\kappa_s\nabla_F\bar P)+\tfrac h2H$. For ten moments $H_{ij}=2\rho\kappa_s\,\nabla_Fu_i^n\cdot\nabla_Fu_j^n$, averaged from faces to cells. It is never negative definite. For five moments use $(\gamma-1)\rho\kappa_s|\nabla_F\mathbf u^n|^2$.
-- In Step 3, add $D_E\cdot\bar{\mathbf M}^d$ to the mass flux, $\Pi_g(\bar{\mathbf M}^d,\bar{\mathbf u})-V\bar{\mathbf u}$ to the momentum flux, and the pair kinetic flux of $\bar{\mathbf M}^d$ to $K$.
-- In the energy equation, also add $+hD_F[\rho_F\kappa_s\nabla_F(\tfrac12|\bar{\mathbf u}|^2)+\kappa_s\nabla_F\bar e]$ and the field work $h\,\bar J^d\cdot\bar E$. Average the work from nodes to cells and share it among species in proportion to pressure. Sharing the total avoids spurious heating of one species and cooling of the other in a drifting plasma.
+- In the pressure equation, add $\tfrac h2(L_{\kappa_s}\bar P+H)$. $H$ is the viscous heat of each pair, half to each cell. For ten moments it is the outer product of the velocity difference at $t^n$ with itself, which is never negative definite.
+- In Step 3, add $D_E\cdot\bar{\mathbf M}^d-S$ to the mass flux, $\Pi_g(\bar{\mathbf M}^d,\bar{\mathbf u})-V\bar{\mathbf u}$ to the momentum flux, and the pair kinetic flux of $\bar{\mathbf M}^d$ to $K$.
+- In the energy equation, also add the exchange of $\tfrac12|\bar{\mathbf u}|^2$, weighted like $V$, the exchange $L_{\kappa_s}\bar e$, and the field work $h\,\bar J^d\cdot\bar E$. Average the work from nodes to cells and share it among species in proportion to their pressure at $t^n$. Sharing the total avoids spurious heating of one species and cooling of the other in a drifting plasma.
 
 $A_g$ and $\Pi_g$ use a pair form of the nodal flux. For a node with corner cells $i$ and shares $q_i=D_{ig}\cdot\mathbf M_g$, where $\sum_iq_i=0$, cell $i$ receives
 
@@ -436,26 +471,26 @@ $$
 
 where $\langle\cdot\rangle$ averages the corner cells. The pair kinetic flux replaces $q_i\mathbf v_i+q_i\langle\mathbf v\rangle-\langle q\mathbf v\rangle$ by $\mathbf v_i\cdot(q_i\langle\mathbf v\rangle-\langle q\mathbf v\rangle)$. These fluxes conserve momentum, and $A_g$ does no net work.
 
-**Step E. Check and retry.** After the field solve, form the fluid result without storing it. Mark cells with $\rho^{n+1}\le0$ or internal energy below $10^{-3}$ of its value at $t^n$. If there are any, set $\phi=1$ in those cells and two layers around them, one layer more on each retry, and repeat the step from $t^n$. Allow three retries. PIC deposits are reused and particles are pushed only after the step is accepted, so a retry costs one more field solve and never touches PIC.
+**Step E. Check and retry.** After the field solve, form the fluid result without storing it. Mark cells with $\rho^{n+1}\le0$ or internal energy below $10^{-3}$ of its value at $t^n$. If there are any, set $\phi=1$ in those cells and two layers around them, one layer more on each retry, and repeat the step from $t^n$. Allow three retries. In a mixed run, reuse the PIC deposits and push particles only after the step is accepted. A retry then repeats the field solves and never touches PIC.
 
 **Step F. Repair what is left without losing conservation.**
 
-- **Energy.** If a cell is still below the energy floor, move internal energy into it from neighbors of the same species. Each donor gives at most half of its excess to each side. In 2D and 3D divide by the number of neighbors.
+- **Energy.** If a cell is still below the energy floor, move internal energy into it from neighbors of the same species. Each donor gives at most half of its excess to each side. In 2D and 3D divide by the number of neighbors. Stop when the shortfall is below $10^{-9}$ of the floor, which is roundoff.
 - **Tensor.** If the smallest eigenvalue $\lambda$ of $P/p$, with $p=\tfrac13\mathrm{tr}P$, is below $\epsilon=10^{-3}$, replace $P$ by $(1-s)P+s\,pI$ with $s=(\epsilon-\lambda)/(1-\lambda)$. The trace is unchanged, so energy is conserved. Do this directly, without a retry.
-- **Density.** There is no repair, because moving mass would change the charge. Discard the step and halve $h$. In a fixed-step run, stop with an error.
+- **Density.** There is no repair, because moving mass would change the charge. Stop with an error after the last retry. Halving $h$ would continue the run, but it is not implemented.
 
 Count retries, energy moved, and mixed tensors for every species, and report them. Frequent repairs mean the region belongs in PIC.
 
 **Why it keeps positivity.** With frozen velocity, the diffusion makes the density operator upwind-like, and the midpoint update then keeps density positive when $h\sum_d(|u_d|+c)/\Delta x_d\lesssim1$. This argument does not cover the coupled system, which is why Steps E and F exist.
 
-**Time step.** The sweeps converge only if the transport rate is resolved. Per species and cell, use
+**Time step.** The passes converge only if the transport rate is resolved. Per species and cell, use
 
 $$
 \Lambda_i=\sum_d\frac{\max_j|\rho_ju_{j,d}|}{\rho_i\Delta x_d}
 +\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\Big(C\,\frac{\max_jp_j}{\min_j\rho_j}\Big)^{1/2},\qquad C=\gamma\ \text{or}\ 3,
 $$
 
-with the extremes over cell $i$ and its neighbors. The density ratio matters. Without it, a dense cell flowing into a light one made the sweeps diverge. The table gives the largest number of sweeps needed for a relative change of 1e-13 in 12 random rough 1D states per model.
+with the extremes over cell $i$ and its neighbors. The density ratio matters. Without it, a dense cell flowing into a light one made the iteration diverge. The table gives the largest number of joint sweeps needed for a relative change of 1e-13 in 12 random rough 1D states per model.
 
 | $h\max\Lambda$ | Five moments | Ten moments |
 |---:|---:|---:|
@@ -464,9 +499,9 @@ with the extremes over cell $i$ and its neighbors. The density ratio matters. Wi
 | 1.5 | 43 | 47 |
 | 2.0 | 63 | 62 |
 
-Require $h\max\Lambda\le1$ and aim for 0.5 or less with ten sweeps. If the time step chosen for PIC is larger, reduce the step for the whole domain or keep the region in PIC. Conservation holds for any number of sweeps, but accuracy and stability do not. Log the change in the last sweep.
+The code stops when $h\max\Lambda>1$. With an adaptive step it limits $h$ to 0.8 of this value. Aim for 0.5 or less where accuracy matters. If the time step chosen for PIC is larger, reduce the step for the whole domain or keep the region in PIC. Conservation holds for any number of passes, but accuracy and stability do not.
 
-**Linear tests.** With $\phi=1$ and $\phi=0.1$, converged or with ten sweeps, the largest growth per step was below 1e-12 for both models in 1D–3D at $\omega_{pe}h=1$, 10, and 100. A separate check confirms the identities of the nodal pair flux on a 3D grid to roundoff.
+**Linear tests.** With $\phi=1$ and $\phi=0.1$, converged, the largest growth per step was below 1e-12 for both models in 1D–3D at $\omega_{pe}h=1$, 10, and 100. With six passes and $\phi=1$ it was 1.4e-6 in 1D and below 1e-12 in 2D and 3D. Four passes gave 4e-4. A separate check confirms the identities of the nodal pair flux on a 3D grid to roundoff.
 
 **Nonlinear 1D tests.** Shock tubes use a neutral fluid. Ten moments use fast isotropization so that both models share the exact solution for $\gamma=5/3$. The error is the mean density error over the domain.
 
@@ -489,7 +524,22 @@ Require $h\max\Lambda\le1$ and aim for 0.5 or less with ten sweeps. If the time 
 | Random states, density ratio up to 100, 8 per model, $h\max\Lambda\le1$ | | All finish 100 steps. Energy and Gauss errors below 1e-13, no retries, 11 mixed tensors for ten moments |
 | Same states without the step limit, ten sweeps | | All finish with the same conservation. 3 retries for five moments, 6 for ten |
 
-**Limits.** The method is first order at shocks and smears them over several cells. The thresholds 0.02, 0.08, and 1 were tuned in 1D only. The method has not been tested nonlinearly in 2D or 3D, in shear layers or current sheets, for plasma shocks against PIC, or for energy partition between electrons and ions in shocks. It does not cure heating that comes from PIC.
+**Shock tubes in 2D.** FLEKS gives the errors of the table above when the tubes lie along an axis. The next table is for tubes along the grid diagonal, five moments, with a flow and thermal Courant number of 0.3. The Mach 24 streams stopped at this step with 128 cells and ran at 0.15. The solution stays uniform along the front.
+
+| Shock tube at 45° | 64 cells | 128 | Retries |
+|---|---:|---:|---:|
+| Sod | 0.035 | 0.023 | 0 |
+| Pressure ratio $10^4$ | 0.165 | 0.112 | 0 |
+| Near vacuum | 0.195 | 0.104 | 0 |
+| Cold streams, Mach 24 | 0.296 | 0.174 | 1 |
+
+**Limits.**
+
+- The method is first order at shocks and smears them over several cells.
+- **It widens thin current sheets.** A sheet with a half width of 1.9 cells lost 3.7% of its magnetic energy early on because the sensor fired there. At twice the resolution the loss was 0.2% for five moments and 0.4% for ten. Use at least about 4 cells per half width, keep the sheet in PIC, or set `useDissipation` to F.
+- The thresholds 0.02, 0.08, and 1 were tuned in 1D only.
+- Plasma shocks and their energy partition between electrons and ions have not been compared with PIC.
+- It does not cure heating that comes from PIC.
 
 ### 2.10 Implementation summary
 
@@ -502,9 +552,9 @@ $$
 \mathcal B_{ijk}=\sum_{l,m,n=-1}^{1}\omega_l\omega_m\omega_nB_{i+l,j+m,k+n}.
 $$
 
-The other directions follow by permutation. $W$ averages the 8 corner nodes of a cell, and $W^\dagger$ averages the 8 cells around a node. $D_x$ takes the mean of the 4 nodes on the right side of a cell minus the mean of the 4 on the left, divided by $\Delta x$. $\nabla_g$ does the same from cells to a node. In 2D, drop the sums over the inactive direction. In 1D, $\mathbf G_xf=(f_{i+1}-f_{i-1})/(2\Delta x)$. One ghost layer is enough for each sweep. $A$, $\Pi$, and $K$ use the $\mathbf G$ stencil.
+The other directions follow by permutation. $W$ averages the 8 corner nodes of a cell, and $W^\dagger$ averages the 8 cells around a node. $D_x$ takes the mean of the 4 nodes on the right side of a cell minus the mean of the 4 on the left, divided by $\Delta x$. $\nabla_g$ does the same from cells to a node. In 2D, drop the sums over the inactive direction. In 1D, $\mathbf G_xf=(f_{i+1}-f_{i-1})/(2\Delta x)$. One ghost layer is enough for each pass without dissipation. $A$, $\Pi$, and $K$ use the $\mathbf G$ stencil.
 
-**Local solves in a sweep.** With $\mathbf b=\tfrac h2a\mathcal B^n$ and a known right-hand side $\mathbf z$, the velocity is $\alpha_b\mathbf z=(\mathbf z+\mathbf z\times\mathbf b+(\mathbf z\cdot\mathbf b)\mathbf b)/(1+|\mathbf b|^2)$. For ten moments, let $\beta=\tanh(\tfrac12h\nu)$ and let $Z$ be the right-hand side. Solve in every cell
+**Local solves in a pass.** With $\mathbf b=\tfrac h2a\mathcal B^n$ and a known right-hand side $\mathbf z$, the velocity is $\alpha_b\mathbf z=(\mathbf z+\mathbf z\times\mathbf b+(\mathbf z\cdot\mathbf b)\mathbf b)/(1+|\mathbf b|^2)$. For ten moments, let $\beta=\tanh(\tfrac12h\nu)$ and let $Z$ be the right-hand side. Solve in every cell
 
 $$
 (1+\beta)P_{ij}-\tfrac\beta3\delta_{ij}\mathrm{tr}P-R_{ij}(P,\mathbf b)=Z_{ij},
@@ -518,14 +568,9 @@ R_{zz}&=2(P_{xz}b_y-P_{yz}b_x),& R_{yz}&=(P_{zz}-P_{yy})b_x+P_{xy}b_y-P_{xz}b_z 
 \end{aligned}
 $$
 
-The matrix depends only on data at $t^n$. Invert it once per step and store it, or solve it directly in every sweep to save 36 values per cell and species.
+$R(\cdot,\mathbf b)$ has the eigenvalues $0$, $\pm i|\mathbf b|$, and $\pm2i|\mathbf b|$, so the inverse is a polynomial of degree 4 in $R$. The code evaluates it directly and stores no $6\times6$ matrices.
 
-**Sweeps.** A sweep replaces $(\bar{\mathbf u},\bar\rho,\bar P)$ by new values computed only from the previous sweep.
-
-- **With known terms**, for the right-hand side and Step 3, start from $(\mathbf u^n,\rho^n,P^n)$.
-- **Without known terms**, for a matrix–vector product, start from zero and drop every term that does not contain $\bar E$, $\bar{\mathbf u}$, $\bar\rho$, or $\bar P$.
-
-Both use the same fixed number of sweeps. The result for a given $\bar E$ is then exactly the known part plus the product, so the accepted current equals the solved one. Never stop the sweeps early on a tolerance inside GMRES, because that would change the matrix between products.
+**Passes.** Start from $(\mathbf u^n,\rho^n,P^n)$. A transport step uses only values of the last pass. The number of passes is fixed, so mass, energy, and Gauss's law do not depend on a convergence test. The matrix of the field solve is the same in all passes of a step.
 
 In the momentum equation, use $\tilde\rho=\max(\rho^n-\tfrac h2[\mathbf G\cdot\mathbf m^n-D_E\cdot(\kappa\nabla_g\rho^n)],\tfrac12\rho^n)$. It is only a linearization weight, so the lower bound does not affect conservation.
 
@@ -533,19 +578,21 @@ In the momentum equation, use $\tilde\rho=\max(\rho^n-\tfrac h2[\mathbf G\cdot\m
 
 1. Compute $\Lambda$ and check the time step.
 2. **PIC:** deposit $\hat J$ and `nodeMM` from $\mathbf x^{n+1/2}$, $\mathbf v^n$, and nodal $B^n$. Keep them for the whole step.
-3. For each fluid species, fill ghost cells, average $B^n$ to $\mathcal B^n$, and compute the sensor, $\kappa$, $\kappa_s$, $\tilde\rho$, $H$, and the $6\times6$ inverses.
-4. Run the sweeps with known terms and $\bar E=0$. Deposit the fluid current and add it to $\hat J$ to complete the right-hand side.
-5. Solve for $\bar E$ with GMRES. Each product is the existing field and `nodeMM` product plus one set of sweeps without known terms, including $\bar J^d$. Start from $E^n$, or from the last solution on a retry.
-6. Run the sweeps with known terms and the solved $\bar E$. Form $\rho^{n+1}$, $\mathbf m^{n+1}$, and $\mathcal E^{n+1}$ for all fluid species.
+3. For each fluid species, fill ghost cells, average $B^n$ to $\mathcal B^n$, and compute the sensor, $\kappa$, $\kappa_s$, $\tilde\rho$, $H$, and the local response.
+4. Set $\bar E=E^n$, or the last solution on a retry.
+5. Repeat `nPass` times: transport, add the fluid current to $\hat J$, solve for $\bar E$ with GMRES from its last value, and kick the velocities.
+6. Form $\rho^{n+1}$, $\mathbf m^{n+1}$, and $\mathcal E^{n+1}$ for all fluid species.
 7. If a cell fails the check of Step E, raise $\phi$ there and return to step 3. After three retries, apply the repairs of Step F.
 8. Accept the fluid state. For ten moments, rescale and check the tensor.
 9. **PIC:** update velocities with $\bar E$ and $B^n$ and push positions.
-10. Update $E^{n+1}$ and $B^{n+1}$, exchange ghost cells, and apply the existing Gauss's law correction to PIC particles only.
-11. Record conservation, Gauss residual, last sweep change, sensor use, retries, and repairs.
+10. Update $E^{n+1}$ with the residual of Step 3 in Section 2.6, update $B^{n+1}$, exchange ghost cells, and apply the existing Gauss's law correction to PIC particles only.
+11. Record conservation, sensor use, retries, and repairs.
+
+Phase 1 implements all steps except the PIC ones.
 
 **Start and restart.** Set the fluid state, $E$, and $B$ at the same time level. Make $E$ satisfy the discrete Gauss's law for the initial charge, because the scheme preserves any initial error. A restart needs only $(\rho,\mathbf m,p\text{ or }P)$, $E$, $B$, and the particles.
 
-**Scope.** This is a complete algorithm for a periodic, uniform, single-level grid. Inflow, outflow, and wall boundaries, coupling to the MHD model, the PIC–fluid interface, mesh refinement, and the existing comoving, upwinding, and smoothing options still need their own design.
+**Scope.** This is a complete algorithm for a periodic, uniform, single-level grid. The code refuses anything else with a message. Inflow, outflow, and wall boundaries, coupling to the MHD model, the PIC–fluid interface, mesh refinement, and the existing comoving, upwinding, and smoothing options still need their own design.
 
 ## 3. Stability, accuracy, and computational cost
 
@@ -637,6 +684,22 @@ At Nyquist, the responses are $1/3$ and zero. A mode switch can change the field
 
 ### 3.5 Performance decision
 
+**Measured cost.** One CPU core of a laptop, double precision, two species, smooth flow, six passes. PIC costs about 0.5 µs in 2D and 1 µs in 3D per cell, step, and particle pair, where a pair is one particle of each species.
+
+| | 2D, five moments | 2D, ten | 3D, five | 3D, ten |
+|---|---:|---:|---:|---:|
+| µs per cell and step | 2.6 | 3.4 | 4.7 | 6.1 |
+| Same cost as this many particles per cell and species | 5 | 7 | 5 | 6 |
+| µs with dissipation in every cell, the worst case | | | 14 | 23 |
+
+GMRES takes about half of the fluid time, with 15 to 17 products in the first pass and fewer later. A double current sheet ran 7 to 10 times faster than PIC with 64 particles per cell.
+
+**Profile of PIC.** In GEM decks on one core, particle work takes about 98% of the time. In 2D with 64 particles per cell the Gauss's law correction takes 51%, the mover 21%, the mass matrix 18%, moments 5%, and the electric field update 1.2%. In 3D with 27 particles per cell the field update takes 2.3%. The estimates below assumed 27% and are therefore too pessimistic about extra field solves. They are kept for runs in which the field solve does dominate, for example at large MPI counts.
+
+**What this means.** Let 10% of the particle work remain in PIC, and use the 3D ten-moment cost of 6.1 pairs. Against 64 particles per cell and species, the mixed run costs $0.1+0.9\times6.1/64=0.19$ of full PIC, about 5 times less. Reducing the upstream particles by a factor $\kappa$ costs $0.1+0.9/\kappa$. The mixed run reaches the 1.3× threshold below only for $\kappa\lesssim6$, that is if PIC needs more than about 10 particles per cell upstream. These numbers exclude interface work, load imbalance, and MPI scaling.
+
+The rest of this section is the original estimate.
+
 Let $P,F,O$ be the fractions of baseline PIC step time spent on particles, fields, and other work. Let $f$ be the remaining fraction of particle work, $r$ the cost of all field solves relative to one baseline solve including preconditioning and warm starts, and $D$ the extra fluid, interface, GL, and communication cost normalized by the baseline step time. Estimate wall-clock speedup as
 
 $$
@@ -696,9 +759,11 @@ Overhead $D$ and a smaller fluid region both shrink an already limited gain. **P
 | $E^n$ | 1e-10 | 11–12 | 13–19 |
 | Previous pass | 1e-10 | 11–12 | 5.6–7.6 |
 
-The counts exclude rebuilding the fluid matrix, transport, and communication. The test has no preconditioner, so FLEKS ratios may differ. Even with warm starts, simple outer iteration exceeds the limits above. Treat converged midpoint as the accuracy reference and do not plan production around it unless a coupled preconditioner or an accelerated iteration brings $r$ below the limit. The scheme in Section 2.6 needs one solve with nearly the same number of products as the local mass matrix, so $r$ close to one is plausible. Its transport sweeps are extra, exchange twice as much data for ten moments as for five, and must be timed on the target hardware.
+The counts exclude rebuilding the fluid matrix, transport, and communication. The test has no preconditioner, so FLEKS ratios may differ. Even with warm starts, simple outer iteration exceeds the limits above. Treat converged midpoint as the accuracy reference and do not plan production around it unless a coupled preconditioner or an accelerated iteration brings $r$ below the limit. The pass solver of Section 2.6 also repeats the field solve, with warm starts and one absolute tolerance. Its cost is acceptable because the field solve is a small part of the PIC time, not because $r$ is close to one.
 
 #### Memory budget
+
+The implemented fluid stores about 93 (five moments) or 153 (ten) doubles per cell for two species, that is 0.7 or 1.2 kB. A full-domain fluid run does not allocate `nodeMM`.
 
 In a 3D double-precision build, [the nodeMM layout](../../include/Array1D.h#L91) uses $243\times8=1{,}944$ bytes per allocated node. This allocation survives a switch to fluid in the baseline design. At an illustrative 72 bytes per particle, two species with 64 PPC each require 9,216 bytes per cell for particle records alone. At eight PPC each they require 1,152 bytes. Measure the actual particle record size and allocated capacity, including spare capacity after conversion.
 
@@ -811,23 +876,41 @@ Require several consecutive windows below a stricter threshold before leaving PI
 
 **Common diagnostics.** Track electron and ion bulk and internal energies, electric and magnetic energies, species-resolved $J_s\cdot E$, minimum density and pressure, and the high-wavenumber field energy. For smooth adiabatic fluid runs monitor the material entropy proxy $\log(p_s/\rho_s^\gamma)$ along trajectories or its mass-weighted integral. Separate physical entropy generation in shocks from numerical heating in smooth flow. Record raw and corrected Gauss residuals, total material plus field momentum, and cumulative energy changes from switching, correction, and filtering. These measurements distinguish a correct total energy from a compensating error in its partition.
 
-### Phase 0C — Profile full PIC and alternatives first
+### Phase 0C — Profile full PIC and alternatives first (partly done)
+
+**Done.** Serial GEM profiles on a laptop (Section 3.5). **Open.** The particle-count study, the target hardware and MPI layout, and a production deck. The particle-count study decides whether Phase 2 is worth starting.
 
 Profile a representative 2D or 3D case on the intended MPI layout. Separate particle push, moment deposition, matrix assembly and reduction, GMRES setup and iterations, GL correction, redistribution, and communication. Avoid double-counting nested timers. Record the slowest rank, memory high-water marks, and wall time per unit simulated time.
 
 Run upstream PPC reductions by factors of 2, 5, and 10 where feasible. Measure changes in field noise, heating, reconnection, and energy partition. Include the existing hybrid mode and MHD-coupled adaptive PIC where their electron and field models suit the use case. Flag differences in retained physics. Run the PPC study first because it can end the project cheaply. Set the budget in Section 3.5 from the fastest acceptable alternative and apply the proposed 1.3× threshold there before funding interface work.
 
-### Phase 0A — Verify the coupled discretization (open)
+### Phase 0A — Verify the coupled discretization (done except production settings)
+
+Results of [the Phase 0A checks](check_phase0.py), which run in seconds:
+
+    python3 docs/plans/check_phase0.py
+
+| Check | Result |
+|---|---|
+| Electrons drifting along B relative to ions | No growth below the threshold of the fluid model. Above it, 0.020 per step against 0.019 in the model for five moments, 0.023 against 0.022 for ten |
+| Phase speeds at 26 cells per wavelength | Errors up to 1.0% |
+| Anisotropic ten moments at rest | Same growth as the ten-moment equations |
+| Firehose threshold | Unstable for $\beta_\parallel-\beta_\perp$ between 1.95 and 2.05. Theory gives 2 |
+| Existing field upwinding with drifting fluids | `#UPWINDE` unstable, up to 0.04 per step. `#UPWINDB` below 2e-7 |
+
+**Open.** Measure the PIC heating with the intended production settings, and test the fluid with the comoving option (Section 2.8). The rest of this section is the original task list.
 
 Use the failures in Sections 3.2, 3.3, 3.6, and 3.7 as regression controls. Keep the averaged-B centered midpoint as the reference. Make the scheme of Sections 2.6–2.10 the lead candidate for both moment models. Its solver structure, work identity, uniform-drift stability, one constant-pressure drifting equilibrium, and coupling to the original PIC algorithm in shared cells at rest are done in the prototype. Test differential drift, magnetic force balance, low-frequency phase speeds, and anisotropic ten-moment backgrounds next.
 
-**Set the PIC operating range.** Archive the drift decks of Section 2.8. Run the original PIC algorithm with the intended production settings and record its heating. Then test the fluid scheme linearly with the existing comoving, upwinding, and smoothing options. Do not modify PIC to widen the range.
+**Set the PIC operating range.** Run the original PIC algorithm with the intended production settings and record its heating. Then test the fluid scheme linearly with the existing comoving, upwinding, and smoothing options. Do not modify PIC to widen the range.
 
 **Remaining checks.** If the grid placement prevents compatible coupling, compare nodal control volumes and subcell quadrature. Reevaluate pass counts for each new operator. Require stable physical modes, convergent iterations where needed, consistent work, and compatible charge transport on the same update.
 
 Random drift, field, and propagation directions are now covered in 1D–3D for uniform common drift. Rerun that test whenever an operator changes. Extend it to differential electron–ion drift in a consistent equilibrium. Check strong-field limits and phase errors on low-frequency branches. Use a periodic variable-density equilibrium with constant pressure and zero flow to test the assembled linear operator where independent Fourier modes no longer apply. Compare growth to the linearized physical model and a time-refined solution. Reject unexplained growth in stable equilibria even when the total CFL is below 0.4.
 
-### Phase 0B — Compare nonlinear prototypes after 0A and 0C
+### Phase 0B — Compare nonlinear prototypes after 0A and 0C (main tests done)
+
+**Done** in the 1D prototype: conservation, second order in time, translation, gyration, compression against PIC, shock tubes, rough states, Harris pressure balance, and the accuracy of the pass solver. Shocks at 45°, nonlinear flow, and current sheets in 2D and 3D were run in FLEKS (Phase 1). **Open:** plasma shocks and energy partition against PIC, firehose and mirror saturation, the scan of $k_0$, and mass ratios other than 100. The rest of this section is the original task list.
 
 Build a standalone finite-volume prototype with one spatial dimension and three velocity components for both moment models. Compare the three pressure treatments in Section 2.4 for the midpoint reference. Use averaged-B converged midpoint only within its verified range. Check it against time and space refinement. Start from [the existing prototype](check_moment_solvers.py) and carry it forward only after it passes the remaining Phase 0A tests. Use identical initial states, grids, physical durations, and error budgets. Test uniform-field gyromotion, nonuniform rotation, neutral density advection, warm longitudinal waves, low-frequency ion acoustic waves, and whistlers. Then test oblique waves in two dimensions, Harris equilibrium, and Nyquist noise.
 
@@ -838,9 +921,31 @@ Build a standalone finite-volume prototype with one spatial dimension and three 
 - For ten moments, compare anisotropy growth and saturation with PIC for magnetized compression, shear, and a firehose or mirror unstable state. Scan $k_0$ and record where the tensor loses positivity.
 - Compare $B^n$ and iterated midpoint magnetic forces in time-varying fields. Sweep mass ratios 25, 100, and 1836 at fixed $h$. Report the electron acoustic CFL to distinguish changes in time resolution from closure errors.
 
-### Phase 1 — Full-domain fluid mode in FLEKS
+### Phase 1 — Full-domain fluid mode in FLEKS (implemented)
 
-Implement the five-moment model first, then add the ten-moment pressure equation to the same transport, sweep, and current code. Both are deliverables of this phase. Use a single level with zero particle allocations and pushes. Follow the step order of Section 2.10. In the linear regime, reproduce the prototype results of Sections 2.6 and 2.7 for each model. Reproduce the shock tubes of Section 2.9. Compare against a direct matrix solve and repeat with one box, multiple boxes, MPI, and restarts. Run pure PIC regressions and require results identical to those before this project. From identical initial data, compare $J$, $ME$, the fields, work, and mass fluxes individually. Measure simulated time per wall-clock second for both models, including the ghost exchanges in the sweeps, and estimate the benefit at the expected PIC coverage. If the design cannot break even, optimize solve cost or reconsider the method before proceeding.
+Both moment models are implemented in [MomentFluid.cpp](../../src/MomentFluid.cpp) and [PicMomentFluid.cpp](../../src/PicMomentFluid.cpp). Add this to a deck with periodic boundaries and `#SOLVEEM`:
+
+    #MOMENTFLUID
+    T                       useMomentFluid
+    6                       nPass
+    0.0                     closureK0
+    T                       useDissipation
+    5                       nMoment     Species 0
+    10                      nMoment     Species 1
+
+| Check | Result |
+|---|---|
+| One step from the same state as the prototype, both models, all axes, $\omega_{pe}h$ up to 100 | Agrees to 2e-10 or better, limited by the solver tolerance |
+| Random 2D and 3D states | Energy to 2e-15 and mass to 2e-16 per step, Gauss's law to about 1e-15 |
+| Different boxes and 1, 3, or 4 MPI ranks | Same result to 4e-14 |
+| Drift across B, 1,000 steps, $\omega_{pe}h=1$ and 3 | Energies constant to about 1e-13 |
+| Ion acoustic wave | Frequency 0.6% below theory |
+| Shock tubes along an axis | Same errors as the prototype |
+| Rough and shocked flow in 2D and 3D, up to 800 steps | All finish, energy to 1e-10 |
+| Restart | Passes in 2D and 3D |
+| Pure PIC against the code before this project | Bitwise identical output in all 296 comparisons of test decks that run, 2D and 3D, one rank. Another 22 stop in both versions. Two long 3D decks were compared over 40 steps. GPU, performance, particle tracker, and application decks were not compared |
+
+Repository tests are in [tests/basic/moment_fluid](../../tests/basic/moment_fluid/README.md) and [tests/basic/restart](../../tests/basic/restart/README.md). **Not tested:** GPU, OpenMP, and GCC builds, the coupled SWMF mode, and real mass ratios.
 
 ### Phase 2 — Static mixed response, charge correction, and conversion
 
@@ -863,6 +968,8 @@ Translate a prescribed mask before applying the calibrated triggers to GEM recon
 Prioritize AMR, load balancing, nonlocal heat-flux closures, or independent species selection according to measured bottlenecks. AMR requires shared-face refluxing, interlevel adjoint tests, and a composite GL check.
 
 ## 7. FLEKS integration points and references
+
+- [MomentFluid.h](../../include/MomentFluid.h) holds the fluid state and all fluid operators. [PicMomentFluid.cpp](../../src/PicMomentFluid.cpp) checks the input, runs the passes, and accepts the step. The fluid replaces the particle step in `Pic::update`, and the local response enters `update_E_M_dot_E`. Restart files add one fluid file per species.
 
 - [Pic.cpp](../../src/Pic.cpp#L2217) multiplies `jHat` by inverse volume before reduction and uses a dedicated reduction for `nodeMM`. Verify both conventions with a known single-cell response. Remove particle dependencies such as `parts[0]` from fluid-only boundary handling. Provide fluid paths for time-step selection, output, and initialization. Prevent accumulation or repeated `SumBoundary` calls on previously reduced data across iterations.
 - Keep the existing matrix-vector product in [PicFieldSolver.cpp](../../src/PicFieldSolver.cpp#L514). Separate trial solves from committing the accepted state so iterations do not repeatedly advance B, apply smoothing, or overwrite old fields. [Algorithm.tex](../../doc/Algorithm.tex#L308) describes the additional divergence term.
