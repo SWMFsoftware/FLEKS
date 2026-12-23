@@ -2,12 +2,16 @@ group = "planetary"
 
 [cases.body]
 description = "Intrinsic magnetic field: dipole plus an absorbing inner body."
+# Cross-platform libm/FMA shifts boundary-grazing/resampling particle count by ~1-2.
+count_atol = 10
 
 [cases.body_conducting]
 description = "Intrinsic magnetic field with a CONDUCTING inner body: the total field is made"
 
 [cases.crustal]
 description = "Intrinsic magnetic field: crustal field from a spherical harmonic file"
+# Cross-platform libm/FMA shifts boundary-grazing/resampling particle count by ~1-2.
+count_atol = 10
 
 [cases.crustal_nm2]
 description = "Intrinsic magnetic field: crustal field from a spherical harmonic file"
@@ -17,9 +21,16 @@ description = "Intrinsic magnetic field: crustal field from a spherical harmonic
 
 [cases.dipole_crustal]
 description = "Intrinsic magnetic field: dipole and crustal field together, the crustal part"
+# Cross-platform libm/FMA shifts boundary-grazing/resampling particle count by ~1-2.
+count_atol = 10
 
 [cases.line2d]
 description = "Intrinsic magnetic field: 2D divergence-free line dipole (DIPOLE line2d) plus"
+# Cross-platform libm/FMA shifts body-absorption/resampling particle count by a few particles.
+count_atol = 20
 
 [cases.line2d_inflow]
 description = "2D line dipole (#DIPOLE line2d) with tilted 45-degree solar wind inflow on +x"
+# Cross-platform libm/GMRES/resampling sensitivity (~2.4e-4 on Ee, few particles).
+rtol = 1e-3
+count_atol = 20

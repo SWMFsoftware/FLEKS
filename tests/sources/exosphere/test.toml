@@ -7,15 +7,24 @@ description = "Photoproduction of an unresolved exponential atmosphere: scale he
 
 [cases.chapman]
 description = "2D Optical-Depth Attenuation with the Chapman Function (curved atmosphere)"
+# Cross-platform libm/GMRES/heavy-resampling sensitivity (~2.6e-3 on Ee, ~3e-4 on counts).
+rtol = 1e-2
+count_rtol = 2e-3
 
 [cases.corona]
 description = "Photoproduction of a Chamberlain corona (Mixed profile, next to an exponential"
 
 [cases.opticaldepth]
 description = "2D Optical-Depth Attenuation of Exospheric Photoionization (plain exp(-tau/mu))"
+# Cross-platform libm/GMRES/heavy-resampling sensitivity (~3.6e-3 on Ee, ~5e-4 on counts).
+rtol = 1e-2
+count_rtol = 2e-3
 
 [cases.shadow]
 description = "2D Photoionization Shadow Cylinder for Mars with Chamberlain Exosphere"
+# Cross-platform libm/GMRES/heavy-resampling sensitivity (~5.7e-3 on PT moment, ~7e-4 on counts).
+rtol = 2e-2
+count_rtol = 5e-3
 
 [cases.shifted]
 description = "Photoproduction of an unresolved exponential atmosphere: scale height 1 km,"

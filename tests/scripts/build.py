@@ -61,6 +61,22 @@ def configured_amrex_dim():
         os.path.join(root, "util", "AMREX"),
         os.path.join(root, "..", "..", "util", "AMREX"),
     ]
+    makefile_def = os.path.join(root, "Makefile.def")
+    if os.path.isfile(makefile_def):
+        try:
+            with open(makefile_def, "r") as f:
+                for line in f:
+                    m = re.match(r"^\s*-?include\s+(\S+/Makefile\.def)\s*$", line)
+                    if m:
+                        inc_path = m.group(1)
+                        if not os.path.isabs(inc_path):
+                            inc_path = os.path.join(root, inc_path)
+                        extra = os.path.join(os.path.dirname(inc_path), "util", "AMREX")
+                        if extra not in layouts:
+                            layouts.insert(0, extra)
+                        break
+        except (OSError, IOError):
+            pass
     for base in layouts:
         for sub in ("InstallDir", "InstallDir3D", "InstallDir2D"):
             dim = _read_amrex_spacedim(

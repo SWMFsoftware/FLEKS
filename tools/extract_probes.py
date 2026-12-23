@@ -814,6 +814,32 @@ def _expand_inputs(inputs: Iterable[str]) -> list[str]:
     return paths
 
 
+_OPT_ARITY = {"--point": 1, "--line": 3, "--plane": 5}
+
+
+def _protect_coord_args(argv: Sequence[str]) -> list[str]:
+    """Prefix negative coordinate values after probe flags so argparse treats them as data."""
+    out: list[str] = []
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        out.append(tok)
+        arity = _OPT_ARITY.get(tok)
+        if arity is not None:
+            for _ in range(arity):
+                i += 1
+                if i >= n:
+                    break
+                val = argv[i]
+                if len(val) >= 2 and val[0] == "-" and (val[1].isdigit() or val[1] == "."):
+                    out.append(" " + val)
+                else:
+                    out.append(val)
+        i += 1
+    return out
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Extract virtual probe time series or spatial rakes from FLEKS outputs."
@@ -857,7 +883,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Output path ending in .csv or .npz.",
     )
 
-    args = parser.parse_args(argv)
+    raw_argv = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(_protect_coord_args(raw_argv))
     probe_blocks = []
     plane_shape = None
 

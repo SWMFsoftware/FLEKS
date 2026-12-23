@@ -6,6 +6,8 @@ description = "Evolved electron pressure: ADIABATIC limit. Same hybrid PIC ion a
 
 [cases.amr]
 description = "Evolved electron pressure: 2-level AMR advection test."
+# Cross-platform libm rounding shifts AMR resampling count by a few particles (~2e-5).
+count_atol = 20
 
 [cases.aniso_firehose]
 description = "Anisotropic electron pressure (CGL): firehose marginal-stability limiter."

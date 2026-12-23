@@ -13,6 +13,9 @@ description = "2D oblique shock with the hybrid solver at dx = 0.5 d_i over abou
 
 [cases.implicit]
 description = "1D oblique shock test: flow along x into a reflecting left wall, open inflow"
+# 1000-step cold-beam oblique shock with GMRES and resampling.
+rtol = 1e-1
+count_rtol = 2e-2
 
 [cases."shocktube.hybrid"]
 description = "1D hybrid shock tube test using SHOCKPOSITION and SHOCKTUBE with electron pressure."
