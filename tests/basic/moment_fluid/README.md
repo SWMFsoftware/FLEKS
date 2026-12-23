@@ -13,13 +13,15 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.alfven6` | Standing Alfven wave, six moments, `p_perp = 2 p_par` | Frequency within 2% of `k vA sqrt(1 + 4 pi sum(p_perp - p_par)/B^2)` with the Hall correction. Five moments are 10% too slow. A rerun with 2 GMRES iterations must stop |
 | `PARAM.in.aniso10` | The ten-moment wave with `p_perp = 0.05 p_par`, adaptive time step | The frequency does not change, and the largest pressure eigenvalue sets the time step |
 | `PARAM.in.drift5` | The five-moment wave in a plasma that drifts by 0.3 cells per step | Same frequency, and the mean field energy stays within 3% |
+| `PARAM.in.cross5` | A wave of 2.3 cells in a plasma that drifts across B, `wpe*dt = 10`, `Omega_e*dt = 2` | The fluctuation of Ey does not grow. It would grow by 0.35% per step if the magnetic force used B without the average |
 | `PARAM.in.mirror6` | The Alfven wave state with `p_perp = 4 p_par`, limiter on | The anisotropy ends within 1% of the mirror threshold |
-| `PARAM.in.stream5` | Electrons stream through ions, five moments, adaptive time step | Some steps are retried, the fluid transport limits some steps, and Gauss's law holds in every cell to 1e-10 in 11 plots. A rerun with other boxes and processors agrees to 1e-6. A rerun with `useDissipation = F` must stop without a retry |
+| `PARAM.in.stream5` | Electrons stream through ions, five moments, adaptive time step | Some steps are retried, the fluid transport limits some steps, and Gauss's law holds in every cell to 1e-10 in 11 plots. A rerun with other boxes and processors agrees to 1e-6. Reruns with `useDissipation = F`: with 32 cells a step is repaired and the run continues, with 64 cells the run must stop. Neither may retry |
 | `PARAM.in.sheet6` | Periodic double current sheet, six-moment electrons and ten-moment ions, limiter on | `0.8 < Eb/Eb(0) < 1` |
 | `PARAM.in.sheet10` | Periodic double current sheet, ten moments, heat closure, active dissipation | The sheets release magnetic energy, `0.8 < Eb/Eb(0) < 1` |
 
 Every case checks that total energy and the mass of each species are conserved
-and that no particles are created. The frequency is fitted to the energy of the
+and that no particles are created. NaN in a log or plot, a missing plot and a
+rerun with an unexpected exit code fail the test. The frequency is fitted to the energy of the
 ambipolar electric field (`alfven6`: the magnetic field) in the log, which varies
 with twice the wave frequency.
 

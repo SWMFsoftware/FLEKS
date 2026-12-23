@@ -103,7 +103,7 @@ z=0 var real8 pic       plotString
 20                      dn
 -1.0                    dt
 1                       dx
-rhos0 qc divEc ex       varName
+qc divEc                varName
 
 #PARTICLES
 1                       nParticle per cell in X

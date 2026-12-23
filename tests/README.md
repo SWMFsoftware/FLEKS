@@ -26,7 +26,7 @@ Test framework and utilities:
 | applications | `shock` | `applications/shock/` | 6 | 2d/3d | [README](applications/shock/README.md) |
 | basic | `adaptive_dt` | `basic/adaptive_dt/` | 2 | 2d/3d | [README](basic/adaptive_dt/README.md) |
 | basic | `freestream` | `basic/freestream/` | 5 | 2d/3d | [README](basic/freestream/README.md) |
-| basic | `moment_fluid` | `basic/moment_fluid/` | 11 | 2d/3d | [README](basic/moment_fluid/README.md) |
+| basic | `moment_fluid` | `basic/moment_fluid/` | 12 | 2d/3d | [README](basic/moment_fluid/README.md) |
 | basic | `resample_cfl` | `basic/resample_cfl/` | 4 | 2d/3d | [README](basic/resample_cfl/README.md) |
 | basic | `restart` | `basic/restart/` | 5 | 2d/3d | [README](basic/restart/README.md) |
 | basic | `singlecell` | `basic/singlecell/` | 1 | 2d/3d | [README](basic/singlecell/README.md) |

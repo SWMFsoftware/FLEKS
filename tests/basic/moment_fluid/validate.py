@@ -21,12 +21,28 @@ ENERGY_TOL = {
     "wave10": 1e-10,
     "aniso10": 1e-10,
     "drift5": 1e-10,
+    "cross5": 1e-10,
     "alfven6": 1e-10,
     "mirror6": 1e-10,
     "stream5": 1e-10,
     "sheet6": 1e-7,
     "sheet10": 1e-7,
 }
+
+
+class CheckError(Exception):
+    """A check failed. The message is the reason."""
+
+
+def _check_finite(rows, what):
+    """max() and min() can ignore NaN, so every check needs finite values."""
+    if not all(np.isfinite(value).all() for row in rows for value in row.values()):
+        raise CheckError(f"{what} contains NaN or Inf")
+
+
+def _deck_value(name):
+    with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
+        return int(re.search(rf"^(\S+)\s+{name}\b", f.read(), flags=re.M).group(1))
 
 
 def set_run_dir(run_dir):
@@ -51,6 +67,10 @@ def _read_plots():
         names = records[-n_var - 2].decode().lower().split()[n_dim:]
         fields = [np.frombuffer(r, "<f8") for r in records[-n_var:]]
         plots.append(dict(zip(names, fields)))
+    n_plot = _deck_value("MaxIter") // _deck_value("dn") + 1
+    if len(plots) != n_plot:
+        raise CheckError(f"{len(plots)} plots instead of {n_plot}")
+    _check_finite(plots, "A plot")
     return plots
 
 
@@ -59,10 +79,11 @@ def _stdout():
         return f.read()
 
 
-def _rerun(changes, n_proc=None):
+def _rerun(changes, n_proc=None, must_stop=False):
     """Run the deck again with other parameter values {name: value}.
 
-    Returns the exit code, the output and the rows of the log.
+    Returns the output and the rows of the log. The run must finish, or stop
+    with an error if must_stop is set.
     """
     if n_proc is None:
         n_proc = _n_proc()
@@ -90,7 +111,12 @@ def _rerun(changes, n_proc=None):
             with open(log) as f:
                 names = f.readline().split()
                 rows = [dict(zip(names, map(float, line.split()))) for line in f]
-        return run.returncode, run.stdout + run.stderr, rows
+        if (run.returncode != 0) != must_stop:
+            raise CheckError(f"The run with {changes} has exit code {run.returncode}")
+        if not rows:
+            raise CheckError(f"The run with {changes} has no log")
+        _check_finite(rows, f"The log of the run with {changes}")
+        return run.stdout + run.stderr, rows
     finally:
         shutil.rmtree(path, ignore_errors=True)
 
@@ -100,20 +126,29 @@ def _n_proc():
     return int(match.group(1)) if match else 1
 
 
+def _count(text, name):
+    """Sum of a counter over all reports."""
+    return sum(int(n) for n in re.findall(rf"{name} (\d+)", text))
+
+
+def _energy_change(rows):
+    return max(abs(row["Etot"] / rows[0]["Etot"] - 1.0) for row in rows)
+
+
 def _check_failed_solver(text):
     """The code must stop if the field solver does not converge."""
-    code, out, _ = _rerun({"EFieldIter": 2})
-    if code == 0 or "the E solver did not converge" not in out:
+    out, _ = _rerun({"EFieldIter": 2}, must_stop=True)
+    if "the E solver did not converge" not in out:
         return False, "A run without a converged E solver did not stop"
     return True, text + ", stops without a converged E solver"
 
 
 def _check_stream_reruns(pic_diags, text):
-    """No dependence on the processors, and a stop without dissipation."""
+    """No dependence on the processors, and the runs without dissipation."""
     n_proc = 1 if _n_proc() > 1 else 2
-    code, _, rows = _rerun({"maxBlockSizeX": 8}, n_proc)
-    if code != 0 or len(rows) != len(pic_diags):
-        return False, "The run with other boxes failed"
+    _, rows = _rerun({"maxBlockSizeX": 8}, n_proc)
+    if len(rows) != len(pic_diags):
+        return False, "The run with other boxes has another number of steps"
     error = max(
         abs(row[key] - diag[key]) / pic_diags[-1][key]
         for row, diag in zip(rows, pic_diags)
@@ -123,13 +158,20 @@ def _check_stream_reruns(pic_diags, text):
     if not error < 1e-6:
         return False, text
 
-    # Nothing to retry without dissipation: repair the energy or stop.
-    code, out, rows = _rerun({"useDissipation": "F"})
-    n_retry = sum(int(n) for n in re.findall(r"retries (\d+)", out))
-    change = max((abs(r["Etot"] / rows[0]["Etot"] - 1.0) for r in rows), default=1.0)
-    if code == 0 or "Set useDissipation to T" not in out or n_retry > 0:
+    # Nothing to retry without dissipation: repair the energy or stop. With 32
+    # cells the energy of step 24 can be repaired.
+    changes = {"useDissipation": "F", "dnReport": 1}
+    out, rows = _rerun({**changes, "nCellX": 32, "MaxIter": 28})
+    n_repair = _count(out, "energy repairs")
+    text += f", {n_repair} repairs without dissipation"
+    if n_repair == 0 or _count(out, "retries") > 0 or rows[-1]["nStep"] != 28:
+        return False, "Unexpected repairs or retries: " + text
+    change = _energy_change(rows)
+    out, rows = _rerun(changes, must_stop=True)
+    if "Set useDissipation to T" not in out or _count(out, "retries") > 0:
         return False, "The run without dissipation did not stop as expected"
-    return bool(change < ENERGY_TOL["stream5"]), text + ", stops without dissipation"
+    change = max(change, _energy_change(rows))
+    return bool(change < ENERGY_TOL["stream5"]), text + " and a stop"
 
 
 def _check_convergence(pic_diags, omega, text):
@@ -138,7 +180,7 @@ def _check_convergence(pic_diags, omega, text):
     def error(rows):
         return _frequency(rows, "Ee", omega) / omega - 1.0
 
-    errors = [error(_rerun({"nCellX": n})[2]) for n in (8, 16)] + [error(pic_diags)]
+    errors = [error(_rerun({"nCellX": n})[1]) for n in (8, 16)] + [error(pic_diags)]
     orders = [math.log2(a / b) for a, b in zip(errors, errors[1:])]
     text += ", order in space " + ", ".join(f"{order:.2f}" for order in orders)
     return min(orders) > 1.8, text
@@ -147,7 +189,7 @@ def _check_convergence(pic_diags, omega, text):
 def _check_stream(plots, text):
     """Retries and repairs happened, dt was limited, and Gauss's law holds."""
     out = _stdout()
-    n_retry = sum(int(n) for n in re.findall(r"retries (\d+)", out))
+    n_retry = _count(out, "retries")
     text += f", {n_retry} retries"
     if n_retry == 0 or "fluid transport" not in out:
         return False, "No retry or no step limited by the transport: " + text
@@ -156,6 +198,15 @@ def _check_stream(plots, text):
     error /= scale
     text += f", Gauss error {error:.0e}"
     return bool(error < 1e-10), text
+
+
+def _check_cross(plots, text):
+    """The short wave does not grow. Ex is the field of the drift."""
+    waves = [p["ey"].std() / abs(plots[0]["ex"].mean()) for p in plots]
+    half = len(waves) // 2
+    growth = max(waves[half:]) / max(waves[:half])
+    text += f", Ey fluctuation {max(waves):.1e}, ratio of the halves {growth:.2f}"
+    return bool(growth < 2.0), text
 
 
 def _check_mirror(plots, text):
@@ -173,6 +224,13 @@ def _check_mirror(plots, text):
     first, last = ratio(plots[0]).max(), ratio(plots[-1]).max()
     text += f", mirror drive {first:.2f} -> {last:.4f}"
     return bool(first > 2.0 and abs(last - 1.0) < 0.01), text
+
+
+PLOT_CHECKS = {
+    "stream5": _check_stream,
+    "cross5": _check_cross,
+    "mirror6": _check_mirror,
+}
 
 
 def _fit_frequency(times, values, guess):
@@ -219,6 +277,13 @@ def _check_frequency(pic_diags, key, omega, text):
 
 def validate_log(pic_diags=None, test_name=None):
     """Conservation of energy and mass, and the checks of each deck."""
+    try:
+        return _validate(pic_diags, test_name)
+    except CheckError as error:
+        return False, str(error)
+
+
+def _validate(pic_diags, test_name):
     if not pic_diags or len(pic_diags) < 3:
         return False, "No PIC log"
     case = (test_name or "").lower().rsplit("_", 1)[-1]
@@ -226,11 +291,9 @@ def validate_log(pic_diags=None, test_name=None):
         case = "full"
     first, last = pic_diags[0], pic_diags[-1]
 
-    # max() and min() can ignore NaN.
-    if not all(math.isfinite(v) for d in pic_diags for v in d.values()):
-        return False, "The log contains NaN or Inf"
+    _check_finite(pic_diags, "The log")
 
-    change = max(abs(d["Etot"] / first["Etot"] - 1.0) for d in pic_diags)
+    change = _energy_change(pic_diags)
     if not change < ENERGY_TOL[case]:
         return False, f"Total energy changes by {change:.1e}"
     for key in ("Mpart0", "Mpart1"):
@@ -283,12 +346,8 @@ def validate_log(pic_diags=None, test_name=None):
             is_good, text = _check_failed_solver(text)
         if not is_good:
             return False, text
-    elif case in ("stream5", "mirror6"):
-        plots = _read_plots()
-        if len(plots) < 2:
-            return False, "No plots"
-        check = _check_stream if case == "stream5" else _check_mirror
-        is_good, text = check(plots, text)
+    elif case in PLOT_CHECKS:
+        is_good, text = PLOT_CHECKS[case](_read_plots(), text)
         if is_good and case == "stream5":
             is_good, text = _check_stream_reruns(pic_diags, text)
         if not is_good:

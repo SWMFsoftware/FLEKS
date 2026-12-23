@@ -22,6 +22,9 @@ description = "Ion acoustic wave with p_perp = 0.05 p_par and adaptive steps, te
 [cases.drift5]
 description = "Ion acoustic wave in a drifting plasma, five-moment fluids."
 
+[cases.cross5]
+description = "Short wave in a plasma that drifts across B, five-moment fluids."
+
 [cases.mirror6]
 description = "Mirror-unstable plasma, six-moment fluids with the anisotropy limiter."
 
