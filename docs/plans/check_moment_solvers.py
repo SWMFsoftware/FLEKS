@@ -1,8 +1,8 @@
 """1D3V prototype of five-moment, ten-moment and PIC species in one E solve.
 
 Run with python3 check_moment_solvers.py [test ...] (NumPy only). Without
-arguments the tests run in parallel processes and take about a minute.
-See Sections 2.6-2.8 of the PIC-fluid plan.
+arguments the tests run in parallel processes and take one to two minutes.
+See Sections 2.6-2.10 of the PIC-fluid plan.
 
 Units: dx = 1 and 4*pi is absorbed into the fields and charge, so that
 dE/dt = c^2 curl B - J and dB/dt = -curl E. Cells hold fluid moments and B;
@@ -11,18 +11,25 @@ solves one linear system for E at level n + theta. Fluid transport inside that
 system is iterated to roundoff. Arrays are (component..., x, batch).
 """
 
+import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 GAMMA = 5 / 3
+FLOOR = 1e-3  # smallest thermal energy or P eigenvalue, relative
 EYE = np.eye(3)
 PAIRS = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]
 
 
+class SweepError(RuntimeError):
+    """The transport sweeps diverge because the time step is too large."""
+
+
 class PositivityError(RuntimeError):
-    """Nonpositive density or pressure; the scheme has no limiter."""
+    """Nonpositive density or energy that the retries could not remove."""
 
 
 def right(f):
@@ -35,6 +42,16 @@ def left(f):
 
 def grad(f):
     return (right(f) - left(f)) / 2
+
+
+def face_grad(f):
+    """Cell-to-node difference (a node is a face in 1D)."""
+    return f - left(f)
+
+
+def face_div(f):
+    """Node-to-cell difference, minus the transpose of face_grad."""
+    return right(f) - f
 
 
 def to_cell(e):
@@ -96,6 +113,21 @@ def pair_kinetic(mx, v):
     return face - left(face)
 
 
+def node_advect(md, v):
+    """md.grad(v) for a nodal mass flux, in the matching skew form."""
+    flux = md * face_grad(v)
+    return (right(flux) + flux) / 2
+
+
+def node_kinetic(md, v):
+    """Divergence of the nodal kinetic energy flux md * v_i.v_j/2."""
+    return face_div(md * dot(v, left(v)) / 2)
+
+
+def dilate(flag):
+    return flag | right(flag) | left(flag)
+
+
 def symmetrize(a):
     return a + np.swapaxes(a, 0, 1)
 
@@ -124,10 +156,41 @@ class Fluid:
         self.qom, self.moments, self.nu, self.sweeps = qom, moments, nu, 0
         self.rho, self.u = rho[:, None], u[..., None]
         self.p = isotropic(p[:, None])
+        # Nodal diffusivities: one for the mass of all species, one of its own.
+        self.mass_diff = self.own_diff = 0 * self.rho
 
     @property
     def energy(self):
         return (trace(self.p) + self.rho * dot(self.u, self.u)) / 2
+
+    @property
+    def sound(self):
+        """Fastest thermal wave speed along x."""
+        c2 = 3 * self.p[0, 0] if self.moments == 10 else GAMMA * self.p[0, 0]
+        return np.sqrt(c2 / self.rho)
+
+    def rate(self):
+        """Largest transport rate, using extremes over neighboring cells."""
+
+        def widest(f):
+            return np.maximum(f, np.maximum(left(f), right(f)))
+
+        factor = 3 if self.moments == 10 else GAMMA
+        c2 = factor * widest(trace(self.p) / 3) * widest(1 / self.rho)
+        # A dense neighbor carries its mass flux into a light cell.
+        flow = widest(abs(self.rho * self.u[0])) / self.rho
+        return np.max(flow + np.sqrt(c2))
+
+    def sensor(self):
+        """Nodal switch: 0 in smooth flow, 1 at steep or compressive jumps."""
+        level = 0.0
+        for f in (self.rho, trace(self.p)):
+            bend = abs(right(f) - 2 * f + left(f)) / (right(f) + 2 * f + left(f))
+            level = np.maximum(level, (bend - 0.02) / 0.08)
+        squeeze = np.maximum(left(self.u[0]) - self.u[0], 0)
+        speed = np.minimum(self.sound, left(self.sound))
+        level = np.maximum(level, left(level))
+        return np.clip(np.maximum(level, squeeze / speed - 1), 0, 1)
 
     def compress(self, u, p):
         """u.grad(P) + pressure strain terms, bilinear in u and P."""
@@ -140,14 +203,23 @@ class Fluid:
     def prepare(self, b_node, h):
         """Step 1: explicit density estimate and local rotation matrices."""
         self.h, self.b = h, to_cell(b_node)
-        self.guess = self.rho - h / 2 * grad(self.rho * self.u[0])
-        if np.min(self.guess) <= 0:
-            raise PositivityError
+        spread = face_div(self.mass_diff * face_grad(self.rho))
+        guess = self.rho - h / 2 * (grad(self.rho * self.u[0]) - spread)
+        # Only a linearization weight, so the bound does not affect conservation.
+        self.guess = np.maximum(guess, self.rho / 2)
+        self.slip = -self.mass_diff * face_grad(self.guess)
+        self.viscosity = self.own_diff * to_node(self.guess)
+        jump = face_grad(self.u)
+        shear = to_cell(self.viscosity * jump[:, None] * jump[None])
+        self.friction = 2 * shear if self.moments == 10 else 0
+        if self.moments == 5:
+            self.friction = isotropic(2 / 3 * trace(shear))
         half = h / 2 * self.qom * self.b[..., 0]
-        self.inverse = rotation_inverse(half, h / 2 * self.nu)
+        # tanh makes the endpoint relax by exp(-nu h) for any nu h.
+        self.inverse = rotation_inverse(half, np.tanh(h / 2 * self.nu))
 
     def response(self, e, db, affine):
-        """Step 2: midpoint u, rho, P, mass flux and slow force for given E.
+        """Step 2: midpoint u, rho, P, mass fluxes and slow force for given E.
 
         affine = 1 includes the known state; affine = 0 is the linear part.
         self.sweeps is the fixed sweep count; 0 iterates to roundoff.
@@ -164,18 +236,25 @@ class Fluid:
 
         def slow(u, p):
             convect = advect(re * u0[0], u) + advect(re * u[0], u0) - old_adv
-            return convect + grad(p[0])
+            convect = convect + node_advect(self.slip, u)
+            viscous = face_div(self.viscosity * face_grad(u))
+            return convect + grad(p[0]) - viscous
 
         def flux(u, r):
             return re * u + u0 * (r - affine * re)
+
+        def node_flux(r):
+            return -self.mass_diff * face_grad(r)
 
         def sweep(u, r, p):
             z = affine * u0 + lorentz - h / 2 * slow(u, p) / re
             un = z + cross(z, spin) + dot(z, spin) * spin
             un = un / (1 + dot(spin, spin))
-            rn = affine * self.rho - h / 2 * grad(flux(u, r)[0])
+            drho = grad(flux(u, r)[0]) + face_div(node_flux(r))
+            rn = affine * self.rho - h / 2 * drho
             work = self.compress(u0, p) + self.compress(u, p0) - old_cmp
-            pn = affine * p0 + extra - h / 2 * work
+            work = work - face_div(self.own_diff * face_grad(p))
+            pn = affine * p0 + extra - h / 2 * (work - affine * self.friction)
             if self.moments == 10:
                 v = np.stack([pn[i, j] for i, j in PAIRS], 1)
                 v = np.einsum("nij,njk->ink", self.inverse, v)
@@ -200,35 +279,80 @@ class Fluid:
                 break
         else:
             if not sweeps:
-                raise RuntimeError("transport sweeps did not converge")
+                raise SweepError
         u, r, p = state
         self.count = count + 1
-        return u, r, p, flux(u, r), slow(u, p)
+        return u, r, p, flux(u, r), node_flux(r), slow(u, p)
 
     def current(self, e, db, affine):
         """Nodal current at the midpoint."""
-        return self.qom * to_node(self.response(e, db, affine)[3])
+        _, _, _, m, md, _ = self.response(e, db, affine)
+        out = self.qom * to_node(m)
+        out[0] += self.qom * md
+        return out
 
-    def accept(self, e, db):
-        """Step 3: conservative update from the solved midpoint E."""
+    def solve(self, e, db):
+        """Midpoint state for the solved E."""
+        self.mid = self.response(e, db, 1.0)
+        return self.qom * self.mid[4]
+
+    def candidate(self, e, work):
+        """Step 3: conservative update. work is the heat from charge diffusion.
+
+        Returns the cells with nonpositive density or internal energy.
+        """
         h = self.h
-        u, r, p, m, slow = self.response(e, db, 1.0)
+        u, r, p, m, md, slow = self.mid
         impulse = 2 * (u - self.u) + h * slow / self.guess
-        rho1 = self.rho - h * grad(m[0])
+        rho1 = self.rho - h * (grad(m[0]) + face_div(md))
         push = pair_divergence(m[0], u) + grad(p[0])
+        push = push + node_advect(md, u) + u * face_div(md)
+        push = push - face_div(self.viscosity * face_grad(u))
+        self.new_rho = rho1
+        if np.min(rho1) <= 0:
+            return rho1[:, 0] <= 0
         u1 = (self.rho * self.u + r * impulse - h * push) / rho1
         heat = grad(trace(p) / 2 * u[0])
         heat = heat + dot(u, grad(p[0])) + dot(p[0], grad(u))
         heat = heat + (pair_kinetic(m[0], self.u) + pair_kinetic(m[0], u1)) / 2
-        energy = self.energy + h * (self.qom * dot(m, to_cell(e)) - heat)
-        thermal = energy - rho1 * dot(u1, u1) / 2
-        p1 = 2 * p - self.p
-        p1 = p1 * thermal / (trace(p1) / 2)
-        if min(np.min(rho1), np.min(thermal)) <= 0:
+        heat = heat + (node_kinetic(md, self.u) + node_kinetic(md, u1)) / 2
+        spread = self.viscosity * face_grad(dot(u, u) / 2)
+        spread = spread + self.own_diff * face_grad(trace(p) / 2)
+        heat = heat - face_div(spread)
+        energy = self.energy + h * (self.qom * dot(m, to_cell(e)) - heat + work)
+        self.new_u, self.new_p = u1, 2 * p - self.p
+        self.thermal = energy - rho1 * dot(u1, u1) / 2
+        return self.thermal[:, 0] < FLOOR * trace(self.p)[:, 0] / 2
+
+    def borrow(self):
+        """Move internal energy from neighbors into cells below the floor."""
+        floor = FLOOR * trace(self.p) / 2
+        if np.sum(self.thermal) <= np.sum(floor):
             raise PositivityError
-        if np.min(np.linalg.eigvalsh(np.moveaxis(p1[..., 0], 2, 0))) <= 0:
+        for _ in range(self.rho.size):
+            need = np.maximum(floor - self.thermal, 0)
+            if not np.any(need):
+                return
+            spare = np.maximum(self.thermal - floor, 0) / 2
+            near = right(spare) + left(spare)
+            take = np.minimum(need, near)
+            part = np.divide(take, near, out=0 * near, where=near > 0)
+            # Each donor gives at most half of its excess to each side.
+            self.thermal = self.thermal + take - spare * (right(part) + left(part))
+        if np.any(self.thermal < floor * (1 - 1e-9)):
             raise PositivityError
-        self.rho, self.u, self.p = rho1, u1, p1
+
+    def commit(self):
+        """Restore the energy and keep the smallest pressure above a floor."""
+        self.rho, self.u = self.new_rho, self.new_u
+        mean = 2 * self.thermal / 3
+        old = trace(self.new_p) / 3
+        # A useless trace gives no shape information, so start isotropic.
+        shape = np.where(old > 0, self.new_p / np.where(old > 0, old, 1), isotropic(1))
+        low = np.linalg.eigvalsh(np.moveaxis(shape[..., 0], 2, 0))[:, :1]
+        mix = np.where(low < FLOOR, (FLOOR - low) / (1 - np.minimum(low, 0.5)), 0)
+        self.p = mean * ((1 - mix) * shape + mix * isotropic(1))
+        return np.count_nonzero(mix)
 
 
 class Particles:
@@ -287,10 +411,17 @@ class Particles:
         self.x = (self.x + self.h * self.v[0]) % self.n
 
 
+def max_of(arrays):
+    return np.maximum.reduce(list(arrays))
+
+
 class Plasma:
-    def __init__(self, species, e, b, light, theta=0.5):
+    def __init__(self, species, e, b, light, theta=0.5, switch=None):
         self.species, self.light, self.theta = species, light, theta
         self.e, self.b = e[..., None], b[..., None]
+        # switch: None uses the sensor, a number fixes it (0 = no dissipation).
+        self.switch = switch
+        self.retries = self.borrowed = self.mixed = 0
 
     def current(self, e, db, affine):
         """Total midpoint current, linear in E apart from the affine part."""
@@ -309,17 +440,76 @@ class Plasma:
         source = self.light**2 * curl_b(self.b) - self.current(zero, zero, 1.0)
         return self.e + self.theta * h * source
 
+    def diffusivity(self, forced):
+        """Common switch, common mass diffusivity, one more per species."""
+        if not self.fluids:
+            return
+        level = max_of(s.sensor() for s in self.fluids)
+        if self.switch is not None:
+            level = self.switch + 0 * level
+        level = np.maximum(level, forced[:, None])
+        flow = max_of(abs(s.u[0]) for s in self.fluids)
+        stiff = sum(s.rho * s.sound**2 for s in self.fluids)
+        common = flow + np.sqrt(stiff / sum(s.rho for s in self.fluids))
+        for s in self.fluids:
+            own = abs(s.u[0]) + s.sound
+            s.mass_diff = level * np.maximum(common, left(common)) / 2
+            s.own_diff = level * np.maximum(own, left(own)) / 2
+
     def step(self, h=1.0):
-        rhs = self.setup(h)
+        self.fluids = [s for s in self.species if isinstance(s, Fluid)]
+        forced = np.zeros(self.e.shape[1])
+        for attempt in range(4):
+            self.diffusivity(forced)
+            rhs = self.setup(h)
+            e = self.solve(rhs, h)
+            db = to_node(-h / 2 * curl_e(e))
+            bad = self.try_fluids(e, db)
+            if not np.any(bad):
+                break
+            if self.switch is not None:
+                raise PositivityError
+            if attempt < 3:
+                self.retries += 1
+                for _ in range(2 + attempt):
+                    bad = dilate(bad[:, None])[:, 0]
+                forced = np.maximum(forced, bad)
+        else:
+            if any(np.min(s.new_rho) <= 0 for s in self.fluids):
+                raise PositivityError
+            for s in self.fluids:
+                self.borrowed += np.any(s.thermal < FLOOR * trace(s.p) / 2)
+                s.borrow()
+        for s in self.fluids:
+            self.mixed += s.commit()
+        for s in self.species:
+            if isinstance(s, Particles):
+                s.accept(e, db)
+        self.e = (e - (1 - self.theta) * self.e) / self.theta
+        self.b = self.b - h * curl_e(e)
+
+    def solve(self, rhs, h):
+        if all(s.qom == 0 for s in self.species):
+            return rhs
         size = rhs.size
         basis = np.eye(size).reshape(rhs.shape[:2] + (size,))
         matrix = self.matvec(basis, h).reshape(size, size)
-        e = np.linalg.solve(matrix, rhs.ravel()).reshape(rhs.shape)
-        db = to_node(-h / 2 * curl_e(e))
-        for s in self.species:
-            s.accept(e, db)
-        self.e = (e - (1 - self.theta) * self.e) / self.theta
-        self.b = self.b - h * curl_e(e)
+        return np.linalg.solve(matrix, rhs.ravel()).reshape(rhs.shape)
+
+    def try_fluids(self, e, db):
+        """Conservative candidates; returns the cells that need a retry."""
+        if not self.fluids:
+            return False
+        current = sum(s.solve(e, db) for s in self.fluids)
+        work = to_cell(current * e[0])
+        total = sum(trace(s.p) for s in self.fluids)
+        bad = False
+        for s in self.fluids:
+            bad = bad | s.candidate(e, work * trace(s.p) / total)
+        return bad
+
+    def repairs(self):
+        return f"retries {self.retries}, borrowed {self.borrowed}, mixed {self.mixed}"
 
     def total_energy(self):
         field = np.sum(self.e**2) + self.light**2 * np.sum(self.b**2)
@@ -343,6 +533,7 @@ def make(
     noise=0.0,
     sound=0.1,
     ppc=64,
+    nu=0.0,
     **kw,
 ):
     """Electron-ion plasma, mass ratio 100, with E = -U x B.
@@ -372,7 +563,7 @@ def make(
             u[1:] += 0.5 * bump * np.stack([np.cos(x), np.sin(x + 1)])
             rho = share * mass * (1 + density * np.cos(x))
             count = 5 if kind == "five" else 10
-            species.append(Fluid(sign * wp / mass, rho, u, p + 0 * x, count))
+            species.append(Fluid(sign * wp / mass, rho, u, p + 0 * x, count, nu))
     e = np.repeat(-np.cross(drift, b0)[:, None], n, 1)
     return Plasma(species, e, np.repeat(b0[:, None], n, 1), light, **kw)
 
@@ -437,12 +628,16 @@ def check_order():
         assert np.all(orders > 1.8)
 
 
-def drift_noise(all_kinds):
+# Density variation, sweeps, dissipation switch (None = sensor).
+DRIFT_RUNS = [(0.0, 0, None), (0.5, 0, None), (0.5, 10, None), (0.5, 10, 1.0)]
+
+
+def drift_noise(all_kinds, runs):
     print("Cross-field drift U||y, B||z, omega_pe*h = 10, c*h/dx = 10")
     common = dict(wp=10.0, wc=2.0, light=10.0, drift=(0, 0.3, 0), b_dir=(0, 0, 1))
     for kinds in all_kinds:
-        for density, sweeps in [(0.0, 0), (0.5, 0), (0.5, 10)]:
-            s = make(kinds, density=density, noise=1e-6, **common)
+        for density, sweeps, switch in runs:
+            s = make(kinds, density=density, noise=1e-6, switch=switch, **common)
             for a in s.species:
                 a.sweeps = sweeps
             level = []
@@ -451,16 +646,25 @@ def drift_noise(all_kinds):
                 level.append(np.max(abs(s.e - np.mean(s.e, 1, keepdims=True))))
             ratio = max(level[-200:]) / max(level[:200])
             name = f"{kinds}, density variation {density}"
+            name += ", full dissipation" if switch else ""
             print(f"  {name}, {sweeps or 'converged'} sweeps: dE ratio {ratio:.2f}")
             assert ratio < 3
 
 
 def check_drift_five():
-    drift_noise([{"five": 1}])
+    drift_noise([{"five": 1}], DRIFT_RUNS[:2])
+
+
+def check_drift_five_fixed():
+    drift_noise([{"five": 1}], DRIFT_RUNS[2:])
 
 
 def check_drift_ten():
-    drift_noise([{"ten": 1}])
+    drift_noise([{"ten": 1}], DRIFT_RUNS[:2])
+
+
+def check_drift_ten_fixed():
+    drift_noise([{"ten": 1}], DRIFT_RUNS[2:])
 
 
 def heating(kinds, steps=600, **kw):
@@ -480,22 +684,28 @@ def heating(kinds, steps=600, **kw):
     for count in range(steps):
         try:
             s.step()
-        except PositivityError:
+        except (PositivityError, SweepError):
             return np.inf, count
     return thermal() / start, steps
 
 
-def check_pic_drift():
+def pic_drift(drift):
     """Known limit of the original PIC algorithm, to be avoided, not fixed."""
     print("Thermal energy ratio after 600 steps, original PIC algorithm")
-    rest, moving = (0, 0, 0), (0, 0.3, 0)
-    for drift in (rest, moving):
-        for kinds in ({"pic": 1}, {"five": 0.5, "pic": 0.5}, {"ten": 0.5, "pic": 0.5}):
-            ratio, count = heating(kinds, drift=drift)
-            text = f"{ratio:.3f}" if count == 600 else f"fluid P < 0 at step {count}"
-            name = f"{' + '.join(kinds)}, {'drifting' if any(drift) else 'at rest'}"
-            print(f"  {name:22} {text}")
-            assert (ratio > 2) == (drift == moving)
+    for kinds in ({"pic": 1}, {"five": 0.5, "pic": 0.5}, {"ten": 0.5, "pic": 0.5}):
+        ratio, count = heating(kinds, drift=drift)
+        text = f"{ratio:.3f}" if count == 600 else f"fluid fails at step {count}"
+        name = f"{' + '.join(kinds)}, {'drifting' if any(drift) else 'at rest'}"
+        print(f"  {name:22} {text}")
+        assert (ratio > 2) == any(drift)
+
+
+def check_pic_rest():
+    pic_drift((0, 0, 0))
+
+
+def check_pic_drift():
+    pic_drift((0, 0.3, 0))
 
 
 def check_gyration():
@@ -557,20 +767,180 @@ def electron_modes(s):
     return np.array([wave @ np.log(f) for f in (rho, perp, p[2, 2])])
 
 
-def check_steepening():
-    print("Ion compression at twice the sound speed (expected loss of positivity)")
-    for kinds in ({"five": 1}, {"ten": 1}):
-        times = []
-        for h in (1.0, 0.5):
-            s, steps = make(kinds, density=0.2, bump=0.02), 0
-            try:
-                while steps * h < 400:
-                    s.step(h)
-                    steps += 1
-            except PositivityError:
-                pass
-            times.append(steps * h)
-        print(f"  {kinds}: time {times[0]:g} with h = 1, {times[1]:g} with h = 0.5")
+def steepening(name):
+    print("Ion compression at twice the sound speed, 400 time units")
+    for switch, h in [(0, 1.0), (None, 1.0), (None, 0.5)]:
+        s, steps = make({name: 1}, density=0.2, bump=0.02, switch=switch), 0
+        energy = s.total_energy()
+        try:
+            while steps * h < 400:
+                s.step(h)
+                steps += 1
+        except PositivityError:
+            pass
+        low = min(np.min(a.rho) / np.mean(a.rho) for a in s.species)
+        change = abs(s.total_energy() / energy - 1)
+        text = "off" if switch == 0 else "on"
+        print(
+            f"  {name:4} dissipation {text:3} h={h}: reached {steps * h:g}, "
+            f"lowest density {low:.2f}, energy {change:.0e}, {s.repairs()}"
+        )
+        assert change < 1e-12 and (steps * h == 400) == (switch is None)
+
+
+def check_steepening_five():
+    steepening("five")
+
+
+def check_steepening_ten():
+    steepening("ten")
+
+
+def riemann(left_state, right_state, xi):
+    """Exact Euler solution (rho, u, p) at x/t = xi for GAMMA."""
+    g = GAMMA
+    (rl, ul, pl), (rr, ur, pr) = left_state, right_state
+    cl, cr = np.sqrt(g * pl / rl), np.sqrt(g * pr / rr)
+
+    def wave(p, rho, pk, c):
+        if p > pk:
+            return (p - pk) * np.sqrt(2 / rho / ((g + 1) * p + (g - 1) * pk))
+        return 2 * c / (g - 1) * ((p / pk) ** ((g - 1) / 2 / g) - 1)
+
+    lo, hi = 1e-12, 10 * max(pl, pr) + rl * (abs(ul) + abs(ur)) ** 2
+    for _ in range(100):
+        p = (lo + hi) / 2
+        high = wave(p, rl, pl, cl) + wave(p, rr, pr, cr) + ur - ul > 0
+        lo, hi = (lo, p) if high else (p, hi)
+    u = (ul + ur + wave(p, rr, pr, cr) - wave(p, rl, pl, cl)) / 2
+    out = np.zeros((3, xi.size))
+    # Mirror the right side so that one branch covers both waves.
+    sides = [(1, rl, ul, pl, cl), (-1, rr, -ur, pr, cr)]
+    for sign, rho, v, pk, c in sides:
+        s, star = sign * xi, sign * u
+        mine = s < star
+        if p > pk:
+            q = (g - 1) / (g + 1)
+            inner = rho * (p / pk + q) / (q * p / pk + 1)
+            front = v - c * np.sqrt((g + 1) / 2 / g * p / pk + (g - 1) / 2 / g)
+            head = tail = front
+        else:
+            inner = rho * (p / pk) ** (1 / g)
+            head, tail = v - c, star - c * (p / pk) ** ((g - 1) / 2 / g)
+        fan = 2 / (g + 1) * (c + (g - 1) / 2 * (v - s)) / c
+        inside = (s >= head) & (s < tail)
+        for m, value in [
+            (mine & (s >= tail), (inner, star, p)),
+            (mine & (s < head), (rho, v, pk)),
+        ]:
+            out[:, m] = np.array([value[0], sign * value[1], value[2]])[:, None]
+        m = mine & inside
+        fan = np.maximum(fan[m], 0)
+        out[0, m] = rho * fan ** (2 / (g - 1))
+        out[1, m] = sign * (s[m] + c * fan)
+        out[2, m] = pk * fan ** (2 * g / (g - 1))
+    return out
+
+
+def tube(left_state, right_state, n, moments, nu, courant=0.3, boost=0.0):
+    """Neutral periodic double tube; returns the state and an exact solution."""
+    x = np.arange(n) + 0.5
+    inner = (x > n / 4) & (x < 3 * n / 4)
+    rho, u, p = np.where(inner, *np.array([right_state, left_state])[:, :, None])
+    vel = np.stack([u + boost, 0 * u, 0 * u])
+    gas = Fluid(0.0, rho, vel, p, moments, nu)
+    s = Plasma([gas], np.zeros((3, n)), np.zeros((3, n)), 1.0)
+    speed = max(abs(q[1]) + np.sqrt(3 * q[2] / q[0]) for q in (left_state, right_state))
+    time = 0.12 * n / speed
+    steps = int(np.ceil(time * (speed + abs(boost)) / courant))
+    for _ in range(steps):
+        s.step(time / steps)
+    y = (x - boost * time) % n
+    # The inner half holds right_state, so the two jumps have opposite sense.
+    first = riemann(left_state, right_state, (y - n / 4) / time)
+    second = riemann(right_state, left_state, (y - 3 * n / 4) / time)
+    exact = np.where(y < n / 2, first, second)
+    return s, exact
+
+
+def check_shocks():
+    print("Neutral shock tubes against the exact solution, gamma = 5/3")
+    # Ten moments use a fast closure so that both models have the same limit.
+    cases = {
+        "Sod": ((1.0, 0.0, 1.0), (0.125, 0.0, 0.1)),
+        "pressure ratio 1e4": ((1.0, 0.0, 100.0), (1.0, 0.0, 0.01)),
+        "near vacuum": ((1.0, -2.0, 0.4), (1.0, 2.0, 0.4)),
+        "cold streams, Mach 24": ((1.0, 1.0, 1e-3), (1.0, -1.0, 1e-3)),
+    }
+    for name, (a, b) in cases.items():
+        for moments in (5, 10):
+            error, note = [], ""
+            for n in (128, 256, 512):
+                s, exact = tube(a, b, n, moments, 100.0)
+                gas = s.species[0]
+                error.append(np.mean(abs(gas.rho[:, 0] - exact[0])))
+                note = s.repairs()
+                assert np.min(gas.rho) > 0
+            order = np.log2(error[0] / error[-1]) / 2
+            text = " ".join(f"{e:.4f}" for e in error)
+            print(f"  {name:22} {moments:2} moments: {text}, order {order:.2f}, {note}")
+            assert order > 0.4
+
+
+def rough(name, sweeps, courant, seeds):
+    done, worst, notes = 0, 0.0, np.zeros(3, int)
+    for seed in range(seeds):
+        rng = np.random.default_rng(seed)
+        s = make({name: 1}, sound=0.05, drift=(0.05, 0.1, 0))
+        # Neutral density with jumps up to 100 and cold spots.
+        n = s.e.shape[1]
+        shape = 10 ** rng.uniform(-1, 1, (n, 1))
+        heat = 10 ** rng.uniform(-2, 0, (n, 1))
+        kick = 0.05 * rng.standard_normal((3, n, 1))
+        for a in s.species:
+            a.rho, a.p, a.u = a.rho * shape, a.p * shape * heat, a.u + kick
+            a.sweeps = sweeps
+        energy, gauss = s.total_energy(), s.gauss()
+        try:
+            for _ in range(100):
+                s.step(min(1, courant / max(a.rate() for a in s.species)))
+            done += 1
+        except (PositivityError, SweepError):
+            continue
+        change = np.max(abs(s.gauss() - gauss)) / 3
+        worst = max(worst, abs(s.total_energy() / energy - 1), change)
+        notes += [s.retries, s.borrowed, s.mixed]
+    return done, worst, notes
+
+
+def rough_runs(name, sweeps, courant):
+    # Without the step limit (courant = inf) ten sweeps do not converge.
+    print("Random rough electron-ion states, 100 steps each")
+    done, worst, notes = rough(name, sweeps, courant, 8)
+    print(
+        f"  {name:4} {sweeps or 'converged'} sweeps, h*rate <= {courant:g}: "
+        f"{done}/8 finished, energy and Gauss error {worst:.0e}, "
+        f"retries {notes[0]}, borrowed {notes[1]}, mixed {notes[2]}"
+    )
+    assert done == 8 and worst < 1e-12
+
+
+def check_rough_five():
+    rough_runs("five", 0, 1.0)
+
+
+def check_rough_five_fixed():
+    rough_runs("five", 10, 1.0)
+    rough_runs("five", 10, np.inf)
+
+
+def check_rough_ten():
+    rough_runs("ten", 0, 1.0)
+
+
+def check_rough_ten_fixed():
+    rough_runs("ten", 10, 1.0)
+    rough_runs("ten", 10, np.inf)
 
 
 def gmres_count(apply, rhs, x0, tol):
@@ -632,15 +1002,17 @@ if __name__ == "__main__":
         for test in sys.argv[1:]:
             TESTS[test]()
     else:
-        jobs = [
-            subprocess.Popen(
-                [sys.executable, __file__, name], stdout=-1, stderr=-2, text=True
+        run = [sys.executable, __file__]
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            jobs = pool.map(
+                lambda name: subprocess.run(
+                    run + [name], stdout=-1, stderr=-2, text=True, check=False
+                ),
+                TESTS,
             )
-            for name in TESTS
-        ]
-        failed = []
-        for name, job in zip(TESTS, jobs):
-            print(job.communicate()[0])
-            if job.returncode:
-                failed.append(name)
+            failed = []
+            for name, job in zip(TESTS, jobs):
+                print(job.stdout)
+                if job.returncode:
+                    failed.append(name)
         sys.exit(f"failed: {failed}" if failed else 0)

@@ -1,4 +1,4 @@
-"""Linear 3D drift tests for the FLEKS PIC-fluid plan (Sections 2.1, 2.6, 2.7, 3.6).
+"""Linear 3D drift tests for the FLEKS PIC-fluid plan (Sections 2.1, 2.6-2.9, 3.6).
 
 Run with python3 check_magnetized_drift.py (NumPy only, under a minute).
 
@@ -185,6 +185,37 @@ def moment_blocks(k, drift, b0, wp, moments=5, sound=SOUND, closure=0.0):
     return blocks, 1j * cross(grad)
 
 
+def add_diffusion(blocks, k, drift, b0, wp, sound, switch, shared=True):
+    """Fluid-only dissipation of Section 2.9 added to the blocks of each species.
+
+    shared = False gives every species its own mass diffusivity. Also returns
+    the known neutral density change and the charge-diffusion work per E0.
+    """
+    grad, face = symbols(k)[1], 4 * np.sin(k / 2) ** 2
+    e0 = -np.cross(drift, 0.2 * b0 / np.linalg.norm(b0))
+    plasma = sound * np.sqrt(2 / (1 + MASS_RATIO))
+    n = len(blocks[0][0])
+    out, neutral, work = [], [], []
+    for j, (sign, mass) in enumerate([(-1.0, 1.0), (1.0, MASS_RATIO)]):
+        move, local, to_e, to_b, current = blocks[j]
+        move, current = move.copy(), current.copy()
+        own = switch * (abs(drift) + sound / np.sqrt(mass)) / 2
+        common = switch * (abs(drift) + plasma) / 2 if shared else own
+        # Mass moves by a nodal flux, the other variables by face fluxes.
+        flux = -1j * common * grad
+        move[0, 0] -= np.sum(common * grad**2)
+        for q in range(1, n):
+            move[q, q] -= np.sum(own * face)
+        current[:, 0] += sign * wp * flux
+        out.append((move, local, to_e, to_b, current))
+        # The rest of the face Laplacian acts on the ion density for both.
+        row = np.zeros(2 * n + 6, complex)
+        row[n] = -np.sum(common * (face - grad**2))
+        neutral.append(row)
+        work.append(symbols(k)[0] * sign * wp * e0 @ flux)
+    return out, neutral, work
+
+
 def moment_operator(*args, **kw):
     """Semidiscrete operator with both species, E and B."""
     blocks, curl = moment_blocks(*args, **kw)
@@ -199,22 +230,38 @@ def moment_operator(*args, **kw):
 
 
 def moment_step(
-    k, drift, b0, wp, sweeps=0, theta=0.5, implicit_b=True, lagged=False, **kw
+    k,
+    drift,
+    b0,
+    wp,
+    sweeps=0,
+    theta=0.5,
+    implicit_b=True,
+    lagged=False,
+    switch=0.0,
+    shared=True,
+    **kw,
 ):
     """One step of the common scheme. sweeps = 0 solves transport exactly.
 
     The midpoint fluid state is affine in the unknown E^{n+theta} and is kept as
     a (known, response) pair. implicit_b = False uses B^n in the force. lagged
-    takes the pressure force from an explicit half step of the pressure.
+    takes the pressure force from an explicit half step of the pressure. switch
+    is the strength of the dissipation, 1 being the full upwind value.
     """
     blocks, curl = moment_blocks(k, drift, b0, wp, **kw)
     n = len(blocks[0][0])
+    sound = kw.get("sound", SOUND)
+    blocks, neutral, work = add_diffusion(
+        blocks, k, drift, b0, wp, sound, switch, shared
+    )
     eye, one = np.eye(2 * n + 6, dtype=complex), np.eye(n)
     e, b = eye[2 * n : 2 * n + 3], eye[2 * n + 3 :]
     source, matrix, fluid = 0, 0, []
     for j, (move, local, to_e, to_b, current) in enumerate(blocks):
         old = eye[j * n : j * n + n]
         known = old + to_b @ b / 2
+        known[0] += neutral[j] / 2
         response = to_e / 2 - implicit_b * to_b @ curl / 4
         if lagged:
             force, rest = np.zeros((2, n, n), complex)
@@ -235,15 +282,20 @@ def moment_step(
     left = np.eye(3) + (theta * LIGHT) ** 2 * curl @ curl + theta * matrix
     mid = np.linalg.solve(left, e + theta * (LIGHT**2 * curl @ b - source))
     new = []
-    for old, move, y0, y1 in fluid:
-        y = y0 + y1 @ mid
+    states = [y0 + y1 @ mid for _, _, y0, y1 in fluid]
+    # Heat from the charge-diffusion current, shared equally by the species.
+    heat = sum(c * y[0] for c, y in zip(work, states)) / 2
+    for j, ((old, move, _, _), y) in enumerate(zip(fluid, states)):
         state, exact = 2 * y - old, old + move @ y
+        exact[0] += neutral[j]
+        gain = heat / (1.0, MASS_RATIO)[j]
         # Density and internal energy come from the conservative update.
         state[0] = exact[0]
         if n == 5:
-            state[4] = exact[4]
+            state[4] = exact[4] + 2 / 3 * gain
         else:
-            state[4:7] += (exact[4:7].sum(0) - state[4:7].sum(0)) / 3
+            total = exact[4:7].sum(0) + 2 * gain
+            state[4:7] += (total - state[4:7].sum(0)) / 3
         new.append(state)
     return np.vstack(new + [(mid - (1 - theta) * e) / theta, b - curl @ mid])
 
@@ -342,6 +394,48 @@ def check_staggered():
             assert centered or rates[-1] < rates[0] / 4
 
 
+def check_node_flux():
+    """Section 2.9 identities for a nodal mass flux on a periodic 3D grid."""
+    rng, n = np.random.default_rng(3), 6
+    corners = [(i, j, k) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+    flux = rng.standard_normal((3, n, n, n))
+    old, new = rng.standard_normal((2, 3, n, n, n))
+    axes = (0, 1, 2)
+
+    # Cell c touches node c + corner; q is its share of the nodal divergence.
+    def share(corner):
+        sign = 2 * np.array(corner) - 1
+        at_cell = np.roll(flux, [-c for c in corner], (1, 2, 3))
+        return np.einsum("d,dxyz->xyz", sign / 4, at_cell)
+
+    shares = [share(c) for c in corners]
+
+    def spread(field):
+        """Sum over the nodes of a cell of the pair flux of a field."""
+        out = 0
+        for c, q in zip(corners, shares):
+            mean = mixed = 0
+            for c2, q2 in zip(corners, shares):
+                shift = [b - a for a, b in zip(c, c2)]
+                near, q_near = (np.roll(f, shift, axes) for f in (field, q2))
+                mean, mixed = mean + near / 8, mixed + near * q_near / 8
+            out = out + (q * field + q * mean - mixed) / 2
+        return out
+
+    divergence = sum(shares)
+    constant = np.max(abs(spread(np.ones((n, n, n))) - divergence))
+    speed = [(a + b) / 2 for a, b in zip(old, new)]
+    momentum = np.array([spread(v) for v in speed])
+    total = np.max(abs(momentum.sum((1, 2, 3))))
+    # Advective form does no net work.
+    work = sum(np.sum(v * (m - v * divergence / 2)) for v, m in zip(speed, momentum))
+    print(
+        f"\nNodal pair flux in 3D: constant {constant:.0e}, "
+        f"conservation {total:.0e}, work {abs(work):.0e}"
+    )
+    assert max(constant, total, abs(work)) < 1e-11
+
+
 def check_moment_scheme(moments):
     print(f"\n{moments}-moment one-solve scheme, max spectral radius - 1")
     worst = 0.0
@@ -361,6 +455,10 @@ def check_moment_scheme(moments):
         "B^n in the force": dict(implicit_b=False),
         "pressure lagged": dict(lagged=True),
         "theta = 0.51": dict(theta=0.51),
+        "dissipation solved": dict(switch=1.0),
+        "10% dissipation solved": dict(switch=0.1),
+        "dissipation, 10 sweeps": dict(switch=1.0, sweeps=10),
+        "separate mass diffusion": dict(switch=1.0, shared=False),
     }
     if moments == 10:
         cases["solved, closure 0.2"] = dict(closure=0.2)
@@ -379,7 +477,9 @@ def check_moment_scheme(moments):
             assert max(row) < 1e-9
         elif name == "10 joint sweeps":
             assert max(row) < 1e-7
-        elif "implicit_b" in kw or "theta" in kw or (moments == 10 and "lagged" in kw):
+        elif "shared" in kw or "implicit_b" in kw or "theta" in kw:
+            assert max(row) > 1e-5
+        elif moments == 10 and "lagged" in kw:
             assert max(row) > 1e-5
     print("  columns: 1D, 2D, 3D, each at omega_pe*h = 1, 10, 100")
 
@@ -396,6 +496,7 @@ if __name__ == "__main__":
     check_equivalence()
     check_midpoint()
     check_staggered()
+    check_node_flux()
     for job in jobs:
         print(job.communicate()[0], end="")
     sys.exit(any(job.returncode for job in jobs))
