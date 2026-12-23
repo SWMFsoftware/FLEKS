@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """Validator for the moment fluids (#MOMENTFLUID, tests/basic/moment_fluid)."""
 
+import glob
 import math
+import os
+import re
+import shutil
+import subprocess
+
+import numpy as np
+
+RUN_DIR = "run_test"
 
 # Limits of the relative change of the total energy. The solver tolerance is
 # 1e-8 (1e-6 for the current sheet).
@@ -10,10 +19,160 @@ ENERGY_TOL = {
     "wave5": 1e-10,
     "wave6": 1e-10,
     "wave10": 1e-10,
+    "aniso10": 1e-10,
+    "drift5": 1e-10,
     "alfven6": 1e-10,
+    "mirror6": 1e-10,
+    "stream5": 1e-10,
     "sheet6": 1e-7,
     "sheet10": 1e-7,
 }
+
+
+def set_run_dir(run_dir):
+    """Point the validator at the current run directory."""
+    global RUN_DIR
+    RUN_DIR = run_dir
+
+
+def _read_plots():
+    """Fields {name: values} of all real8 plots, in the order of the steps."""
+    plots = []
+    for path in sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "z=0*.out"))):
+        records = []
+        with open(path, "rb") as f:
+            while head := f.read(4):
+                n_byte = int.from_bytes(head, "little")
+                records.append(f.read(n_byte))
+                f.read(4)
+        # Header, sizes, grid, parameters, names, coordinates, one per variable.
+        n_dim = len(records[2]) // 4
+        n_var = int(np.frombuffer(records[1][-4:], "<i4")[0])
+        names = records[-n_var - 2].decode().lower().split()[n_dim:]
+        fields = [np.frombuffer(r, "<f8") for r in records[-n_var:]]
+        plots.append(dict(zip(names, fields)))
+    return plots
+
+
+def _stdout():
+    with open(os.path.join(RUN_DIR, "fleks_stdout.log"), errors="replace") as f:
+        return f.read()
+
+
+def _rerun(changes, n_proc=None):
+    """Run the deck again with other parameter values {name: value}.
+
+    Returns the exit code, the output and the rows of the log.
+    """
+    if n_proc is None:
+        n_proc = _n_proc()
+    path = os.path.join(RUN_DIR, "rerun")
+    shutil.rmtree(path, ignore_errors=True)
+    for folder in ("plots", "restartOUT"):
+        os.makedirs(os.path.join(path, "PC", folder))
+    with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
+        deck = f.read()
+    for name, value in changes.items():
+        deck, n = re.subn(rf"^\S+(\s+{name}\b)", rf"{value}\1", deck, flags=re.M)
+        if n != 1:
+            raise ValueError(f"{name} occurs {n} times in the deck")
+    with open(os.path.join(path, "PARAM.in"), "w") as f:
+        f.write(deck)
+    cmd = [os.path.realpath(os.path.join(RUN_DIR, "FLEKS.exe"))]
+    if n_proc > 1:
+        cmd = ["mpirun", "-n", str(n_proc)] + cmd
+    try:
+        run = subprocess.run(
+            cmd, cwd=path, capture_output=True, text=True, errors="replace", timeout=120
+        )
+        rows = []
+        for log in glob.glob(os.path.join(path, "PC", "plots", "log_pic*.log")):
+            with open(log) as f:
+                names = f.readline().split()
+                rows = [dict(zip(names, map(float, line.split()))) for line in f]
+        return run.returncode, run.stdout + run.stderr, rows
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _n_proc():
+    match = re.search(r"MPI initialized with\s+(\d+)\s+MPI", _stdout())
+    return int(match.group(1)) if match else 1
+
+
+def _check_failed_solver(text):
+    """The code must stop if the field solver does not converge."""
+    code, out, _ = _rerun({"EFieldIter": 2})
+    if code == 0 or "the E solver did not converge" not in out:
+        return False, "A run without a converged E solver did not stop"
+    return True, text + ", stops without a converged E solver"
+
+
+def _check_stream_reruns(pic_diags, text):
+    """No dependence on the processors, and a stop without dissipation."""
+    n_proc = 1 if _n_proc() > 1 else 2
+    code, _, rows = _rerun({"maxBlockSizeX": 8}, n_proc)
+    if code != 0 or len(rows) != len(pic_diags):
+        return False, "The run with other boxes failed"
+    error = max(
+        abs(row[key] - diag[key]) / pic_diags[-1][key]
+        for row, diag in zip(rows, pic_diags)
+        for key in ("time", "Etot", "Epart0", "Epart1")
+    )
+    text += f", other boxes and processors {error:.0e}"
+    if not error < 1e-6:
+        return False, text
+
+    # Nothing to retry without dissipation: repair the energy or stop.
+    code, out, rows = _rerun({"useDissipation": "F"})
+    n_retry = sum(int(n) for n in re.findall(r"retries (\d+)", out))
+    change = max((abs(r["Etot"] / rows[0]["Etot"] - 1.0) for r in rows), default=1.0)
+    if code == 0 or "Set useDissipation to T" not in out or n_retry > 0:
+        return False, "The run without dissipation did not stop as expected"
+    return bool(change < ENERGY_TOL["stream5"]), text + ", stops without dissipation"
+
+
+def _check_convergence(pic_diags, omega, text):
+    """Second order of the frequency in the cell size."""
+
+    def error(rows):
+        return _frequency(rows, "Ee", omega) / omega - 1.0
+
+    errors = [error(_rerun({"nCellX": n})[2]) for n in (8, 16)] + [error(pic_diags)]
+    orders = [math.log2(a / b) for a, b in zip(errors, errors[1:])]
+    text += ", order in space " + ", ".join(f"{order:.2f}" for order in orders)
+    return min(orders) > 1.8, text
+
+
+def _check_stream(plots, text):
+    """Retries and repairs happened, dt was limited, and Gauss's law holds."""
+    out = _stdout()
+    n_retry = sum(int(n) for n in re.findall(r"retries (\d+)", out))
+    text += f", {n_retry} retries"
+    if n_retry == 0 or "fluid transport" not in out:
+        return False, "No retry or no step limited by the transport: " + text
+    scale = max(np.abs(p["divec"]).max() for p in plots)
+    error = max(np.abs(p["divec"] - 4.0 * math.pi * p["qc"]).max() for p in plots)
+    error /= scale
+    text += f", Gauss error {error:.0e}"
+    return bool(error < 1e-10), text
+
+
+def _check_mirror(plots, text):
+    """Distance to the mirror threshold, where the ratio is 1."""
+
+    def ratio(p):
+        b2 = p["bx"] ** 2 + p["by"] ** 2 + p["bz"] ** 2
+        drive = 0.0
+        for s in "01":
+            # B is along x up to 1%.
+            perp = 0.5 * (p["pyys" + s] + p["pzzs" + s])
+            drive = drive + perp * (perp / p["pxxs" + s] - 1.0)
+        return drive / (b2 / (8.0 * math.pi))
+
+    first, last = ratio(plots[0]).max(), ratio(plots[-1]).max()
+    text += f", mirror drive {first:.2f} -> {last:.4f}"
+    return bool(first > 2.0 and abs(last - 1.0) < 0.01), text
 
 
 def _fit_frequency(times, values, guess):
@@ -38,29 +197,38 @@ def _fit_frequency(times, values, guess):
         return -sum(s * v for s, v in zip(sol, vec))
 
     trials = [guess * (0.8 + 0.002 * i) for i in range(201)]
-    return min(trials, key=residual)
+    best = min(trials, key=residual)
+    return min((best + guess * 2e-5 * i for i in range(-100, 101)), key=residual)
+
+
+def _frequency(rows, key, omega):
+    """Half the frequency of the energy key, which is close to omega."""
+    return 0.5 * _fit_frequency(
+        [r["time"] for r in rows], [r[key] for r in rows], 2 * omega
+    )
 
 
 def _check_frequency(pic_diags, key, omega, text):
     """Compare half the frequency of the energy key with omega."""
-    fit = 0.5 * _fit_frequency(
-        [d["time"] for d in pic_diags], [d[key] for d in pic_diags], 2 * omega
-    )
-    error = fit / omega - 1.0
+    error = _frequency(pic_diags, key, omega) / omega - 1.0
     text += f", frequency error {100 * error:+.1f}%"
     if not abs(error) < 0.02:
         return False, text
-    return True, "Passed (" + text + ")"
+    return True, text
 
 
 def validate_log(pic_diags=None, test_name=None):
-    """Conservation of energy and mass, and the frequency of the waves."""
+    """Conservation of energy and mass, and the checks of each deck."""
     if not pic_diags or len(pic_diags) < 3:
         return False, "No PIC log"
     case = (test_name or "").lower().rsplit("_", 1)[-1]
     if case not in ENERGY_TOL:
         case = "full"
     first, last = pic_diags[0], pic_diags[-1]
+
+    # max() and min() can ignore NaN.
+    if not all(math.isfinite(v) for d in pic_diags for v in d.values()):
+        return False, "The log contains NaN or Inf"
 
     change = max(abs(d["Etot"] / first["Etot"] - 1.0) for d in pic_diags)
     if not change < ENERGY_TOL[case]:
@@ -77,19 +245,54 @@ def validate_log(pic_diags=None, test_name=None):
         heat = max(abs(d["Epart0"] / first["Epart0"] - 1.0) for d in pic_diags)
         if not heat < 1e-9:
             return False, f"Electron energy changes by {heat:.1e}"
-    elif case.startswith("wave"):
+    elif case in ("wave5", "wave6", "wave10", "aniso10", "drift5"):
         # The energy of the ambipolar field varies with twice the frequency.
-        g = 5.0 / 3.0 if case == "wave5" else 3.0
+        g = 5.0 / 3.0 if case.endswith("5") else 3.0
         temperature, k = 5e-4, 2.0 * math.pi / 16.0
         omega = k * math.sqrt(g * 2.0 * temperature / 1.04)
-        return _check_frequency(pic_diags, "Ee", omega, text)
+        is_good, text = _check_frequency(pic_diags, "Ee", omega, text)
+        if is_good and case == "wave5":
+            is_good, text = _check_convergence(pic_diags, omega, text)
+        elif is_good and case == "aniso10":
+            # The code takes 80% of the largest step, dx = dy = 0.5. The parallel
+            # pressure of the electrons sets the fastest wave.
+            limit = 0.8 / math.sqrt(2 / 0.5**2 * 3.0 * temperature / 0.04)
+            step = pic_diags[1]["time"] - pic_diags[0]["time"]
+            text += f", dt {step / limit:.3f} of the expected value"
+            is_good = 0.95 < step / limit < 1.001
+        elif is_good and case == "drift5":
+            # The start also excites a plasma oscillation. The mean over a wave
+            # period is constant, the maximum is not.
+            period = math.pi / omega
+            means = []
+            for start in (0.0, 3.0 * period):
+                window = [d["Ee"] for d in pic_diags if 0 <= d["time"] - start < period]
+                means.append(sum(window) / len(window))
+            text += f", mean field energy ratio {means[1] / means[0]:.3f}"
+            is_good = abs(means[1] / means[0] - 1.0) < 0.03
+        if not is_good:
+            return False, text
     elif case == "alfven6":
         # The field starts as the sum of the left- and right-hand waves. Its
         # energy varies with the sum of their frequencies.
         speed, d_i, k = 0.05, 0.1, 2.0 * math.pi / 16.0
         stiffening = 0.232
         omega = k * speed * math.sqrt(1.0 + stiffening + (k * d_i / 2.0) ** 2)
-        return _check_frequency(pic_diags, "Eb", omega, text)
+        is_good, text = _check_frequency(pic_diags, "Eb", omega, text)
+        if is_good:
+            is_good, text = _check_failed_solver(text)
+        if not is_good:
+            return False, text
+    elif case in ("stream5", "mirror6"):
+        plots = _read_plots()
+        if len(plots) < 2:
+            return False, "No plots"
+        check = _check_stream if case == "stream5" else _check_mirror
+        is_good, text = check(plots, text)
+        if is_good and case == "stream5":
+            is_good, text = _check_stream_reruns(pic_diags, text)
+        if not is_good:
+            return False, text
     elif case.startswith("sheet"):
         # The tearing sheets turn magnetic into plasma energy.
         ratio = last["Eb"] / first["Eb"]

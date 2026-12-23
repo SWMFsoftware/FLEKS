@@ -7,10 +7,14 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | Deck | State | Checks besides conservation |
 | :--- | :--- | :--- |
 | `PARAM.in` | Five-moment electrons and ions drift across B, `wpe*dt = 3`, 1000 steps | The electron energy changes by less than 1e-9 (no numerical heating) |
-| `PARAM.in.wave5` | Standing ion acoustic wave, five moments, B = 0 | Frequency within 2% of `k sqrt((5/3)(pe + pi)/(rho_e + rho_i))` |
+| `PARAM.in.wave5` | Standing ion acoustic wave, five moments, B = 0 | Frequency within 2% of `k sqrt((5/3)(pe + pi)/(rho_e + rho_i))`. Reruns with 8 and 16 cells: the error falls with an order above 1.8 |
 | `PARAM.in.wave10` | The same wave with ten moments | Frequency within 2% of `k sqrt(3 (pe + pi)/(rho_e + rho_i))` |
 | `PARAM.in.wave6` | The same wave along B with six moments | Frequency within 2% of the ten-moment value: only the parallel pressure works |
-| `PARAM.in.alfven6` | Standing Alfven wave, six moments, `p_perp = 2 p_par` | Frequency within 2% of `k vA sqrt(1 + 4 pi sum(p_perp - p_par)/B^2)` with the Hall correction. Five moments are 10% too slow |
+| `PARAM.in.alfven6` | Standing Alfven wave, six moments, `p_perp = 2 p_par` | Frequency within 2% of `k vA sqrt(1 + 4 pi sum(p_perp - p_par)/B^2)` with the Hall correction. Five moments are 10% too slow. A rerun with 2 GMRES iterations must stop |
+| `PARAM.in.aniso10` | The ten-moment wave with `p_perp = 0.05 p_par`, adaptive time step | The frequency does not change, and the largest pressure eigenvalue sets the time step |
+| `PARAM.in.drift5` | The five-moment wave in a plasma that drifts by 0.3 cells per step | Same frequency, and the mean field energy stays within 3% |
+| `PARAM.in.mirror6` | The Alfven wave state with `p_perp = 4 p_par`, limiter on | The anisotropy ends within 1% of the mirror threshold |
+| `PARAM.in.stream5` | Electrons stream through ions, five moments, adaptive time step | Some steps are retried, the fluid transport limits some steps, and Gauss's law holds in every cell to 1e-10 in 11 plots. A rerun with other boxes and processors agrees to 1e-6. A rerun with `useDissipation = F` must stop without a retry |
 | `PARAM.in.sheet6` | Periodic double current sheet, six-moment electrons and ten-moment ions, limiter on | `0.8 < Eb/Eb(0) < 1` |
 | `PARAM.in.sheet10` | Periodic double current sheet, ten moments, heat closure, active dissipation | The sheets release magnetic energy, `0.8 < Eb/Eb(0) < 1` |
 
