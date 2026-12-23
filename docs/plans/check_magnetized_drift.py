@@ -139,16 +139,18 @@ def columns(f, n):
     return np.array([f(e) for e in np.eye(n)]).T
 
 
-def moment_blocks(k, drift, b0, wp, moments=5, sound=SOUND, closure=0.0):
+def moment_blocks(k, drift, b0, wp, moments=5, sound=SOUND, closure=0.0, skew=0.0):
     """Linear blocks of each species for the scheme of Sections 2.6 and 2.7.
 
-    State: (n, u, p) or (n, u, P) with pressure divided by background density.
+    State: (n, u, p), (n, u, p, p_par - p_perp) or (n, u, P) with pressure
+    divided by background density. skew is (p_par - p_perp)/p of the background
+    for six moments.
     Returns transport, local source, response to E, response to B and current.
     """
     w, grad = symbols(k)
     div, x = 1j * w * grad, 1j * w * grad @ drift
     b0 = 0.2 * b0 / np.linalg.norm(b0)
-    size = 5 if moments == 5 else 10
+    size, along = moments, b0 / np.linalg.norm(b0)
     blocks = []
     for sign, mass in [(-1.0, 1.0), (1.0, MASS_RATIO)]:
         a, p0 = sign * wp / mass, sound**2 / (5 / 3) / mass
@@ -157,9 +159,16 @@ def moment_blocks(k, drift, b0, wp, moments=5, sound=SOUND, closure=0.0):
         local = np.zeros((size, size), complex)
         spin = -a * cross(b0)
         local[1:4, 1:4] = spin
-        if moments == 5:
+        if moments < 10:
             move[1:4, 4] = -div
             move[4, 1:4] = -5 / 3 * p0 * div
+            if moments == 6:
+                # (bb - I/3) . div, for the force and the strain along b.
+                along_b = along * (along @ div) - div / 3
+                move[1:4, 5] = -along_b
+                move[4, 1:4] -= 2 / 3 * skew * p0 * along_b
+                move[5, 1:4] = -p0 * (5 / 3 * skew * div + (3 + skew) * along_b)
+                local[5, 5] = -closure
         else:
 
             def strain(u):
@@ -178,6 +187,11 @@ def moment_blocks(k, drift, b0, wp, moments=5, sound=SOUND, closure=0.0):
         to_e, to_b = np.zeros((2, size, 3), complex)
         to_e[1:4] = a * w * np.eye(3)
         to_b[1:4] = a * w * w * cross(drift)
+        if skew:
+            # The background anisotropy follows the direction of the new field.
+            tilt = (np.eye(3) - np.outer(along, along)) / np.linalg.norm(b0)
+            bend = (along @ div) * tilt + np.outer(along, div @ tilt)
+            to_b[1:4] -= skew * p0 * w * w * bend
         current = np.zeros((3, size), complex)
         current[:, 0] = a * mass * w * drift
         current[:, 1:4] = a * mass * w * np.eye(3)
@@ -299,7 +313,7 @@ def moment_step(
         gain = heat / (1.0, MASS_RATIO)[j]
         # Density and internal energy come from the conservative update.
         state[0] = exact[0]
-        if n == 5:
+        if n < 10:
             state[4] = exact[4] + 2 / 3 * gain
         else:
             total = exact[4:7].sum(0) + 2 * gain
@@ -344,7 +358,7 @@ def pass_step(k, drift, b0, wp, passes, switch=0.0, **kw):
         state, exact = 2 * y - old, old + blocks[j][0] @ y
         gain = heat / (1.0, MASS_RATIO)[j]
         state[0] = exact[0] + (neutral * states[1][0] if j == 0 else 0)
-        if n == 5:
+        if n < 10:
             state[4] = exact[4] + 2 / 3 * gain
         else:
             total = exact[4:7].sum(0) + 2 * gain
@@ -513,8 +527,12 @@ def check_moment_scheme(moments):
         "dissipation, 10 sweeps": dict(switch=1.0, sweeps=10),
         "separate mass diffusion": dict(switch=1.0, shared=False),
     }
-    if moments == 10:
+    if moments > 5:
         cases["solved, closure 0.2"] = dict(closure=0.2)
+    if moments == 6:
+        # These grow in the model itself, see check_six_moments.py.
+        cases["p_par = 3 p_perp"] = dict(skew=1.2)
+        cases["p_perp = 3 p_par"] = dict(skew=-6 / 7)
     for name, kw in cases.items():
         row = [
             max(
@@ -535,10 +553,13 @@ def check_moment_scheme(moments):
         elif moments == 10 and "lagged" in kw:
             assert max(row) > 1e-5
     print("  pass solver: transport sweep and local field solve in turn")
-    for passes, switch in [(2, 0), (3, 0), (4, 0), (6, 0), (8, 0), (4, 1), (6, 1)]:
+    runs = [(n, 0, {}) for n in (2, 3, 4, 6, 8)] + [(4, 1, {}), (6, 1, {})]
+    if moments == 6:
+        runs += [(6, 0, dict(skew=1.2)), (6, 0, dict(skew=-6 / 7))]
+    for passes, switch, kw in runs:
         row = [
             max(
-                radius(pass_step(k, u, b, wp, passes, switch, moments=moments))
+                radius(pass_step(k, u, b, wp, passes, switch, moments=moments, **kw))
                 for k, u, b in samples(dim, 150)
             )
             - 1
@@ -546,6 +567,7 @@ def check_moment_scheme(moments):
             for wp in [1.0, 10.0, 100.0]
         ]
         name = f"{passes} passes" + (", dissipation" if switch else "")
+        name += f", skew {kw['skew']:.1f}" if kw else ""
         print(f"  {name:22}", " ".join(f"{g:8.1e}" for g in row))
     print("  columns: 1D, 2D, 3D, each at omega_pe*h = 1, 10, 100")
 
@@ -554,10 +576,10 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         check_moment_scheme(int(sys.argv[1]))
         sys.exit()
-    # The two moment models run beside the other checks.
+    # The moment models run beside the other checks.
     jobs = [
         subprocess.Popen([sys.executable, __file__, n], stdout=-1, stderr=-2, text=True)
-        for n in ("5", "10")
+        for n in ("5", "6", "10")
     ]
     check_equivalence()
     check_midpoint()

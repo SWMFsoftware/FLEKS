@@ -21,7 +21,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 ## Current status
 
-**Implemented.** FLEKS can replace the particles of all species by five- or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). The input command is `#MOMENTFLUID`, documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
+**Implemented.** FLEKS can replace the particles of all species by five-, six-, or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). The input command is `#MOMENTFLUID`, documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
 
 | Phase | State |
 |---|---|
@@ -29,6 +29,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | 0B, nonlinear prototype | Main tests pass. PIC comparisons of shocks, mirror and firehose saturation, and mass ratios above 100 are open |
 | 0C, profile | Done on a laptop for GEM decks. The study of reduced particles per cell and the target hardware are open |
 | 1, full-domain fluid | Implemented and tested on CPUs |
+| Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
 | 2 and 3, coupling to PIC in space | Not started |
 
 **Next decision.** The fluid costs as much as about 5 to 7 particles per cell and species (Section 3.5). By this estimate a mixed run beats full PIC by a wide margin, but it beats PIC with fewer upstream particles by the required 1.3× only if that alternative needs more than about 10. Run the particle-count study of Phase 0C before starting Phase 2.
@@ -313,7 +314,7 @@ $$
 
 **Heat-flux closure.** The last term of the midpoint equation relaxes the tensor toward isotropy at $\nu=v_{th}|k_0|$. The hyperbolic tangent makes the anisotropy decay by exactly $e^{-\nu h}$ per step without overshoot at large $\nu h$. This is the local closure of [Wang et al.](https://arxiv.org/abs/1409.0262). It preserves the trace, so it does not affect total energy. The wavenumber $k_0$ is a model parameter. The input `closureK0` sets $k_0d_s$ with the local inertial length $d_s$, and 0 switches the closure off. Start from 1, calibrate it for each species against PIC, and report the sensitivity. With $\nu=0$ the model reduces to the double-adiabatic response in strong fields. A large $\nu$ gives the five-moment model.
 
-**Which model to use.** Use five moments where collisions or mixing keep the pressure isotropic, and as the reference for testing. Use ten moments where magnetized compression, shear, or flow into a reconnection region drives anisotropy, and as the layer next to PIC. Neither model describes beams or wave–particle resonance. Select the model per species with an input option and share one implementation of Section 2.6.
+**Which model to use.** Use five moments where collisions or mixing keep the pressure isotropic, and as the reference for testing. Use ten moments where magnetized compression, shear, or flow into a reconnection region drives anisotropy, and as the layer next to PIC. Neither model describes beams or wave–particle resonance. The six-moment model of Section 2.11 lies between the two. Select the model per species with an input option and share one implementation of Section 2.6.
 
 **Positivity.** Without the method of Section 2.9, reject the step if $\rho^{n+1}$ or $e^{n+1}$ is not positive, or if $P^{n+1}$ has a nonpositive eigenvalue. Strong shear, or unresolved gyration of a nearly singular tensor, can violate it. Section 2.9 replaces rejection by retries and conservative repairs.
 
@@ -593,6 +594,149 @@ Phase 1 implements all steps except the PIC ones.
 **Start and restart.** Set the fluid state, $E$, and $B$ at the same time level. Make $E$ satisfy the discrete Gauss's law for the initial charge, because the scheme preserves any initial error. A restart needs only $(\rho,\mathbf m,p\text{ or }P)$, $E$, $B$, and the particles.
 
 **Scope.** This is a complete algorithm for a periodic, uniform, single-level grid. The code refuses anything else with a message. Inflow, outflow, and wall boundaries, coupling to the MHD model, the PIC–fluid interface, mesh refinement, and the existing comoving, upwinding, and smoothing options still need their own design.
+
+### 2.11 Six moments: parallel and perpendicular pressure (implemented)
+
+A six-moment species stores $(\rho,\mathbf m,p_\parallel,p_\perp)$. It keeps the anisotropy along the magnetic field and drops the off-diagonal pressure of ten moments. It fits the scheme of Sections 2.6–2.10 without changes to the field equation, the current, the passes, or PIC. Only the pressure equation and the pressure force are new.
+
+**Variables.** Use the mean pressure and the anisotropy,
+
+$$
+p=\tfrac13(p_\parallel+2p_\perp),\qquad \Delta=p_\parallel-p_\perp,\qquad
+P=pI+\chi\Delta\,S,\qquad S=\mathbf b\mathbf b-\tfrac13I,\qquad \mathbf b=\mathbf B/|\mathbf B| .
+$$
+
+The internal energy is $\tfrac32p$, as for five moments. The switch $\chi$ is 1 where the species is magnetized and 0 where it is not. With $\chi=0$ the model is the five-moment one.
+
+**Pressure equations.** Let $D=\mathbf G\cdot\mathbf u$ and $s=S:\mathbf G\mathbf u=\mathbf b\cdot(\mathbf b\cdot\mathbf G)\mathbf u-\tfrac13D$. Then
+
+$$
+\begin{aligned}
+\partial_tp&=-Q_p,& Q_p&=\mathbf u\cdot\mathbf Gp+\tfrac53pD+\tfrac23\chi\Delta\,s,\\
+\partial_t\Delta&=-Q_\Delta-\nu\Delta,& Q_\Delta&=\mathbf u\cdot\mathbf G\Delta+\tfrac53\Delta D+\chi(3p+\Delta)\,s .
+\end{aligned}
+$$
+
+For $\chi=1$ these are the double-adiabatic equations for $p_\parallel$ and $p_\perp$. Two facts keep them simple.
+
+- **A turning field adds no term.** $\dot{\mathbf b}$ is perpendicular to $\mathbf b$ and $P\cdot\mathbf b$ is parallel to it, so $\dot{\mathbf b}\cdot P\cdot\mathbf b=0$. The magnetic rotation also vanishes. The $6\times6$ solve of ten moments disappears.
+- **The strain that heats is the strain that works.** $P:\mathbf G\mathbf u=pD+\chi\Delta s$ holds on the grid, so the energy equation of Step 3 is unchanged.
+
+**One pass.** Replace the pressure part of the transport step by the following. $q$ stands for $(p,\Delta)$.
+
+1. Average the midpoint field of the last pass to cells, $\bar{\mathcal B}=\mathcal B^n-\tfrac h2WW^\dagger C\bar E$, and form $\bar S$ from $\bar{\mathbf b}=\bar{\mathcal B}/|\bar{\mathcal B}|$. Set $\bar S=0$ if $\bar{\mathcal B}=0$.
+2. Form the six components of $\bar P=\bar pI+\chi\bar\Delta\bar S$ in every cell. Use the ten-moment code for the force $\mathbf G\cdot\bar P$.
+3. Advance the pressures. $Q$ is linear in $\mathbf u$ and in $q$, so
+
+$$
+\bar q^*=q^n-\tfrac h2[Q(\mathbf u^n,\bar q)+Q(\bar{\mathbf u},q^n)-Q(\mathbf u^n,q^n)],\qquad
+\bar p=\bar p^*,\qquad \bar\Delta=\frac{\bar\Delta^*}{1+\tanh(h\nu/2)} .
+$$
+
+The matrix of the field solve and the velocity kick stay as they are, because the pressure does not enter them.
+
+**Accepting the step.** Form $\bar P$ once more from the last $\bar q$ and use it in both the momentum and energy equations of Step 3. The new energy then gives
+
+$$
+p^{n+1}=\tfrac23e^{n+1},\qquad
+\Delta^{n+1}=p^{n+1}\,\frac{2\bar\Delta-\Delta^n}{2\bar p-p^n} .
+$$
+
+Both pressures are positive when $-\tfrac32<\Delta/p<3$. Clip the ratio to $[-\tfrac32(1-\epsilon),3(1-\epsilon)]$ with $\epsilon=10^{-3}$. This does not change the energy. It replaces the eigenvalue repair of Section 2.9.
+
+**Where the species is not magnetized.** The direction $\mathbf b$ has no meaning at a null, and the gyrotropic form fails where particles cross the field structure within one gyration. Compare the gyrofrequency $\Omega=|a||\mathcal B|$ with the frequency of the unmagnetized motion,
+
+$$
+\omega_w^2=|a|\sqrt{p/\rho}\;|\mathbf G\mathcal B|+|\mathbf G\mathbf u|^2,\qquad
+\chi=\frac{\Omega^4}{\Omega^4+\omega_w^4},\qquad
+\nu=k_0v_{th}+(1-\chi)\,\omega_w .
+$$
+
+The first term of $\omega_w^2$ is the bounce frequency in a field reversal. Compute $\chi$ and $\nu$ once per step from the state at $t^n$. Near a null $\chi\mathbf b\mathbf b$ goes smoothly to zero and the species behaves like five moments. This choice of $\chi$ is a model. It is not derived from kinetic theory and needs calibration against PIC. The term $k_0v_{th}$ is the existing `closureK0` closure.
+
+**Limiter for firehose and mirror.** Without gyroradius effects the firehose grows faster at shorter waves, so the model needs a limiter. After the step is accepted, check in every cell
+
+$$
+\sum_s(p_{\parallel}-p_{\perp})_s\le\frac{B^2}{4\pi},\qquad
+\sum_sp_{\perp s}\Big(\frac{p_{\perp s}}{p_{\parallel s}}-1\Big)\le\frac{B^2}{8\pi}.
+$$
+
+If one is violated, find by bisection the common factor $\lambda<1$ for which $\lambda\Delta_s$ is marginal, and multiply every $\Delta_s$ by $1-(1-\lambda)(1-e^{-\nu_ih})$. Here $\nu_i$ is `limiterRate` times the smallest gyrofrequency of all charged species. The default is 1. The sums include only the six-moment species. A ten-moment or PIC species next to them follows its own dynamics and is not limited. The trace does not change, so energy is conserved exactly.
+
+**Dissipation, sensor, and time step.** Diffuse $p$ and $\Delta$ with $L_{\kappa_s}$ of Section 2.9. The viscous heat tensor $H$ adds $\tfrac13\mathrm{tr}H$ to $p$ and $\tfrac32\chi H:S$ to $\Delta$. The fastest pressure wave has the speed
+
+$$
+c=\sqrt{3\max(p_\parallel,p_\perp)/\rho},
+$$
+
+which is reached for waves along $\mathbf b$. A scan over direction, $\chi$, and $p_\parallel/p_\perp$ from 0.01 to 100 confirmed the bound and found only real wave speeds. Use $c$ in the sensor, the diffusivities, and $\Lambda$.
+
+**Exchange with other models.** From PIC or ten moments, $p_\parallel=\mathbf b\cdot P\cdot\mathbf b$ and $p_\perp=\tfrac12(\mathrm{tr}P-p_\parallel)$. This drops the nongyrotropic part and keeps the energy. In the other direction, start ten moments from $P=pI+\Delta S$ and draw particles from a bi-Maxwellian along $\mathbf b$. All of these are untested.
+
+**Prototype tests.** [The six-moment prototype](check_six_moments.py) runs in about half a minute. The linear scan is part of [the magnetized drift test](check_magnetized_drift.py).
+
+    python3 docs/plans/check_six_moments.py
+    python3 docs/plans/check_magnetized_drift.py 6
+
+| Test | Result |
+|---|---|
+| Uniform drift in 1D–3D, isotropic, solved | Growth below 1e-11 per step |
+| The same with six passes | Below 9e-6, as for five and ten moments |
+| Nonlinear waves, $p_\parallel/p_\perp=1.3$, 200 steps | Mass, energy, and Gauss's law to 1e-14 |
+| Time refinement | Orders 1.9 and 2.0 |
+| $\chi=0$ against five moments | Same to 5e-14 |
+| Electron pressure against ten moments, $\Omega_eh=0.3$ to 3 | Within 3% of the pressure variation |
+| Compression across $\mathbf B$, $d\ln p/d\ln n$ | 2.00 perpendicular, 1.00 parallel. Theory gives 2 and 1 |
+| Alfvén waves with $4\pi\sum\Delta/B^2$ from −0.5 to 0.9 | Frequencies equal two-fluid theory on the same grid within the 0.5% steps of the fit |
+| Firehose growth at $4\pi\sum\Delta/B^2=1.5$ | 0.00937 per step. Theory on the grid gives 0.00938 |
+| The same with the limiter | Settles at the threshold |
+| Drift across $\mathbf B$, 50% density variation, 1,000 steps | No growth, also for $p_\parallel/p_\perp=1.5$ |
+| Eight violent random states with field reversals, 100 steps | All finish. Five moments finish 7 and ten finish 6 |
+| Current sheet through $B=0$, 400 steps, no closure | Stays in balance, $\delta B/B_0=0.004$ |
+
+**Limits.**
+
+- **No gyroradius effects.** In the firehose test, with $k\rho_i\approx1.3$, ten moments are stable while six moments grow. Six moments are for scales well above the gyroradius of the species.
+- **Drifting anisotropic plasma grows slowly.** For $p_\parallel=3p_\perp$ at $Uh/\Delta x=0.3$ and $ch/\Delta x=10$ the growth is 2e-5 per step, or 2% in 1,000 steps. It is proportional to $\Delta U/c^2$ and absent at rest. The six-moment equations themselves grow about twice as fast, so the grid does not cause it. The ten-moment equations grow over 100 times more slowly. The growing waves are faster than the electron gyration, where the pressure cannot really follow $\mathbf b$ at once.
+- **No reconnection physics from off-diagonal pressure.** In kinetic reconnection the off-diagonal terms $P_{xz}$ and $P_{yz}$ support much of the electric field at the X-line. Six moments do not have them and leave electron inertia and the grid to do this. Keep ten moments or PIC there.
+- **Larger time step limit.** The bound $c^2=3\max(p_\parallel,p_\perp)/\rho$ is above the five-moment $\tfrac53p/\rho$, so the largest step is up to 1.3 times smaller at the same isotropic pressure. In the 96² sheet below, a fixed step that suited five and ten moments exceeded the limit at $t=28$, and the code stopped. Use the adaptive step, or a smaller one.
+- **Little is known about the limiter in FLEKS runs.** It matches the prototype, but the sheet below stays under the thresholds almost everywhere and the limiter hardly changes the result. Saturation of the firehose and mirror instabilities has not been compared with PIC.
+
+**Which species.** Six moments suit magnetized electrons upstream and in the inflow, where ten moments mainly carry a gyrotropic tensor. For ions near the current sheet use ten moments, because their gyroradius is not small.
+
+**In FLEKS.** Set `nMoment` to 6 in `#MOMENTFLUID`, separately for each species. The optional `limiterRate` follows the `nMoment` lines. [MomentFluid.cpp](../../src/MomentFluid.cpp) stores $(\rho,\mathbf u,p,\Delta)$ per species. `calc_gyration` computes $\chi$ and $\nu$, `fill_tensor` forms $\bar P$ for the ten-moment force and work, and `limit_anisotropy` runs after the magnetic field update. The initial $\Delta$ comes from the thermal speeds of the initial condition along and across $\mathbf B$. The output has the full tensor, and restart files have $p$ and $\Delta$.
+
+| Check of the FLEKS code | Result |
+|---|---|
+| Against the prototype, waves along each axis in 2D and 3D, mixed six- and ten-moment species, closure, 1 to 4 ranks | Same to 3e-12 |
+| Against the prototype, one step from 240 random states with $B=0$ cells, limiter, retries, repairs, and clipping | Same to 5e-12. Both codes stop for the same 21 states |
+| Different boxes and ranks, axes permuted, 3D code with one cell in $z$ | Same to 2e-14 |
+| Long nonlinear runs in 2D and 3D | Energy to 1e-10 or better with a solver tolerance of 1e-8. Mass and Gauss's law to roundoff |
+| Two-dimensional flow in a strong field against ten moments, no dissipation | $\Delta$ of the electrons agrees within 0.1% at $\Omega_eh=2.7$. The nongyrotropic part falls as $1/\Omega_e$ |
+| Standing Alfvén wave with $p_\perp=2p_\parallel$ | Frequency within 0.1% of two-fluid theory. Five moments are 10% too slow |
+| Acoustic wave along $\mathbf B$ | Frequency 0.6% below theory with $\gamma=3$, as for ten moments |
+| Drift across an oblique field in 2D and 3D, $\omega_{pe}h=10$, $p_\parallel/p_\perp$ of 1, 1.5, and 3, 1,000 steps | Fluctuations of $\mathbf E$ stay below 4e-4 of the mean, as for five and ten moments. No electron heating (below 1e-8) |
+| Five and ten moments | Bitwise the same as before |
+
+The Alfvén wave, the acoustic wave, a current sheet with six-moment electrons and ten-moment ions, and a restart are in the [repository tests](../../tests/basic/moment_fluid/README.md).
+
+**Current sheet against PIC.** The double sheet has $m_i/m_e=25$ and a half width of 0.5 $d_i$. PIC uses 96² cells and 64 particles per cell. Time is in $1/\Omega_i$.
+
+| Run | Magnetic energy 10% lower at, 96² | Energy left at $t=30$ | The same at, 192² | Energy left |
+|---|---:|---:|---:|---:|
+| PIC | 18.8 | 75% | | |
+| Five moments | 18.4 | 67% | 19.2 | 70% |
+| Six, `closureK0` = 0 | 18.2 | 69% | 19.2 | 69% |
+| Six, `closureK0` = 1 | 18.0 | 68% | 19.2 | 70% |
+| Six-moment electrons, ten-moment ions, `closureK0` = 1 | 20.2 | 75% | 22.6 | 70% |
+| Ten, `closureK0` = 1 | 20.4 | 75% | 23.0 | 70% |
+| Ten, `closureK0` = 0 | 23.6 | 88% | 27.6 | 86% |
+
+Six moments behave like five in this problem. The ion model sets the timing: six-moment electrons with ten-moment ions follow the ten-moment run. The fluids diffuse the sheet early at 96² because it is only 1.9 cells half-wide, so the agreement of the 96² times with PIC is partly accidental. At 192² this diffusion is gone, and five and six moments follow PIC closely until $t\approx23$.
+
+The anisotropy is not right for the ions. PIC reaches a mean ion $p_\parallel/p_\perp$ of 1.3 to 1.8 after reconnection starts. Six moments stay near 1.0. The mass-weighted mean of $\chi$ is only 0.4 to 0.6 for the ions, against 0.85 to 0.9 for the electrons, and the anisotropy relaxes where $\chi$ is small. Ion beams, which no fluid here describes, may also contribute in PIC. The electrons without closure reach a mean of 1.2 to 2.0 against 1.1 to 1.4 in PIC. Their 95th percentile reaches 5.4 against 2.5. `closureK0` = 1 removes nearly all electron anisotropy, so values below 1 should be tested. The agreement of the energy curve is therefore no proof that the model is right.
+
+**Cost.** Six moments cost 5.2 µs per cell and step in 3D, between five (4.2) and ten (5.6) in the same measurement, and 2.9 µs in 2D, the same as ten (2.9) and above five (2.1). The transport takes 70 to 80% of the ten-moment time. In 2D, the anisotropic start state needed more GMRES iterations and used up the gain.
 
 ## 3. Stability, accuracy, and computational cost
 
