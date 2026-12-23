@@ -5,8 +5,8 @@ description = "Magnetized 2D line-dipole full-PIC test for #BODYRESERVOIR with a
 # Adaptive CFL, reservoir top-up, open-face re-entry RNG, and near-zero
 # ambipolar qBodyAbsorb cancellation (qBodyS0 + qBodyS1).
 rtol = 1e-1
-atol = 2e-3
 count_rtol = 5e-2
+col_atol = { qBodyAbsorb = 2e-3 }
 
 [cases.full]
 description = "Inner-boundary volume plasma reservoir test (#BODYRESERVOIR) with full PIC,"

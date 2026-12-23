@@ -824,6 +824,9 @@ def _protect_coord_args(argv: Sequence[str]) -> list[str]:
     n = len(argv)
     while i < n:
         tok = argv[i]
+        if tok == "--":
+            out.extend(argv[i:])
+            break
         out.append(tok)
         arity = _OPT_ARITY.get(tok)
         if arity is not None:
@@ -832,6 +835,9 @@ def _protect_coord_args(argv: Sequence[str]) -> list[str]:
                 if i >= n:
                     break
                 val = argv[i]
+                if val == "--":
+                    out.extend(argv[i:])
+                    return out
                 if len(val) >= 2 and val[0] == "-" and (val[1].isdigit() or val[1] == "."):
                     out.append(" " + val)
                 else:

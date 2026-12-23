@@ -75,6 +75,7 @@ ALLOWED_CASE_KEYS = {
     "atol",
     "count_atol",
     "count_rtol",
+    "col_atol",
     "physics_only_full",
     "physics_only_reason",
 }
@@ -113,6 +114,7 @@ class CaseSpec:
     atol: float = 1e-12
     count_atol: int = 0
     count_rtol: float = 0.0
+    col_atol: dict = field(default_factory=dict)
     physics_only_full: bool = False
     physics_only_reason: str = ""
     ncell_z: int = 1
@@ -508,6 +510,24 @@ def load_family_spec(test_dir, family_name):
                 f"{manifest_path}: [cases.{tok}].count_atol must be a nonnegative int"
             )
         _check_nonneg_float(count_rtol, f"{manifest_path}: [cases.{tok}].count_rtol")
+        raw_col_atol = ov.get("col_atol", {})
+        if not isinstance(raw_col_atol, dict):
+            raise CatalogError(
+                f"{manifest_path}: [cases.{tok}].col_atol must be a table of column -> float"
+            )
+        col_atol = {}
+        for col_name, col_val in raw_col_atol.items():
+            if not isinstance(col_name, str) or not col_name or col_name == "nStep":
+                raise CatalogError(
+                    f"{manifest_path}: [cases.{tok}].col_atol has invalid column name {col_name!r}"
+                )
+            if isinstance(col_val, bool) or not isinstance(col_val, (int, float)):
+                raise CatalogError(
+                    f"{manifest_path}: [cases.{tok}].col_atol.{col_name} must be a nonnegative number"
+                )
+            fval = float(col_val)
+            _check_nonneg_float(fval, f"{manifest_path}: [cases.{tok}].col_atol.{col_name}")
+            col_atol[col_name] = fval
 
         phys_only = ov.get("physics_only_full", False)
         phys_reason = ov.get("physics_only_reason", "")
@@ -554,6 +574,7 @@ def load_family_spec(test_dir, family_name):
                 atol=atol,
                 count_atol=count_atol,
                 count_rtol=count_rtol,
+                col_atol=col_atol,
                 physics_only_full=phys_only,
                 physics_only_reason=str(phys_reason),
                 ncell_z=info["ncell_z"] if info["ncell_z"] is not None else -1,

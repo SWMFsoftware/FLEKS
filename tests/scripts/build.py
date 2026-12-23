@@ -58,8 +58,8 @@ def configured_amrex_dim():
     """AMReX dimension (2 or 3) the binary was built with, or None."""
     root = repo_root()
     layouts = [
-        os.path.join(root, "util", "AMREX"),
-        os.path.join(root, "..", "..", "util", "AMREX"),
+        os.path.normpath(os.path.join(root, "util", "AMREX")),
+        os.path.normpath(os.path.join(root, "..", "..", "util", "AMREX")),
     ]
     makefile_def = os.path.join(root, "Makefile.def")
     if os.path.isfile(makefile_def):
@@ -71,9 +71,13 @@ def configured_amrex_dim():
                         inc_path = m.group(1)
                         if not os.path.isabs(inc_path):
                             inc_path = os.path.join(root, inc_path)
-                        extra = os.path.join(os.path.dirname(inc_path), "util", "AMREX")
-                        if extra not in layouts:
-                            layouts.insert(0, extra)
+                        inc_path = os.path.normpath(inc_path)
+                        if not os.path.isfile(inc_path):
+                            continue
+                        extra = os.path.normpath(
+                            os.path.join(os.path.dirname(inc_path), "util", "AMREX")
+                        )
+                        layouts = [extra] + [p for p in layouts if p != extra]
                         break
         except (OSError, IOError):
             pass

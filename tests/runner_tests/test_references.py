@@ -284,6 +284,49 @@ class TestScaledComparisonBounds(unittest.TestCase):
         self.assertFalse(ok_step)
         self.assertIn("nStep", msg_step)
 
+    def test_col_atol_scopes_absolute_tolerance_to_named_column(self):
+        cols = ["time", "nStep", "Etot", "Ee", "Epart1", "qBodyAbsorb", "qBodyS0", "qBodyS1"]
+        ref = {
+            "time": "1.0",
+            "nStep": "10",
+            "Etot": "3.71e-3",
+            "Ee": "8.05e-6",
+            "Epart1": "1.63e-3",
+            "qBodyAbsorb": "1.40e-3",
+            "qBodyS0": "8.87e-2",
+            "qBodyS1": "-8.73e-2",
+        }
+        col_atol = {"qBodyAbsorb": 2e-3}
+
+        # Drift inside qBodyAbsorb col_atol passes while energy columns stay exact
+        ok_q, _, _ = logs.compare_reference(
+            "bodyreservoir.dipole", 2, "full", "pic", cols, ref, cols,
+            dict(ref, qBodyAbsorb="2.21e-3"), rtol=1e-1, col_atol=col_atol,
+        )
+        self.assertTrue(ok_q)
+
+        # Zeroing Ee or Epart1 must still FAIL because col_atol only applies to qBodyAbsorb
+        ok_ee, msg_ee, _ = logs.compare_reference(
+            "bodyreservoir.dipole", 2, "full", "pic", cols, ref, cols,
+            dict(ref, Ee="0.0"), rtol=1e-1, col_atol=col_atol,
+        )
+        self.assertFalse(ok_ee)
+        self.assertIn("Ee", msg_ee)
+
+        ok_ep, msg_ep, _ = logs.compare_reference(
+            "bodyreservoir.dipole", 2, "full", "pic", cols, ref, cols,
+            dict(ref, Epart1="0.0"), rtol=1e-1, col_atol=col_atol,
+        )
+        self.assertFalse(ok_ep)
+        self.assertIn("Epart1", msg_ep)
+
+        # nStep cannot be overridden via col_atol
+        with self.assertRaises(logs.RefError):
+            logs.compare_reference(
+                "demo.full", 2, "full", "pic", cols, ref, cols, ref,
+                col_atol={"nStep": 1},
+            )
+
 
 class TestAtomicUpdateAndFlags(unittest.TestCase):
     def test_update_preserves_unrelated_refs_and_is_idempotent(self):
