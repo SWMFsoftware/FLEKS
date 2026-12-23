@@ -237,10 +237,13 @@ void Pic::dive_fold(Vector<MultiFab>& mf) {
 }
 
 //==========================================================
-// Compute the exact folded operator diagonal and active-unknown mask:
+// Compute a folded-diagonal estimate and active-unknown mask:
 //   diveDiag = V^-1 T_0^T ((4 pi)^2 V diag(M))
-// Because T_0 >= 0 and M >= 0, diveDiag == 0 iff the row and column of
-// T_0^T V M T_0 are identically zero.
+// This is an estimate of the composite operator diagonal (the true
+// diag(T_0^T V M T_0) also involves squared transfer weights and off-diagonal
+// entries of M). Because T_0 >= 0 and M is symmetric positive semidefinite,
+// diveDiag == 0 is a sufficient condition for the corresponding row and
+// column of T_0^T V M T_0 to be identically zero.
 void Pic::build_single_solve_divE_mask_and_diag() {
   const bool maskBody = use_body() && !is_body_insulating();
   const int nLev = n_lev();

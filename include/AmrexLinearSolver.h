@@ -386,8 +386,8 @@ private:
   GMRES<V, AmrexCompositeDivESolver> m_gmres;
   bool m_gmresDefined = false;
 
-  // Precomputed scalar inverse folded diagonal (1 component, 0-ghost) per
-  // level for Jacobi preconditioning.
+  // Precomputed scalar inverse of the folded-diagonal estimate (1 component,
+  // 0-ghost) per level for Jacobi preconditioning.
   V m_invDiag;
 };
 
