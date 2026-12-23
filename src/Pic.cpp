@@ -210,6 +210,7 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
   amrNmmf.clear();
   amrexESolver.clear();
   amrexDivESolver.clear();
+  clear_single_solve_divE_cache();
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (usePIC && reportParticleQuality) {

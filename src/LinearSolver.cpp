@@ -107,8 +107,8 @@ int gmres(std::function<void(const Real *, Real *, const int)> matvec,
     s.resize(nKrylov);
   if (rs.size() < static_cast<size_t>(nKrylov1))
     rs.resize(nKrylov1);
-  if (krylovBuffer.size() < krylovSize)
-    krylovBuffer.resize(krylovSize);
+  if (krylovBuffer.size() < std::max<size_t>(1, krylovSize))
+    krylovBuffer.resize(std::max<size_t>(1, krylovSize));
   if (hhBuffer.size() < hhSize)
     hhBuffer.resize(hhSize);
 

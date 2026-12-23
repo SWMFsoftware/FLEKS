@@ -1012,6 +1012,8 @@ void Pic::read_restart() {
     if (!useHybridPIC) {
       if (finestLevel() == 0) {
         sum_to_center(false);
+      } else if (doCorrectDivE && useSingleSolveDivE) {
+        sum_to_center_single_solve(false);
       } else if (doCorrectDivE) {
         for (int iLev = 0; iLev <= finestLevel(); ++iLev) {
           sum_to_center_amr(false, iLev);
