@@ -40,6 +40,10 @@ void Pic::init_moment_fluid() {
   for (int d = 0; d < nDim; ++d)
     reject(!Geom(0).isPeriodic(d), "non-periodic boundaries");
   reject(ic_ && ic_->name() == "beam", "the beam initial condition");
+  if (!(eSolver.get_tol() > 0.0 && eSolver.get_tol() < 1.0) ||
+      eSolver.get_nIter() < 1)
+    Abort("Invalid #EFIELDSOLVER: #MOMENTFLUID needs 0 < EFieldTol < 1 and "
+          "EFieldIter >= 1.");
   if (momentFluidParam.nPass < 1)
     Abort("Invalid #MOMENTFLUID: nPass must be at least 1.");
   if (momentFluidParam.closureK0 < 0.0)
@@ -95,10 +99,10 @@ void Pic::update_moment_fluid() {
   // dissipation it would only repeat the same step.
   const bool useRetry = momentFluidParam.useDissipation;
   const int nTryMax = useRetry ? 4 : 1;
-  Real residualRatio = 0.0;
+  Real tolerance = 0.0;
   for (int iTry = 0; iTry < nTryMax; ++iTry) {
     fluid.prepare();
-    residualRatio = solve_moment_fluid_passes(rhsMF, iLev);
+    tolerance = solve_moment_fluid_passes(rhsMF, iLev);
     if (fluid.make_candidate(nodeEth[iLev]) == 0)
       break;
     if (iTry + 1 < nTryMax) {
@@ -110,21 +114,31 @@ void Pic::update_moment_fluid() {
             " the time step or refine the grid.");
     }
   }
-  // The energy error of a step is proportional to the residual.
-  constexpr Real maxResidualRatio = 100.0;
-  if (!(residualRatio <= maxResidualRatio))
-    Abort(printPrefix +
-          " #MOMENTFLUID: the E solver did not converge. Its residual is " +
-          std::to_string(residualRatio) +
-          " times the tolerance. Increase the number of iterations in "
-          "#EFIELDSOLVER or reduce the time step.");
+
+  // Check the residual of the final E itself, not the estimate of GMRES. The
+  // energy error of a step is proportional to it.
+  MultiFab& residual = solverRhsNode1[iLev];
+  calc_moment_fluid_residual(rhsMF, residual, iLev);
+  const Real norm = set_moment_fluid_solver_rhs(residual, iLev);
+  // The negated comparisons also catch NaN.
+  lastESolverFailed = !(norm <= tolerance);
+  if (lastESolverFailed) {
+    const std::string text = " the residual of the E solver is " +
+                             std::to_string(norm / tolerance) +
+                             " times its tolerance.";
+    constexpr Real maxRatio = 100.0;
+    if (!(norm <= maxRatio * tolerance))
+      Abort(printPrefix +
+            " #MOMENTFLUID: the E solver did not converge:" + text +
+            " Increase the number of iterations in #EFIELDSOLVER or reduce the "
+            "time step.");
+    Print() << printPrefix << " #MOMENTFLUID: warning:" << text << "\n";
+  }
   fluid.accept();
 
   // Ampere's law with the accepted current. Its right-hand side, not the
   // iterative solution, sets the new E, so the solver tolerance does not enter
   // Gauss's law.
-  MultiFab& residual = solverRhsNode1[iLev];
-  calc_moment_fluid_residual(rhsMF, residual, iLev);
   MultiFab& newE = nodeE[iLev];
   const Real c0 = 1.0 / fsolver.theta;
   MultiFab::LinComb(newE, 1.0 - c0, newE, 0, c0, nodeEth[iLev], 0, 0, nDim3, 0);
@@ -160,6 +174,19 @@ void Pic::calc_moment_fluid_residual(const MultiFab& rhsMF, MultiFab& residual,
 }
 
 //==========================================================
+// Load the solver with a right-hand side. Returns its norm, which counts every
+// node once.
+Real Pic::set_moment_fluid_solver_rhs(const MultiFab& rhsMF, int iLev) {
+  eSolver.reset(get_local_node_or_cell_number(nodeE[iLev]));
+  convert_3d_to_1d(rhsMF, eSolver.rhs, iLev);
+  Real sum = 0.0;
+  for (int i = 0; i < eSolver.get_nSolve(); ++i)
+    sum += eSolver.rhs[i] * eSolver.rhs[i];
+  ParallelDescriptor::ReduceRealSum(sum);
+  return std::sqrt(sum);
+}
+
+//==========================================================
 // Alternate transport and field solves. Every solve starts from the last E and
 // only has to reduce the change that the last transport caused.
 Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
@@ -170,37 +197,24 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
 
   lastESolverMaxIter = 0;
   lastESolverMaxRelErr = 0.0;
-  lastESolverFailed = false;
 
   // Residuals below this value are roundoff.
-  Real roundoff = 0.0;
-  for (int d = 0; d < nDim3; ++d)
-    roundoff = std::max(roundoff, rhsMF.norm2(d));
-  roundoff *= 100.0 * std::numeric_limits<Real>::epsilon();
+  const Real roundoff = 100.0 * std::numeric_limits<Real>::epsilon() *
+                        set_moment_fluid_solver_rhs(rhsMF, iLev);
 
-  Real norm0 = 0.0, ratio = 0.0;
+  Real norm0 = 0.0;
   for (int iPass = 0; iPass < momentFluidParam.nPass; ++iPass) {
     jHat[iLev].setVal(0.0);
     momentFluid->transport(nodeEmid, jHat[iLev]);
 
     MultiFab& residual = solverRhsNode1[iLev];
     calc_moment_fluid_residual(rhsMF, residual, iLev);
-
-    eSolver.reset(get_local_node_or_cell_number(nodeE[iLev]));
-    convert_3d_to_1d(residual, eSolver.rhs, iLev);
-    Real norm = 0.0;
-    for (int i = 0; i < eSolver.get_nSolve(); ++i)
-      norm += eSolver.rhs[i] * eSolver.rhs[i];
-    ParallelDescriptor::ReduceRealSum(norm);
-    norm = std::sqrt(norm);
+    const Real norm = set_moment_fluid_solver_rhs(residual, iLev);
     if (iPass == 0)
       norm0 = norm;
 
     // All passes are solved to the same absolute error.
     const Real tolPass = (norm > 0.0) ? tol * norm0 / norm : 1.0;
-    // The next pass corrects what is left, so only the last pass counts. This
-    // keeps a residual that is not finite.
-    ratio = std::isfinite(norm) ? 0.0 : norm;
     if (tolPass < 1.0) {
       eSolver.set_tol(tolPass);
       BL_PROFILE_VAR("Pic::E_iterate", eSolverPass);
@@ -208,8 +222,6 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
       BL_PROFILE_VAR_STOP(eSolverPass);
       eSolver.set_tol(tol);
 
-      ratio =
-          eSolver.get_achieved_error() * norm / std::max(tol * norm0, roundoff);
       lastESolverMaxIter =
           std::max(lastESolverMaxIter, eSolver.get_actual_nIter());
 
@@ -225,9 +237,5 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
     if (norm0 > 0.0)
       lastESolverMaxRelErr = norm / norm0;
   }
-  lastESolverFailed = !(ratio <= 1.0);
-  if (lastESolverFailed)
-    Print() << printPrefix << " #MOMENTFLUID: warning: the residual of the E "
-            << "solver is " << ratio << " times its tolerance.\n";
-  return ratio;
+  return std::max(tol * norm0, roundoff);
 }

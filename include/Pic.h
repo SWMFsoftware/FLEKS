@@ -1278,8 +1278,10 @@ public:
   void update_moment_fluid();
   // Charge density of the fluids and div(E) for the output.
   void update_moment_fluid_charge();
-  // Returns the final residual in units of the tolerance.
+  // Returns the tolerance of the residual.
   amrex::Real solve_moment_fluid_passes(const amrex::MultiFab &rhsMF, int iLev);
+  amrex::Real set_moment_fluid_solver_rhs(const amrex::MultiFab &rhsMF,
+                                          int iLev);
   void calc_moment_fluid_residual(const amrex::MultiFab &rhsMF,
                                   amrex::MultiFab &residual, int iLev);
 

@@ -1252,7 +1252,8 @@ than one cell per step. With useFixedDt=F in #TIMESTEPPING the code limits the s
 this value. With a fixed step the code stops when the limit is exceeded. The
 plasma frequency, the gyrofrequency and the light speed do not limit the step.
 
-This command needs #SOLVEEM T, periodic boundaries and a single level.
+This command needs #SOLVEEM T, periodic boundaries and a single level. EFieldTol
+in #EFIELDSOLVER must be between 0 and 1, and EFieldIter at least 1.
 #DISCRETIZATION must have theta=0.5 and ratioDivC2C=0, which are the defaults
 with this command. #UPWINDE, #COMOVING, #SMOOTHE, #SMOOTHJ, #BODY, sources, an
 intrinsic magnetic field, the coupling with SWMF and the AMReX E solver are
