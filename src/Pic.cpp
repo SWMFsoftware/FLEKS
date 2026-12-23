@@ -2489,9 +2489,8 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
     Real energy =
-        momentFluid
-            ? momentFluid->fill_node_moments(i, nodePlasma[i][0])
-            : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
+        momentFluid ? momentFluid->fill_node_moments(i, nodePlasma[i][0])
+                    : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
     plasmaEnergy[i] = energy;
     plasmaEnergy[iTot] += energy;
 
