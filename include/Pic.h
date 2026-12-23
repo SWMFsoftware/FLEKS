@@ -1106,9 +1106,15 @@ public:
                      &amrex::cell_bilinear_interp);
   }
 
-  void set_stateOH(OHInterface *in) { stateOH = in; }
+  void set_stateOH(OHInterface *in) {
+    reject_moment_fluid_source(in != nullptr);
+    stateOH = in;
+  }
   void set_sourceOH(OHInterface *in) { sourcePT2OH = in; }
-  void set_fluid_source(SourceInterface *in) { source = in; }
+  void set_fluid_source(SourceInterface *in) {
+    reject_moment_fluid_source(in != nullptr);
+    source = in;
+  }
 
   //--------------Initialization begin-------------------------------
   void pre_regrid();
@@ -1264,8 +1270,16 @@ public:
 
   //-------------Moment fluids (src/PicMomentFluid.cpp)-------------
   void init_moment_fluid();
+  // The sources are created after the parameters are read.
+  void reject_moment_fluid_source(bool hasSource) const {
+    if (hasSource && momentFluid)
+      amrex::Abort("#MOMENTFLUID does not support source terms.");
+  }
   void update_moment_fluid();
-  void solve_moment_fluid_passes(const amrex::MultiFab &rhsMF, int iLev);
+  // Charge density of the fluids and div(E) for the output.
+  void update_moment_fluid_charge();
+  // Returns the final residual in units of the tolerance.
+  amrex::Real solve_moment_fluid_passes(const amrex::MultiFab &rhsMF, int iLev);
   void calc_moment_fluid_residual(const amrex::MultiFab &rhsMF,
                                   amrex::MultiFab &residual, int iLev);
 

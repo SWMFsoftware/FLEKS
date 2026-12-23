@@ -43,6 +43,7 @@ T                       useMomentFluid
 0.0                     closureK0
 T                       useDissipation
 10                      nMoment
+1.0                     limiterRate
 
 #PLASMA
 2                       nSpecies

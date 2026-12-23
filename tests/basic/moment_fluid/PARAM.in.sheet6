@@ -103,8 +103,6 @@ T                       useFixedDt
 #EFIELDSOLVER
 1e-6                    EFieldTol
 200                     EFieldIter
-gmres
-auto                    precondType
 
 #PARTICLES
 1                       nParticle per cell in X

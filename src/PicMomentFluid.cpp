@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "GridUtility.h"
 #include "Pic.h"
@@ -9,10 +11,11 @@ using namespace amrex;
 //==========================================================
 // Check that the options work with #MOMENTFLUID and create the fluids.
 void Pic::init_moment_fluid() {
-  if (!momentFluidParam.use) {
-    momentFluid.reset();
+  // A later session cannot turn particles into fluids or back.
+  if (particlesInitialized && momentFluidParam.use != bool(momentFluid))
+    Abort("#MOMENTFLUID cannot be switched on or off in a later session.");
+  if (!momentFluidParam.use)
     return;
-  }
 
   auto reject = [](bool isBad, const std::string& what) {
     if (isBad)
@@ -22,7 +25,9 @@ void Pic::init_moment_fluid() {
     Abort("#MOMENTFLUID needs the implicit field solver (#SOLVEEM T).");
   reject(n_lev_max() > 1 && has_refinement_regions(), "mesh refinement");
   reject(use_body(), "#BODY");
-  reject(intrinsicB_ != nullptr, "an intrinsic magnetic field");
+  reject(intrinsicB_ && intrinsicB_->is_active(),
+         "an intrinsic magnetic field");
+  reject(fi->is_init_from_swmf(), "the coupling with SWMF");
   reject(source != nullptr || stateOH != nullptr, "source terms");
   reject(ionoEmission.use || bodyReservoir.use, "particle sources");
   reject(solveFieldInCoMov, "#COMOVING");
@@ -53,7 +58,9 @@ void Pic::init_moment_fluid() {
   // There are no particles to correct, and the fluid conserves charge.
   doCorrectDivE = false;
 
-  if (!momentFluid)
+  if (momentFluid)
+    momentFluid->update_param(momentFluidParam);
+  else
     momentFluid = std::make_unique<MomentFluid>(momentFluidParam, *fi);
 }
 
@@ -62,6 +69,8 @@ void Pic::init_moment_fluid() {
 void Pic::update_moment_fluid() {
   timing_func("Pic::update_moment_fluid");
 
+  if (n_lev() > 1)
+    Abort("#MOMENTFLUID does not support mesh refinement.");
   const int iLev = 0;
   const Periodicity period = Geom(iLev).periodicity();
   const Real dt = tc->get_dt();
@@ -82,21 +91,33 @@ void Pic::update_moment_fluid() {
   jHat[iLev].setVal(0.0);
   update_E_rhs(rhsMF, iLev);
 
-  // A retry repeats the step with dissipation around the failed cells.
-  const int nTryMax = 4;
+  // A retry repeats the step with dissipation around the failed cells. Without
+  // dissipation it would only repeat the same step.
+  const bool useRetry = momentFluidParam.useDissipation;
+  const int nTryMax = useRetry ? 4 : 1;
+  Real residualRatio = 0.0;
   for (int iTry = 0; iTry < nTryMax; ++iTry) {
     fluid.prepare();
-    solve_moment_fluid_passes(rhsMF, iLev);
+    residualRatio = solve_moment_fluid_passes(rhsMF, iLev);
     if (fluid.make_candidate(nodeEth[iLev]) == 0)
       break;
     if (iTry + 1 < nTryMax) {
       fluid.force_dissipation(2 + iTry);
     } else if (!fluid.borrow_energy()) {
-      Abort(printPrefix +
-            " #MOMENTFLUID: density or pressure is not positive after three "
-            "retries. Reduce the time step or refine the grid.");
+      Abort(printPrefix + " #MOMENTFLUID: density or pressure is not positive" +
+            (useRetry ? " after three retries. Reduce"
+                      : ". Set useDissipation to T, reduce") +
+            " the time step or refine the grid.");
     }
   }
+  // The energy error of a step is proportional to the residual.
+  constexpr Real maxResidualRatio = 100.0;
+  if (!(residualRatio <= maxResidualRatio))
+    Abort(printPrefix +
+          " #MOMENTFLUID: the E solver did not converge. Its residual is " +
+          std::to_string(residualRatio) +
+          " times the tolerance. Increase the number of iterations in "
+          "#EFIELDSOLVER or reduce the time step.");
   fluid.accept();
 
   // Ampere's law with the accepted current. Its right-hand side, not the
@@ -109,13 +130,20 @@ void Pic::update_moment_fluid() {
   MultiFab::LinComb(newE, 1.0 - c0, newE, 0, c0, nodeEth[iLev], 0, 0, nDim3, 0);
   MultiFab::Saxpy(newE, c0, residual, 0, 0, nDim3, 0);
   newE.FillBoundary(period);
-  div_node_to_center(newE, centerDivE[iLev], Geom(iLev).InvCellSize());
 
   update_B();
   fluid.limit_anisotropy(centerB[iLev]);
 
   if (doReport)
     fluid.report(printPrefix);
+}
+
+//==========================================================
+void Pic::update_moment_fluid_charge() {
+  const int iLev = 0;
+  momentFluid->fill_net_charge(centerNetChargeN[iLev]);
+  nodeE[iLev].FillBoundary(Geom(iLev).periodicity());
+  div_node_to_center(nodeE[iLev], centerDivE[iLev], Geom(iLev).InvCellSize());
 }
 
 //==========================================================
@@ -134,7 +162,7 @@ void Pic::calc_moment_fluid_residual(const MultiFab& rhsMF, MultiFab& residual,
 //==========================================================
 // Alternate transport and field solves. Every solve starts from the last E and
 // only has to reduce the change that the last transport caused.
-void Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
+Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
   const Periodicity period = Geom(iLev).periodicity();
   const Real tol = eSolver.get_tol();
   MultiFab& nodeEmid = nodeEth[iLev];
@@ -144,7 +172,13 @@ void Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
   lastESolverMaxRelErr = 0.0;
   lastESolverFailed = false;
 
-  Real norm0 = 0.0;
+  // Residuals below this value are roundoff.
+  Real roundoff = 0.0;
+  for (int d = 0; d < nDim3; ++d)
+    roundoff = std::max(roundoff, rhsMF.norm2(d));
+  roundoff *= 100.0 * std::numeric_limits<Real>::epsilon();
+
+  Real norm0 = 0.0, ratio = 0.0;
   for (int iPass = 0; iPass < momentFluidParam.nPass; ++iPass) {
     jHat[iLev].setVal(0.0);
     momentFluid->transport(nodeEmid, jHat[iLev]);
@@ -164,6 +198,9 @@ void Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
 
     // All passes are solved to the same absolute error.
     const Real tolPass = (norm > 0.0) ? tol * norm0 / norm : 1.0;
+    // The next pass corrects what is left, so only the last pass counts. This
+    // keeps a residual that is not finite.
+    ratio = std::isfinite(norm) ? 0.0 : norm;
     if (tolPass < 1.0) {
       eSolver.set_tol(tolPass);
       BL_PROFILE_VAR("Pic::E_iterate", eSolverPass);
@@ -171,10 +208,10 @@ void Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
       BL_PROFILE_VAR_STOP(eSolverPass);
       eSolver.set_tol(tol);
 
-      const Real relErr = eSolver.get_achieved_error();
-      lastESolverMaxIter += eSolver.get_actual_nIter();
-      if (!std::isfinite(relErr) || relErr > tolPass)
-        lastESolverFailed = true;
+      ratio =
+          eSolver.get_achieved_error() * norm / std::max(tol * norm0, roundoff);
+      lastESolverMaxIter =
+          std::max(lastESolverMaxIter, eSolver.get_actual_nIter());
 
       MultiFab& change = solverTempNode3[iLev];
       change.setVal(0.0);
@@ -188,7 +225,9 @@ void Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
     if (norm0 > 0.0)
       lastESolverMaxRelErr = norm / norm0;
   }
+  lastESolverFailed = !(ratio <= 1.0);
   if (lastESolverFailed)
-    Print() << printPrefix << " #MOMENTFLUID: warning: the E solver did not "
-            << "reach its tolerance.\n";
+    Print() << printPrefix << " #MOMENTFLUID: warning: the residual of the E "
+            << "solver is " << ratio << " times its tolerance.\n";
+  return ratio;
 }

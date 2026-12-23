@@ -67,6 +67,7 @@ T                       useMomentFluid
 1.0                     closureK0
 T                       useDissipation
 10                      nMoment
+1.0                     limiterRate
 
 #TESTCASE
 gem
@@ -100,8 +101,6 @@ T                       useFixedDt
 #EFIELDSOLVER
 1e-6                    EFieldTol
 200                     EFieldIter
-gmres
-auto                    precondType
 
 #PARTICLES
 1                       nParticle per cell in X

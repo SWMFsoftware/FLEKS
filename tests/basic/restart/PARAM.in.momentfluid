@@ -50,6 +50,7 @@ T                       useMomentFluid
 T                       useDissipation
 10                      nMoment     Species 0: electron
 5                       nMoment     Species 1: ion
+1.0                     limiterRate
 
 #PLASMA
 2                       nSpecies

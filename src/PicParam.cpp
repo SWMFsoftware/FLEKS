@@ -561,15 +561,21 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
   } else if (command == "#MOMENTFLUID") {
     MomentFluidParam& mf = momentFluidParam;
     param.read_var("useMomentFluid", mf.use);
-    param.read_var("nPass", mf.nPass);
-    param.read_var("closureK0", mf.closureK0);
-    param.read_var("useDissipation", mf.useDissipation);
-    int nMoment = 5;
-    param.read_var("nMoment", nMoment);
-    mf.nMoment = { nMoment };
-    while (param.read_optional("nMoment", nMoment))
-      mf.nMoment.push_back(nMoment);
-    param.read_optional("limiterRate", mf.limiterRate);
+    if (mf.use) {
+      param.read_var("nPass", mf.nPass);
+      param.read_var("closureK0", mf.closureK0);
+      param.read_var("useDissipation", mf.useDissipation);
+      // The number of nMoment lines varies. Their names are checked, so that
+      // a mistyped line is not skipped silently.
+      int nMoment = 5;
+      mf.nMoment.clear();
+      while (param.read_optional("nMoment", nMoment))
+        mf.nMoment.push_back(nMoment);
+      if (mf.nMoment.empty() ||
+          !param.read_optional("limiterRate", mf.limiterRate))
+        Abort("Invalid #MOMENTFLUID: expected one or more lines named nMoment "
+              "followed by a line named limiterRate.");
+    }
   } else if (command == "#COMOVING") {
     param.read_var("solveFieldInCoMov", solveFieldInCoMov);
     param.read_var("nSmoothBackGroundU", nSmoothBackGroundU);
@@ -1520,6 +1526,9 @@ void Pic::post_process_param() {
             "PIC or hybrid PIC.");
   }
 
+  // May change theta, which is printed below.
+  init_moment_fluid();
+
   // Convert input units to normalized code units and configure solver branches.
   if (fieldSolverMode == PicSolverMode::Explicit) {
     if (fieldIntegrator.empty())
@@ -1579,7 +1588,6 @@ void Pic::post_process_param() {
   } else {
     Print() << "  fieldSolverMode: none (particle tracer / static field)\n";
   }
-  init_moment_fluid();
   // report_bc_warnings() is called by Domain after BC autofill and validation.
 }
 

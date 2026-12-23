@@ -1024,7 +1024,9 @@ void Pic::read_restart() {
     sum_moments();
     // div(E)-correction fields are full-PIC only.
     if (!useHybridPIC) {
-      if (finestLevel() == 0) {
+      if (momentFluid) {
+        // sum_moments() has calculated the charge.
+      } else if (finestLevel() == 0) {
         sum_to_center(false);
       } else if (doCorrectDivE) {
         for (int iLev = 0; iLev <= finestLevel(); ++iLev) {

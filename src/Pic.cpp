@@ -2486,6 +2486,9 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
 
   timing_func(nameFunc);
 
+  if (momentFluid)
+    update_moment_fluid_charge();
+
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
     Real energy =
@@ -2689,8 +2692,11 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
       const Real rate = momentFluid->max_transport_rate();
       const Real dtFluid =
           rate > 0.0 ? 0.8 / rate : std::numeric_limits<Real>::max();
-      if (tc->get_next_dt() > dtFluid)
+      if (tc->get_next_dt() > dtFluid) {
+        maxCFL *= dtFluid / tc->get_next_dt();
+        dtLimitingReason = "fluid transport";
         tc->set_next_dt(dtFluid);
+      }
       if (tc->get_dt() > dtFluid)
         tc->set_dt(dtFluid);
     }

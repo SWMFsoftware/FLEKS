@@ -5,6 +5,7 @@
 
 #include <AMReX_Array.H>
 #include <AMReX_Geometry.H>
+#include <AMReX_LayoutData.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_Vector.H>
 
@@ -53,6 +54,10 @@ public:
   void define(const amrex::BoxArray& ba, const amrex::DistributionMapping& dm,
               const amrex::Geometry& geomIn);
 
+  // Parameters of a later session. The arrays and the state keep their layout,
+  // so the number of moments and useDissipation cannot change.
+  void update_param(const MomentFluidParam& paramIn);
+
   bool is_initialized() const { return isInitialized; }
   // Sample the same initial state as the macroparticles would.
   void init_state(const FluidInterface& fi, const InitialCondition* ic,
@@ -69,8 +74,7 @@ public:
   // for the passes to converge.
   amrex::Real max_transport_rate();
 
-  // Step 1: known quantities at the start of the step. nodeB needs one layer
-  // of ghost nodes.
+  // Step 1: known quantities at the start of the step.
   void begin_step(const amrex::MultiFab& nodeB, amrex::Real dtIn);
   // Dissipation and everything that depends on it. Call again for a retry.
   void prepare();
@@ -101,11 +105,28 @@ public:
   // of one species on the nodes. Returns the local energy sum.
   amrex::Real fill_node_moments(int iSpecies, const amrex::MultiFab& nodeB,
                                 amrex::MultiFab& nodeMoments);
+  // Charge density in the cells, ghost cells included. div(E) = 4 pi times this
+  // value holds to roundoff if it holds initially.
+  void fill_net_charge(amrex::MultiFab& centerCharge);
   // Local mass sum.
   amrex::Real sum_mass(int iSpecies) const;
 
   // One line with the use of dissipation and repairs since the last call.
   void report(const std::string& prefix);
+
+  // The functions below are parts of the steps above. They are public because
+  // CUDA does not allow device lambdas in private member functions.
+  template <int nP> void prepare_species(int iSpecies);
+  template <int nP> void transport_species(int iSpecies);
+  template <int nP> void candidate_species(int iSpecies);
+  template <int nP> void accept_species(int iSpecies);
+  void average_B(const amrex::MultiFab& nodeB);
+  void calc_sensor();
+  void calc_gyration(int iSpecies);
+  void add_transport_diffusion(int iSpecies, const amrex::MFIter& mfi,
+                               amrex::FArrayBox& diffFab) const;
+  void fill_neutral_density(int iSpecies, const amrex::MFIter& mfi,
+                            amrex::FArrayBox& rhoFab) const;
 
 private:
   struct Species {
@@ -119,19 +140,6 @@ private:
   // Components of a fluid state.
   static constexpr int iR_ = 0, iU_ = 1, iP_ = 4;
 
-  template <int nP> void prepare_species(int iSpecies);
-  template <int nP> void transport_species(int iSpecies);
-  template <int nP> void candidate_species(int iSpecies);
-  template <int nP> void accept_species(int iSpecies);
-  void calc_sensor();
-  void calc_gyration(int iSpecies);
-  void fill_tensor(int iSpecies, const amrex::MFIter& mfi,
-                   amrex::FArrayBox& tensorFab) const;
-  void add_transport_diffusion(int iSpecies, const amrex::MFIter& mfi,
-                               amrex::FArrayBox& diffFab) const;
-  void fill_neutral_density(int iSpecies, const amrex::MFIter& mfi,
-                            amrex::FArrayBox& rhoFab) const;
-
   MomentFluidParam param;
   amrex::Vector<Species> species;
   // The species that balances the charge of the neutral mass exchange.
@@ -140,6 +148,8 @@ private:
   bool isInitialized = false;
   // True if any cell has dissipation in this step.
   bool isDiffusive = false;
+  // The same for the nodes of each box. The other boxes skip the dissipation.
+  amrex::LayoutData<int> isBoxDiffusive;
   // True if any species has six moments.
   bool hasGyrotropic = false;
 
