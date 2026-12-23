@@ -456,7 +456,7 @@ $$
   Add $\bar J^d$ to the fluid current in Ampère's law. The same nodal flux then moves the charge and appears in the field equation, so Gauss's law holds exactly.
 - **The neutral part $S$.** What remains of $L_\kappa$ is an exchange among the cells on the **same** side, with weight $\langle\bar\rho\rangle_{\rm own}-\bar\rho_i$. It is absent in 1D. The lightest charged species does not use its own density here. It moves the number of particles that cancels the charge moved by the other species, so this part carries no current. The density is the one from the last pass, which makes the exchange implicit. Each pair of cells exchanges its mean momentum, and the kinetic energy lost becomes heat.
 
-**Step D. Diffuse momentum and pressure** with $L$ and the diffusivity $\kappa_s$ of each species. Let $V\mathbf v$ be the exchange $L$ of $\mathbf v$ with $\kappa_s$ weighted by the mean $\tilde\rho$ of each pair. Add the following to the equations of Sections 2.6 and 2.7.
+**Step D. Diffuse momentum and pressure** with $L$ and the diffusivity $\kappa_s$ of each species. Let $V\mathbf v$ be the exchange $L$ of $\mathbf v$ with $\kappa_s$ weighted by the mean $\tilde\rho$ of the cells around the node of each pair. Add the following to the equations of Sections 2.6 and 2.7.
 
 - In $N(\mathbf v)$, add $A_g(\tilde{\mathbf M}^d,\mathbf v)-V\mathbf v$, where $\tilde{\mathbf M}^d=-\kappa\nabla_g\tilde\rho$.
 - In the pressure equation, add $\tfrac h2(L_{\kappa_s}\bar P+H)$. $H$ is the viscous heat of each pair, half to each cell. For ten moments it is the outer product of the velocity difference at $t^n$ with itself, which is never negative definite.
@@ -472,7 +472,7 @@ $$
 
 where $\langle\cdot\rangle$ averages the corner cells. The pair kinetic flux replaces $q_i\mathbf v_i+q_i\langle\mathbf v\rangle-\langle q\mathbf v\rangle$ by $\mathbf v_i\cdot(q_i\langle\mathbf v\rangle-\langle q\mathbf v\rangle)$. These fluxes conserve momentum, and $A_g$ does no net work.
 
-**Step E. Check and retry.** After the field solve, form the fluid result without storing it. Mark cells with $\rho^{n+1}\le0$ or internal energy below $10^{-3}$ of its value at $t^n$. If there are any, set $\phi=1$ in those cells and two layers around them, one layer more on each retry, and repeat the step from $t^n$. Allow three retries. In a mixed run, reuse the PIC deposits and push particles only after the step is accepted. A retry then repeats the field solves and never touches PIC.
+**Step E. Check and retry.** After the field solve, form the fluid result without storing it. Mark cells with $\rho^{n+1}\le0$ or internal energy below $10^{-3}$ of its value at $t^n$. If there are any, set $\phi=1$ in those cells and two layers around them, one layer more on each retry, and repeat the step from $t^n$. Allow three retries. If the dissipation is switched off, a retry would change nothing, so go directly to Step F. In a mixed run, reuse the PIC deposits and push particles only after the step is accepted. A retry then repeats the field solves and never touches PIC.
 
 **Step F. Repair what is left without losing conservation.**
 
@@ -488,10 +488,10 @@ Count retries, energy moved, and mixed tensors for every species, and report the
 
 $$
 \Lambda_i=\sum_d\frac{\max_j|\rho_ju_{j,d}|}{\rho_i\Delta x_d}
-+\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\Big(C\,\frac{\max_jp_j}{\min_j\rho_j}\Big)^{1/2},\qquad C=\gamma\ \text{or}\ 3,
++\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\Big(\frac{\max_jC_j}{\min_j\rho_j}\Big)^{1/2},
 $$
 
-with the extremes over cell $i$ and its neighbors. The density ratio matters. Without it, a dense cell flowing into a light one made the iteration diverge. The table gives the largest number of joint sweeps needed for a relative change of 1e-13 in 12 random rough 1D states per model.
+with the extremes over cell $i$ and its neighbors. $C$ is $\rho c^2$ of the fastest pressure wave: $\gamma p$ for five moments, $3\max(p_\parallel,p_\perp)$ for six, and 3 times the largest eigenvalue of $P$ for ten. The prototype uses $\mathrm{tr}P$ for ten moments, which is lower for an anisotropic tensor. The table and the tests below use that value. The density ratio matters. Without it, a dense cell flowing into a light one made the iteration diverge. The table gives the largest number of joint sweeps needed for a relative change of 1e-13 in 12 random rough 1D states per model.
 
 | $h\max\Lambda$ | Five moments | Ten moments |
 |---:|---:|---:|
@@ -501,6 +501,8 @@ with the extremes over cell $i$ and its neighbors. The density ratio matters. Wi
 | 2.0 | 63 | 62 |
 
 The code stops when $h\max\Lambda>1$. With an adaptive step it limits $h$ to 0.8 of this value. Aim for 0.5 or less where accuracy matters. If the time step chosen for PIC is larger, reduce the step for the whole domain or keep the region in PIC. Conservation holds for any number of passes, but accuracy and stability do not.
+
+**Unconverged field solves.** Mass, charge, and Gauss's law do not depend on the solver tolerance, but the energy error of a step is proportional to the residual of the last pass. Later passes correct the residuals of earlier ones. The code warns when the last residual exceeds its tolerance and stops above 100 times the tolerance. In tests with a fixed step and 1 to 8 GMRES iterations, runs that continued regardless changed the total energy by factors up to 7,000. With the stop, the energy error of every accepted step stayed below 1e-10.
 
 **Linear tests.** With $\phi=1$ and $\phi=0.1$, converged, the largest growth per step was below 1e-12 for both models in 1D–3D at $\omega_{pe}h=1$, 10, and 100. With six passes and $\phi=1$ it was 1.4e-6 in 1D and below 1e-12 in 2D and 3D. Four passes gave 4e-4. A separate check confirms the identities of the nodal pair flux on a 3D grid to roundoff.
 
@@ -580,7 +582,7 @@ In the momentum equation, use $\tilde\rho=\max(\rho^n-\tfrac h2[\mathbf G\cdot\m
 1. Compute $\Lambda$ and check the time step.
 2. **PIC:** deposit $\hat J$ and `nodeMM` from $\mathbf x^{n+1/2}$, $\mathbf v^n$, and nodal $B^n$. Keep them for the whole step.
 3. For each fluid species, fill ghost cells, average $B^n$ to $\mathcal B^n$, and compute the sensor, $\kappa$, $\kappa_s$, $\tilde\rho$, $H$, and the local response.
-4. Set $\bar E=E^n$, or the last solution on a retry.
+4. Set $\bar E=E^n$, also on a retry.
 5. Repeat `nPass` times: transport, add the fluid current to $\hat J$, solve for $\bar E$ with GMRES from its last value, and kick the velocities.
 6. Form $\rho^{n+1}$, $\mathbf m^{n+1}$, and $\mathcal E^{n+1}$ for all fluid species.
 7. If a cell fails the check of Step E, raise $\phi$ there and return to step 3. After three retries, apply the repairs of Step F.
@@ -704,7 +706,7 @@ which is reached for waves along $\mathbf b$. A scan over direction, $\chi$, and
 
 **Which species.** Six moments suit magnetized electrons upstream and in the inflow, where ten moments mainly carry a gyrotropic tensor. For ions near the current sheet use ten moments, because their gyroradius is not small.
 
-**In FLEKS.** Set `nMoment` to 6 in `#MOMENTFLUID`, separately for each species. The optional `limiterRate` follows the `nMoment` lines. [MomentFluid.cpp](../../src/MomentFluid.cpp) stores $(\rho,\mathbf u,p,\Delta)$ per species. `calc_gyration` computes $\chi$ and $\nu$, `fill_tensor` forms $\bar P$ for the ten-moment force and work, and `limit_anisotropy` runs after the magnetic field update. The initial $\Delta$ comes from the thermal speeds of the initial condition along and across $\mathbf B$. The output has the full tensor, and restart files have $p$ and $\Delta$.
+**In FLEKS.** Set `nMoment` to 6 in `#MOMENTFLUID`, separately for each species. `limiterRate` follows the `nMoment` lines. [MomentFluid.cpp](../../src/MomentFluid.cpp) stores $(\rho,\mathbf u,p,\Delta)$ per species. `calc_gyration` computes $\chi$ and $\nu$, `gyrotropic_tensor` forms $\bar P$ for the ten-moment force and work, and `limit_anisotropy` runs after the magnetic field update. The initial $\Delta$ comes from the thermal speeds of the initial condition along and across $\mathbf B$. The output has the tensor $pI+\chi\Delta S$ that acts on the fluid, and restart files have $p$ and $\Delta$.
 
 | Check of the FLEKS code | Result |
 |---|---|
@@ -718,7 +720,7 @@ which is reached for waves along $\mathbf b$. A scan over direction, $\chi$, and
 | Drift across an oblique field in 2D and 3D, $\omega_{pe}h=10$, $p_\parallel/p_\perp$ of 1, 1.5, and 3, 1,000 steps | Fluctuations of $\mathbf E$ stay below 4e-4 of the mean, as for five and ten moments. No electron heating (below 1e-8) |
 | Five and ten moments | Bitwise the same as before |
 
-The Alfvén wave, the acoustic wave, a current sheet with six-moment electrons and ten-moment ions, and a restart are in the [repository tests](../../tests/basic/moment_fluid/README.md).
+The Alfvén wave, the acoustic wave, a mirror-unstable state with the limiter, a current sheet with six-moment electrons and ten-moment ions, and a restart are in the [repository tests](../../tests/basic/moment_fluid/README.md).
 
 **Current sheet against PIC.** The double sheet has $m_i/m_e=25$ and a half width of 0.5 $d_i$. PIC uses 96² cells and 64 particles per cell. Time is in $1/\Omega_i$.
 
@@ -836,7 +838,7 @@ At Nyquist, the responses are $1/3$ and zero. A mode switch can change the field
 | Same cost as this many particles per cell and species | 5 | 7 | 5 | 6 |
 | µs with dissipation in every cell, the worst case | | | 14 | 23 |
 
-GMRES takes about half of the fluid time, with 15 to 17 products in the first pass and fewer later. A double current sheet ran 7 to 10 times faster than PIC with 64 particles per cell.
+GMRES takes about half of the fluid time, with 15 to 17 products in the first pass and fewer later. Boxes without dissipation skip its terms. With jumps in 2% of the cells of a 2D run, transport costs about the same as in smooth flow, but the jumps double the GMRES products of the first pass, and a step costs 4.2 µs instead of 2.1 µs for five moments. A double current sheet ran 7 to 10 times faster than PIC with 64 particles per cell.
 
 **Profile of PIC.** In GEM decks on one core, particle work takes about 98% of the time. In 2D with 64 particles per cell the Gauss's law correction takes 51%, the mover 21%, the mass matrix 18%, moments 5%, and the electric field update 1.2%. In 3D with 27 particles per cell the field update takes 2.3%. The estimates below assumed 27% and are therefore too pessimistic about extra field solves. They are kept for runs in which the field solve does dominate, for example at large MPI counts.
 
@@ -907,7 +909,7 @@ The counts exclude rebuilding the fluid matrix, transport, and communication. Th
 
 #### Memory budget
 
-The implemented fluid stores about 93 (five moments) or 153 (ten) doubles per cell for two species, that is 0.7 or 1.2 kB. A full-domain fluid run does not allocate `nodeMM`.
+The implemented fluid stores 93 (five moments), 109 (six) or 153 (ten) doubles per cell for two species, that is 0.7, 0.9 or 1.2 kB, without ghost layers. With them, five and ten moments need about 122 and 200 doubles per cell in 3D boxes of $16^3$ cells, and 160 and 262 in boxes of $8^3$. A full-domain fluid run does not allocate `nodeMM`.
 
 In a 3D double-precision build, [the nodeMM layout](../../include/Array1D.h#L91) uses $243\times8=1{,}944$ bytes per allocated node. This allocation survives a switch to fluid in the baseline design. At an illustrative 72 bytes per particle, two species with 64 PPC each require 9,216 bytes per cell for particle records alone. At eight PPC each they require 1,152 bytes. Measure the actual particle record size and allocated capacity, including spare capacity after conversion.
 
@@ -1076,6 +1078,7 @@ Both moment models are implemented in [MomentFluid.cpp](../../src/MomentFluid.cp
     T                       useDissipation
     5                       nMoment     Species 0
     10                      nMoment     Species 1
+    1.0                     limiterRate
 
 | Check | Result |
 |---|---|
@@ -1086,10 +1089,13 @@ Both moment models are implemented in [MomentFluid.cpp](../../src/MomentFluid.cp
 | Ion acoustic wave | Frequency 0.6% below theory |
 | Shock tubes along an axis | Same errors as the prototype |
 | Rough and shocked flow in 2D and 3D, up to 800 steps | All finish, energy to 1e-10 |
+| Streaming instability with adaptive steps, 22 retries and 3 energy repairs in 200 steps | Energy to 1e-10 and Gauss's law to 1e-13 |
+| Ion acoustic wave with 8, 16, and 32 cells | Order in space above 1.8 |
+| The wave in a drifting plasma, 0.3 cells per step, $\omega_{pe}h=2.2$, 5% amplitude | Same frequency error. Mean field energy constant within 1.5% |
 | Restart | Passes in 2D and 3D |
 | Pure PIC against the code before this project | Bitwise identical output in all 296 comparisons of test decks that run, 2D and 3D, one rank. Another 22 stop in both versions. Two long 3D decks were compared over 40 steps. GPU, performance, particle tracker, and application decks were not compared |
 
-Repository tests are in [tests/basic/moment_fluid](../../tests/basic/moment_fluid/README.md) and [tests/basic/restart](../../tests/basic/restart/README.md). **Not tested:** GPU, OpenMP, and GCC builds, the coupled SWMF mode, and real mass ratios.
+Repository tests are in [tests/basic/moment_fluid](../../tests/basic/moment_fluid/README.md) and [tests/basic/restart](../../tests/basic/restart/README.md). **Not tested:** GPU, OpenMP, and GCC builds, and real mass ratios. The coupling with SWMF is refused until it is tested.
 
 ### Phase 2 — Static mixed response, charge correction, and conversion
 
