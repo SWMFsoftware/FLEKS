@@ -866,6 +866,13 @@ void Pic::save_restart_data() {
   }
 #endif
 
+  if (momentFluid) {
+    for (int i = 0; i < nSpecies; ++i)
+      write_restart_mf(momentFluid->get_state(i),
+                       prefix + "_fluid" + std::to_string(i));
+    return;
+  }
+
   for (int iPart = 0; iPart < parts.size(); iPart++) {
     parts[iPart]->label_particles_outside_active_region();
     parts[iPart]->redistribute_particles();
@@ -985,9 +992,16 @@ void Pic::read_restart() {
     }
   }
 
-  for (int iPart = 0; iPart < parts.size(); iPart++) {
-    parts[iPart]->Restart(restartDir,
-                          gridName + "_particles" + std::to_string(iPart));
+  if (momentFluid) {
+    for (int i = 0; i < nSpecies; ++i)
+      read_restart_mf(momentFluid->get_state(i),
+                      prefix + "_fluid" + std::to_string(i));
+    momentFluid->set_initialized();
+  } else {
+    for (int iPart = 0; iPart < parts.size(); iPart++) {
+      parts[iPart]->Restart(restartDir,
+                            gridName + "_particles" + std::to_string(iPart));
+    }
   }
   particlesInitialized = true;
 
@@ -1263,7 +1277,8 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
     }
     const int iMass = sums.size();
     for (int i = 0; i < nSpecies; ++i)
-      sums.push_back(parts[i]->total_moments(true)[0]);
+      sums.push_back(momentFluid ? momentFluid->sum_mass(i)
+                                 : parts[i]->total_moments(true)[0]);
     // Mass injected through / removed across each face, per species.
     if (logFaces)
       for (int i = 0; i < nSpecies; ++i)

@@ -703,6 +703,10 @@ void Pic::update_E_M_dot_E(const MultiFab& inMF, MultiFab& outMF, int iLev) {
   timing_func(nameFunc);
 
   Real c0 = fourPI * fsolver.theta * tc->get_dt();
+  if (momentFluid) {
+    momentFluid->apply_response(inMF, outMF, c0);
+    return;
+  }
   parallel_for_mf_omp(
       outMF, [](const MFIter& mfi) { return mfi.validbox(); },
       [&](const MFIter& mfi) {

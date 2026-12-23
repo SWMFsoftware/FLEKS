@@ -1180,6 +1180,64 @@ the default distribution made at the grid generation and at every regrid.
 This is also the default without #LOADBALANCE.
 </command>
 
+<command name="MOMENTFLUID"
+         alias="MOMENTFLUID_FLEKS0,MOMENTFLUID_FLEKS1,MOMENTFLUID_FLEKS2"
+         multiple="T">
+  <parameter name="useMomentFluid" type="logical" default="F"/>
+  <parameter name="nPass" type="integer" default="6" min="1"/>
+  <parameter name="closureK0" type="real" default="0.0" min="0"/>
+  <parameter name="useDissipation" type="logical" default="T"/>
+  <for from="1" to="$nS">
+    <parameter name="nMoment" type="integer" input="select">
+      <option value="5" default="T"/>
+      <option value="10"/>
+    </parameter>
+  </for>
+
+#MOMENTFLUID
+T                           useMomentFluid
+6                           nPass
+0.0                         closureK0
+T                           useDissipation
+5                           nMoment     Species 0
+10                          nMoment     Species 1
+
+Replace the particles of all species by moment fluids that use the implicit
+Maxwell solver of the full PIC method. No particles are created. The particle
+scheme does not change when this command is absent or useMomentFluid is F.
+
+A species with nMoment=5 has a scalar pressure with $\gamma=5/3$. A species with
+nMoment=10 has the full pressure tensor. If fewer nMoment lines than species are
+given, the last value is used for the remaining species.
+
+The nPass parameter is the number of alternating fluid transport and field
+solves per step. Each pass costs one GMRES solve that starts from the last pass.
+Fewer than 4 passes let short waves grow slowly. 6 is recommended.
+
+The closureK0 parameter is used by ten-moment species. The pressure tensor
+relaxes to isotropy at the rate closureK0*vth/d, where vth is the thermal speed
+and d the inertial length of the species. This stands for the missing heat
+flux. 0 turns it off, and values around 1 are typical for reconnection.
+
+The useDissipation parameter adds numerical diffusion at jumps that the grid
+does not resolve. It is zero in smooth flow. The diffusion also widens current
+sheets that have fewer than about 4 cells per half width. Shocks need it.
+
+The total energy is conserved up to the tolerance of #EFIELDSOLVER, and mass and
+Gauss's law are conserved to roundoff. The transport is explicit, so the flow
+plus the fastest thermal wave (the electrons in most cases) must not cross more
+than one cell per step. With useFixedDt=F in #TIMESTEPPING the code limits the step to 80% of
+this value. With a fixed step the code stops when the limit is exceeded. The
+plasma frequency, the gyrofrequency and the light speed do not limit the step.
+
+This command needs #SOLVEEM T, periodic boundaries and a single level.
+#DISCRETIZATION must have theta=0.5 and ratioDivC2C=0, which are the defaults
+with this command. #UPWINDE, #COMOVING, #SMOOTHE, #SMOOTHJ, #BODY, sources and
+the AMReX E solver are refused. #UPWINDE would make drifting fluids unstable.
+
+Default is useMomentFluid=F.
+</command>
+
 <command name="DISCRETIZATION" alias="DISCRETIZE">
   <parameter name="theta" type="real" default="0.51"/>
   <parameter name="ratioDivC2C" type="real" default="0.1" />

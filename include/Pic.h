@@ -21,6 +21,7 @@
 #endif
 #include "LinearSolver.h"
 #include "MeshChange.h"
+#include "MomentFluid.h"
 #include "OHInterface.h"
 #include "Particles.h"
 #include "ReadParam.h"
@@ -519,6 +520,11 @@ private:
   amrex::Real maxExchangeRatioLimit = 1;
 
   FieldSolver fsolver;
+
+  // Moment fluids that replace the particles of all species (#MOMENTFLUID).
+  // The particle containers then stay empty.
+  MomentFluidParam momentFluidParam;
+  std::unique_ptr<MomentFluid> momentFluid;
 
   bool doCorrectDivE = true;
   int nDivECorrection = 3;
@@ -1255,6 +1261,13 @@ public:
   void apply_periodicity_autofill(const amrex::Geometry &gm);
   void validate_bc_pairing(const amrex::Geometry &gm, bool isStandalone);
   //------------Coupler related end--------------
+
+  //-------------Moment fluids (src/PicMomentFluid.cpp)-------------
+  void init_moment_fluid();
+  void update_moment_fluid();
+  void solve_moment_fluid_passes(const amrex::MultiFab &rhsMF, int iLev);
+  void calc_moment_fluid_residual(const amrex::MultiFab &rhsMF,
+                                  amrex::MultiFab &residual, int iLev);
 
   //-------------Electric field solver begin-------------
   void update_E();

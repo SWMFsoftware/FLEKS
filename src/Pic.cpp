@@ -292,8 +292,10 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
       }
 
       if (hasPicSolverEM) {
-        distribute_FabArray(nodeMM[iLev], node_box_array(iLev),
-                            DistributionMap(iLev), 1, 1, doMoveData);
+        // The moment fluids compute their response to E without a matrix.
+        if (!momentFluid)
+          distribute_FabArray(nodeMM[iLev], node_box_array(iLev),
+                              DistributionMap(iLev), 1, 1, doMoveData);
         if (nodeMM_comm_data.size() != n_lev()) {
           nodeMM_comm_data.resize(n_lev());
         }
@@ -503,6 +505,9 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
       }
     }
   }
+
+  if (momentFluid)
+    momentFluid->define(boxArray(0), DistributionMap(0), Geom(0));
 
   (void)hasDivESolver;
 }
@@ -1278,6 +1283,12 @@ const amrex::Vector<amrex::MultiFab>& Pic::total_node_E(
 
 //==========================================================
 void Pic::fill_particles() {
+  if (momentFluid) {
+    if (!momentFluid->is_initialized())
+      momentFluid->init_state(*fi, ic_.get());
+    particlesInitialized = true;
+    return;
+  }
   inject_particles_for_new_cells();
   particlesInitialized = true;
   inject_particles_for_boundary_cells();
@@ -2477,7 +2488,10 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
 
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
-    Real energy = parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
+    Real energy =
+        momentFluid
+            ? momentFluid->fill_node_moments(i, nodePlasma[i][0])
+            : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
     plasmaEnergy[i] = energy;
     plasmaEnergy[iTot] += energy;
 
@@ -2501,7 +2515,8 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
     }
 
     for (int i = 0; i < nSpecies; ++i) {
-      parts[i]->convert_to_fluid_moments(nodePlasma[i]);
+      if (!momentFluid)
+        parts[i]->convert_to_fluid_moments(nodePlasma[i]);
     }
 
     for (int i : kineticSpecies_) {
@@ -2667,6 +2682,17 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
       if (dtOld < 0) {
         tc->set_dt(dt);
       }
+    }
+
+    if (momentFluid && tc->get_cfl() > 0) {
+      // The fluid transport is explicit.
+      const Real rate = momentFluid->max_transport_rate();
+      const Real dtFluid =
+          rate > 0.0 ? 0.8 / rate : std::numeric_limits<Real>::max();
+      if (tc->get_next_dt() > dtFluid)
+        tc->set_next_dt(dtFluid);
+      if (tc->get_dt() > dtFluid)
+        tc->set_dt(dtFluid);
     }
 
     if (!usePhysicsDt) {
@@ -2877,7 +2903,9 @@ void Pic::update(bool doReportIn) {
     update_U0_E0();
   }
 
-  if (solveEM) {
+  if (momentFluid) {
+    update_moment_fluid();
+  } else if (solveEM) {
     refresh_intrinsic_fields(tStepStart);
 #ifdef _MI_COUPLING_
     if (is_body_ionosphere()) {
@@ -2905,7 +2933,9 @@ void Pic::update(bool doReportIn) {
   }
 #endif
 
-  if (useExplicitPIC) {
+  if (momentFluid) {
+    // E, B and the fluids are advanced together above.
+  } else if (useExplicitPIC) {
     advance_explicit_full_pic();
   } else if (solveEM) {
     advance_particles_and_sources(0);

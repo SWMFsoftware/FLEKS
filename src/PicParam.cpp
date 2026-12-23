@@ -558,6 +558,17 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     hasDiscretization_ = true;
     param.read_var("theta", fsolver.theta);
     param.read_var("coefDiff", fsolver.coefDiff);
+  } else if (command == "#MOMENTFLUID") {
+    MomentFluidParam& mf = momentFluidParam;
+    param.read_var("useMomentFluid", mf.use);
+    param.read_var("nPass", mf.nPass);
+    param.read_var("closureK0", mf.closureK0);
+    param.read_var("useDissipation", mf.useDissipation);
+    int nMoment = 5;
+    param.read_var("nMoment", nMoment);
+    mf.nMoment = { nMoment };
+    while (param.read_optional("nMoment", nMoment))
+      mf.nMoment.push_back(nMoment);
   } else if (command == "#COMOVING") {
     param.read_var("solveFieldInCoMov", solveFieldInCoMov);
     param.read_var("nSmoothBackGroundU", nSmoothBackGroundU);
@@ -1567,6 +1578,7 @@ void Pic::post_process_param() {
   } else {
     Print() << "  fieldSolverMode: none (particle tracer / static field)\n";
   }
+  init_moment_fluid();
   // report_bc_warnings() is called by Domain after BC autofill and validation.
 }
 
