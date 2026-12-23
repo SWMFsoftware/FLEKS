@@ -22,3 +22,5 @@ description = "1D hybrid shock tube test using SHOCKPOSITION and SHOCKTUBE with 
 
 [cases."shocktube.implicit"]
 description = "1D semi-implicit PIC shock tube test using SHOCKPOSITION and SHOCKTUBE (2 species: ions and electrons)."
+# Cross-platform GMRES (EFieldTol = 1e-6) drift on Ee (~3.4e-6).
+rtol = 2e-5

@@ -4,8 +4,11 @@ slow = ["implicit", "explicit_pc", "explicit_mag", "explicit_sub"]
 [cases.explicit]
 description = "Langmuir test, explicit full PIC (leapfrog): a 1D uniform thermal plasma (m_i/m_e = 100) whose E_x noise carries the Langmuir branch; checks energy conservation and the omega-k spectrum against Bohm-Gross. Code units c = 1, n = 1: omega_pe = 35.4, v_te = 0.354, lambda_De = 0.010, dx = 2.8 lambda_De, c dt/dx = 0.36, omega_pe dt = 0.35; 1600 steps (FLEKS issue 170)."
 # 1600-step explicit thermal PIC (dx = 2.8 lambda_De): chaotic phase-space
-# mixing amplifies 1-ULP libm differences in thermal Ee/Eb noise (~1.6%).
-rtol = 5e-2
+# mixing shifts instantaneous thermal field noise Ee (~4.2e-6) / Eb (~3.1e-6)
+# by ~10% across platforms while Etot/Epart agree to ~6e-4. Scope the wider
+# floor to Ee/Eb (below their reference values so zeroing still fails).
+rtol = 5e-3
+col_atol = { Ee = 1.5e-6, Eb = 1.2e-6 }
 
 [cases.explicit_mag]
 description = "Langmuir test, explicit full PIC (leapfrog) in a uniform magnetic field at 45 degrees to x (electron w_ce = 0.3 w_pe): a 1D uniform thermal plasma (m_i/m_e = 100) whose E_x noise carries the Langmuir branch; checks energy conservation. Code units c = 1, n = 1: omega_pe = 35.4, v_te = 0.354, lambda_De = 0.010, dx = 2.8 lambda_De, c dt/dx = 0.36, omega_pe dt = 0.35; 1600 steps (FLEKS issue 170)."
