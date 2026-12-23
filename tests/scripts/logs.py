@@ -4,6 +4,7 @@ Permissive history readers (``read_pic_log``, ``read_pt_log``) are kept for
 existing physics validators. Strict final-state capture, deterministic pre-launch
 reference resolution, and scaled numerical comparison are implemented here.
 """
+from collections.abc import Mapping
 import glob
 import math
 import os
@@ -498,6 +499,7 @@ def compare_reference(
     base_atol=1e-12,
     count_atol=0,
     count_rtol=0.0,
+    col_atol=None,
     cap_steps=None,
 ):
     """Compare actual final row against reference by header name.
@@ -512,6 +514,24 @@ def compare_reference(
     ):
         if not math.isfinite(val) or val < 0:
             raise RefError(f"{case_id}: tolerance {name}={val!r} must be finite and nonnegative")
+
+    validated_col_atol = {}
+    if col_atol is not None:
+        if not isinstance(col_atol, Mapping):
+            raise RefError(f"{case_id}: tolerance col_atol must be a mapping")
+        for col_name, col_val in col_atol.items():
+            if col_name == "nStep":
+                raise RefError(f"{case_id}: col_atol cannot override exact column 'nStep'")
+            if isinstance(col_val, bool) or not isinstance(col_val, (int, float)):
+                raise RefError(
+                    f"{case_id}: tolerance col_atol[{col_name!r}]={col_val!r} must be a finite nonnegative number"
+                )
+            fval = float(col_val)
+            if not math.isfinite(fval) or fval < 0:
+                raise RefError(
+                    f"{case_id}: tolerance col_atol[{col_name!r}]={col_val!r} must be finite and nonnegative"
+                )
+            validated_col_atol[col_name] = fval
 
     ref_set = set(ref_cols)
     act_set = set(actual_cols)
@@ -573,7 +593,12 @@ def compare_reference(
         act_f = parse_finite_float(actual_row_map[col], col)
         err = abs(act_f - exp_f)
         scale_floor = _scale_floor_for_column(col, ref_floats)
-        limit = max(base_atol, scale_floor) + rtol * abs(exp_f)
+        eff_atol = (
+            max(base_atol, validated_col_atol.get(col, 0.0))
+            if validated_col_atol
+            else base_atol
+        )
+        limit = max(eff_atol, scale_floor) + rtol * abs(exp_f)
         if abs(exp_f) > 0:
             max_rel = max(max_rel, err / abs(exp_f))
         if err > limit:

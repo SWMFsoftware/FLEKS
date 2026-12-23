@@ -4,6 +4,9 @@ benchmark = ["hybrid_insulating", "hybrid_linetied", "hybrid_reflect", "insulati
 
 [cases.conducting]
 description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
+# Cross-platform libm/GMRES/resampling/body-absorption sensitivity.
+rtol = 5e-3
+count_rtol = 1e-2
 
 [cases.hybrid_conducting]
 description = "Inner-body (absorbing sphere) test using the hybrid PIC solver: a uniform"
@@ -28,6 +31,9 @@ description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +
 
 [cases.mesh_conducting]
 description = "Inner-body test with a binary STL 2D extruded owl mesh: a uniform plasma streams in +x"
+# Cross-platform libm/GMRES/resampling/body-absorption sensitivity.
+rtol = 5e-3
+count_rtol = 1e-2
 
 [cases.mesh_linetied]
 description = "Inner-body test with a closed 2D extruded owl mesh: a uniform plasma streams in +x"

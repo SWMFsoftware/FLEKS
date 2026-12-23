@@ -475,6 +475,103 @@ class TestCatalogAndCLI(unittest.TestCase):
             with self.assertRaises(sel.CatalogError):
                 sel.load_family_spec(fam, "demo2")
 
+    def test_col_atol_manifest_validation(self):
+        from tests.scripts import selection as sel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fam = os.path.join(tmp, "demo")
+            os.makedirs(fam)
+            with open(os.path.join(fam, "PARAM.in"), "w") as f:
+                f.write("#NCELL\n4 nCellX\n4 nCellY\n1 nCellZ\n")
+            with open(os.path.join(fam, "test.toml"), "w") as f:
+                f.write(
+                    'group = "basic"\n'
+                    "[cases.full]\n"
+                    'description = "ok"\n'
+                    "col_atol = { qBodyAbsorb = 2e-3 }\n"
+                )
+            spec = sel.load_family_spec(fam, "demo")
+            self.assertEqual(spec.cases[0].col_atol, {"qBodyAbsorb": 2e-3})
+
+            for bad_body in (
+                'col_atol = { nStep = 1 }\n',
+                'col_atol = { Ee = -1.0 }\n',
+                'col_atol = { Ee = true }\n',
+                "col_atol = 1.0\n",
+            ):
+                with open(os.path.join(fam, "test.toml"), "w") as f:
+                    f.write('group = "basic"\n[cases.full]\ndescription = "bad"\n' + bad_body)
+                with self.assertRaises(sel.CatalogError):
+                    sel.load_family_spec(fam, "demo")
+
+
+class TestBuildDimAndProbeArgs(unittest.TestCase):
+    @staticmethod
+    def _write_amrex_cfg(base_dir, dim):
+        cfg = os.path.join(base_dir, "util", "AMREX", "InstallDir", "include", "AMReX_Config.H")
+        os.makedirs(os.path.dirname(cfg), exist_ok=True)
+        with open(cfg, "w") as f:
+            f.write(f"#define AMREX_SPACEDIM {dim}\n")
+
+    def test_include_parent_makefile_def_moves_ahead_of_stale_local_amrex(self):
+        from tests.scripts import build as build_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Simulate SWMF/PC/FLEKS nested layout with stale local AMReX (3D)
+            # and active SWMF AMReX (2D) included via ../../Makefile.def.
+            swmf_root = tmp
+            fleks_root = os.path.join(swmf_root, "PC", "FLEKS")
+            os.makedirs(fleks_root, exist_ok=True)
+            with open(os.path.join(swmf_root, "Makefile.def"), "w") as f:
+                f.write("# swmf\n")
+            with open(os.path.join(fleks_root, "Makefile.def"), "w") as f:
+                f.write("include ../../Makefile.def\n")
+            self._write_amrex_cfg(swmf_root, 2)
+            self._write_amrex_cfg(fleks_root, 3)
+
+            with mock.patch.object(build_mod, "repo_root", return_value=fleks_root):
+                self.assertEqual(build_mod.configured_amrex_dim(), 2)
+
+    def test_missing_dash_include_is_skipped(self):
+        from tests.scripts import build as build_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            real_swmf = os.path.join(tmp, "real_swmf")
+            missing_swmf = os.path.join(tmp, "missing_swmf")
+            fleks_root = os.path.join(tmp, "FLEKS")
+            os.makedirs(fleks_root, exist_ok=True)
+            os.makedirs(real_swmf, exist_ok=True)
+            with open(os.path.join(real_swmf, "Makefile.def"), "w") as f:
+                f.write("# real\n")
+            with open(os.path.join(fleks_root, "Makefile.def"), "w") as f:
+                f.write(
+                    f"-include {missing_swmf}/Makefile.def\n"
+                    f"include {real_swmf}/Makefile.def\n"
+                )
+            self._write_amrex_cfg(missing_swmf, 3)
+            self._write_amrex_cfg(real_swmf, 2)
+
+            with mock.patch.object(build_mod, "repo_root", return_value=fleks_root):
+                self.assertEqual(build_mod.configured_amrex_dim(), 2)
+
+    def test_protect_coord_args_stops_at_double_dash(self):
+        from tools import extract_probes
+
+        self.assertEqual(
+            extract_probes._protect_coord_args(["--", "--point", "-1,2.out"]),
+            ["--", "--point", "-1,2.out"],
+        )
+        self.assertEqual(
+            extract_probes._protect_coord_args(
+                ["a.out", "--line", "-0.25,0,0", "0.25,0,0", "5", "--", "--point", "-1,2.out"]
+            ),
+            ["a.out", "--line", " -0.25,0,0", "0.25,0,0", "5", "--", "--point", "-1,2.out"],
+        )
+        self.assertEqual(
+            extract_probes._protect_coord_args(["--line", "--", "-1,2.out"]),
+            ["--line", "--", "-1,2.out"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

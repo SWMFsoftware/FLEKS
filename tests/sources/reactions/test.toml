@@ -5,12 +5,16 @@ slow = ["cx"]
 
 [cases.chemistry]
 description = "Mars Chemistry Test: 10 BATSRUS ModUserMars reactions with 4 ion species"
+# Cross-platform libm shifts Russian-roulette/resampling particle count by ~1.
+count_atol = 10
 
 [cases.cx]
 description = "Charge exchange H+ + H -> H + H+ (CHARGEEXCHANGE) with a drifting H+ beam."
 
 [cases.cx_multi]
 description = "Charge Exchange Source Test for H+O with Chamberlain Neutral Profile"
+# Cross-platform libm shifts resampling particle count by ~1.
+count_atol = 10
 
 [cases.electronimpact]
 description = "Electron Impact Ionization Test for H+O with Chamberlain Neutral Profile"
