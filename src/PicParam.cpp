@@ -569,6 +569,7 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     mf.nMoment = { nMoment };
     while (param.read_optional("nMoment", nMoment))
       mf.nMoment.push_back(nMoment);
+    param.read_optional("limiterRate", mf.limiterRate);
   } else if (command == "#COMOVING") {
     param.read_var("solveFieldInCoMov", solveFieldInCoMov);
     param.read_var("nSmoothBackGroundU", nSmoothBackGroundU);

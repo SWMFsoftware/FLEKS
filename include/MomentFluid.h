@@ -16,8 +16,9 @@ class InitialCondition;
 // Input of #MOMENTFLUID.
 struct MomentFluidParam {
   bool use = false;
-  // 5 (scalar pressure) or 10 (pressure tensor) for each species. Species
-  // without an entry use the last one.
+  // 5 (scalar pressure), 6 (pressure along and across the magnetic field) or
+  // 10 (pressure tensor) for each species. Species without an entry use the
+  // last one.
   amrex::Vector<int> nMoment = { 5 };
   // Number of transport passes, each with one electric field solve.
   int nPass = 6;
@@ -26,6 +27,9 @@ struct MomentFluidParam {
   amrex::Real closureK0 = 0.0;
   // Dissipation at steep gradients.
   bool useDissipation = true;
+  // Six moments: rate that limits the anisotropy at the firehose and mirror
+  // thresholds, in units of the slowest gyrofrequency. 0 switches it off.
+  amrex::Real limiterRate = 1.0;
 };
 
 // Cell-centered moment fluids that replace the macroparticles of all species.
@@ -51,7 +55,8 @@ public:
 
   bool is_initialized() const { return isInitialized; }
   // Sample the same initial state as the macroparticles would.
-  void init_state(const FluidInterface& fi, const InitialCondition* ic);
+  void init_state(const FluidInterface& fi, const InitialCondition* ic,
+                  const amrex::MultiFab& centerB);
 
   int n_species() const { return static_cast<int>(species.size()); }
   // The level vector of one species, for the restart files.
@@ -88,10 +93,14 @@ public:
   bool borrow_energy();
   // Store the candidate as the new state.
   void accept();
+  // Six moments: remove the anisotropy that the firehose and mirror
+  // instabilities do not allow in the new magnetic field.
+  void limit_anisotropy(const amrex::MultiFab& centerB);
 
   // Fill the particle-type moments (mass density, momentum, pressure tensor)
   // of one species on the nodes. Returns the local energy sum.
-  amrex::Real fill_node_moments(int iSpecies, amrex::MultiFab& nodeMoments);
+  amrex::Real fill_node_moments(int iSpecies, const amrex::MultiFab& nodeB,
+                                amrex::MultiFab& nodeMoments);
   // Local mass sum.
   amrex::Real sum_mass(int iSpecies) const;
 
@@ -103,7 +112,8 @@ private:
     amrex::Real charge = 0.0;
     amrex::Real mass = 1.0;
     amrex::Real qom = 0.0;
-    int nP = 1; // stored pressure components: 1 or 6
+    // Stored pressure components: 1, 2 (mean and p_par - p_perp) or 6.
+    int nP = 1;
   };
 
   // Components of a fluid state.
@@ -114,6 +124,9 @@ private:
   template <int nP> void candidate_species(int iSpecies);
   template <int nP> void accept_species(int iSpecies);
   void calc_sensor();
+  void calc_gyration(int iSpecies);
+  void fill_tensor(int iSpecies, const amrex::MFIter& mfi,
+                   amrex::FArrayBox& tensorFab) const;
   void add_transport_diffusion(int iSpecies, const amrex::MFIter& mfi,
                                amrex::FArrayBox& diffFab) const;
   void fill_neutral_density(int iSpecies, const amrex::MFIter& mfi,
@@ -127,13 +140,16 @@ private:
   bool isInitialized = false;
   // True if any cell has dissipation in this step.
   bool isDiffusive = false;
+  // True if any species has six moments.
+  bool hasGyrotropic = false;
 
   amrex::Geometry geom;
   amrex::GpuArray<amrex::Real, nDim3> invDx = { 0.0, 0.0, 0.0 };
   // False for a direction with a single cell (fake 2D).
   amrex::GpuArray<bool, nDim3> isActive = { false, false, false };
 
-  // Fluid state (rho, u, P) at t_n: state[iSpecies][iLev = 0].
+  // Fluid state (rho, u, pressure components) at t_n: state[iSpecies][iLev =
+  // 0].
   amrex::Vector<amrex::Vector<amrex::MultiFab> > state;
   // Midpoint state of the last pass, and the new state.
   amrex::Vector<amrex::MultiFab> midState, newState;
@@ -145,6 +161,8 @@ private:
   amrex::Vector<amrex::MultiFab> slowForce;
   // Nodal diffusivity of momentum and pressure in every direction.
   amrex::Vector<amrex::MultiFab> ownDiff;
+  // Six moments: magnetization and relaxation rate, see calc_gyration.
+  amrex::Vector<amrex::MultiFab> gyration;
 
   amrex::MultiFab cellB, cellDB;
   amrex::MultiFab response; // 3x3 current response to E

@@ -39,6 +39,8 @@ void Pic::init_moment_fluid() {
     Abort("Invalid #MOMENTFLUID: nPass must be at least 1.");
   if (momentFluidParam.closureK0 < 0.0)
     Abort("Invalid #MOMENTFLUID: closureK0 must not be negative.");
+  if (momentFluidParam.limiterRate < 0.0)
+    Abort("Invalid #MOMENTFLUID: limiterRate must not be negative.");
 
   // The energy balance and the stability of a drifting fluid need the centered
   // field solve.
@@ -110,6 +112,7 @@ void Pic::update_moment_fluid() {
   div_node_to_center(newE, centerDivE[iLev], Geom(iLev).InvCellSize());
 
   update_B();
+  fluid.limit_anisotropy(centerB[iLev]);
 
   if (doReport)
     fluid.report(printPrefix);

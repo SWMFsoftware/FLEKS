@@ -1190,9 +1190,11 @@ This is also the default without #LOADBALANCE.
   <for from="1" to="$nS">
     <parameter name="nMoment" type="integer" input="select">
       <option value="5" default="T"/>
+      <option value="6"/>
       <option value="10"/>
     </parameter>
   </for>
+  <parameter name="limiterRate" type="real" default="1.0" min="0"/>
 
 #MOMENTFLUID
 T                           useMomentFluid
@@ -1201,12 +1203,17 @@ T                           useMomentFluid
 T                           useDissipation
 5                           nMoment     Species 0
 10                          nMoment     Species 1
+1.0                         limiterRate (optional)
 
 Replace the particles of all species by moment fluids that use the implicit
 Maxwell solver of the full PIC method. No particles are created. The particle
 scheme does not change when this command is absent or useMomentFluid is F.
 
 A species with nMoment=5 has a scalar pressure with $\gamma=5/3$. A species with
+nMoment=6 has the pressures along and across the magnetic field, without heat
+flux. It is meant for species whose gyration is fast compared with the flow. Where
+the field is too weak to bind the particles, for example where it reverses through
+zero, the pressure becomes scalar. A species with
 nMoment=10 has the full pressure tensor. If fewer nMoment lines than species are
 given, the last value is used for the remaining species.
 
@@ -1214,10 +1221,17 @@ The nPass parameter is the number of alternating fluid transport and field
 solves per step. Each pass costs one GMRES solve that starts from the last pass.
 Fewer than 4 passes let short waves grow slowly. 6 is recommended.
 
-The closureK0 parameter is used by ten-moment species. The pressure tensor
+The closureK0 parameter is used by six- and ten-moment species. The pressure tensor
 relaxes to isotropy at the rate closureK0*vth/d, where vth is the thermal speed
 and d the inertial length of the species. This stands for the missing heat
 flux. 0 turns it off, and values around 1 are typical for reconnection.
+
+The optional limiterRate parameter is used by six-moment species. Where their
+anisotropy exceeds the threshold of the firehose or mirror instability it relaxes
+to the threshold at the rate limiterRate*Omega, where Omega is the smallest
+gyrofrequency of all species. The total energy does not change. 0 turns the
+limiter off. The six-moment model does not contain the saturation of these
+instabilities at small scales, so the limiter should normally stay on.
 
 The useDissipation parameter adds numerical diffusion at jumps that the grid
 does not resolve. It is zero in smooth flow. The diffusion also widens current

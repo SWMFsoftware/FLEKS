@@ -1285,7 +1285,7 @@ const amrex::Vector<amrex::MultiFab>& Pic::total_node_E(
 void Pic::fill_particles() {
   if (momentFluid) {
     if (!momentFluid->is_initialized())
-      momentFluid->init_state(*fi, ic_.get());
+      momentFluid->init_state(*fi, ic_.get(), centerB[0]);
     particlesInitialized = true;
     return;
   }
@@ -2489,8 +2489,9 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
     Real energy =
-        momentFluid ? momentFluid->fill_node_moments(i, nodePlasma[i][0])
-                    : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
+        momentFluid
+            ? momentFluid->fill_node_moments(i, nodeB[0], nodePlasma[i][0])
+            : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
     plasmaEnergy[i] = energy;
     plasmaEnergy[iTot] += energy;
 
