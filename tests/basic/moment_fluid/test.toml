@@ -1,0 +1,15 @@
+group = "basic"
+
+[cases.full]
+description = "Five-moment fluids drifting across B with unresolved plasma period."
+smoke_3d = true
+
+[cases.wave5]
+description = "Standing ion acoustic wave, five-moment fluids."
+
+[cases.wave10]
+description = "Standing ion acoustic wave, ten-moment fluids."
+
+[cases.sheet10]
+description = "Double current sheet, ten-moment fluids with heat closure."
+smoke_3d = true

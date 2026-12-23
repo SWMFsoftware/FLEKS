@@ -224,6 +224,13 @@ def _check_restart_out(restart_out_dir, test_name):
         if not matches:
             return f"Missing MultiFab header matching {prefix}*_H in {restart_out_dir}"
 
+    if test_name and "momentfluid" in test_name.lower():
+        # The fluid state replaces the particles.
+        for prefix in ("FLEKS1_fluid0", "FLEKS1_fluid1"):
+            if not glob.glob(os.path.join(restart_out_dir, f"{prefix}*_H")):
+                return f"Missing {prefix}*_H in {restart_out_dir}"
+        return None
+
     part_hdr = os.path.join(restart_out_dir, "FLEKS1_particles0", "Header")
     if not os.path.isfile(part_hdr):
         return f"Missing particle checkpoint header {part_hdr}"

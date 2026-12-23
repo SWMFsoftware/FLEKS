@@ -1,0 +1,113 @@
+#DESCRIPTION
+Periodic double current sheet with ten-moment electrons and ions (mi/me = 25)
+and the relaxation closure of the heat flux. The sheets are only 1.3 cells
+half-wide, so the dissipation switch is active. Checks conservation in 2D.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-3.61081                xMin  [code units; Lx = 25.6 d_i = 7.2216 code units]
+ 3.61081                xMax
+-3.61082                yMin  [code units; Ly = 12.8 d_i = 3.6108 code units]
+ 3.61082                yMax
+-0.5                    zMin  [thin invariant direction, 1 cell]
+ 0.5                    zMax
+
+#NCELL
+64                      nCellX
+64                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: ions
+1.0                     charge
+0.04                    mass        Species 1: electrons (mi/me = 25)
+-1.0                    charge
+
+#UNIFORMSTATE
+13.03188                rho [/cc]   Species 0: ions (nb = 0.20 code units = 0.20 * 65.15939)
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+40168.0                 T [K]       ions (Ti_code = 5/(48*pi) ~ 0.03316 code units, Ti/Te = 5)
+13.031875               rho [/cc]   Species 1: electrons (rho_e = rho_i * me/mi = 13.03188 * 0.04)
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+8033.6                  T [K]       electrons (Te_code = 1/(48*pi) ~ 0.00663 code units, Ti/Te = 5)
+0.0                     bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+1.0                     closureK0
+T                       useDissipation
+10                      nMoment
+
+#TESTCASE
+gem
+
+#GEMIC
+1.0                     b0       [asymptotic magnetic field B0 = 1.0]
+0.0397887               tp       [tp = Ti_code + Te_code = 1/(8*pi) yields delta_n = 1.0, so n(0) = nb + n0 = 1.2]
+0.14105                 lambda0  [current sheet half-width = 0.5 d_i = 0.5 / sqrt(4*pi) code units]
+0.02                 apert    [vector potential perturbation amplitude psi0 = 0.1 * B0 * d_i]
+T                       useDoubleCurrentSheet
+1.8                     gaussX
+0.45                    gaussY
+0.2                     nb       [background density ratio nb = 0.2]
+0.2                     teOverTi [Te / Ti = 0.2]
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI  [m; lNorm = 100 km]
+1.0e5                   uNormSI  [m/s; uNorm = 100 km/s]
+
+#MONITOR
+50                      dnReport
+
+#SAVELOG
+10                      dnSavePic
+10                      dnSavePT
+
+#EFIELDSOLVER
+1e-6                    EFieldTol
+200                     EFieldIter
+gmres
+auto                    precondType
+
+#PARTICLES
+1                       nParticle per cell in X
+1                       nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#STOP
+300                     MaxIter
+-1.0                    TimeMax
