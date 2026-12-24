@@ -32,6 +32,16 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
 | 2 and 3, coupling to PIC in space | Not started |
 
+**Where it is documented.**
+
+| Content | Location |
+|---|---|
+| Algorithm as implemented | Section "Moment fluids" of [Algorithm.tex](../../doc/Algorithm.tex) |
+| Input parameters and limits | `#MOMENTFLUID` in [PARAM.XML](../../PARAM.XML) |
+| Derivation, prototype tests, results, open items | This plan |
+| Problems found in review and their fixes | Phase 1 in Section 6 |
+| Regression tests | [moment_fluid](../../tests/basic/moment_fluid/README.md) and [restart](../../tests/basic/restart/README.md) |
+
 **Next decision.** The fluid costs as much as about 5 to 7 particles per cell and species (Section 3.5). By this estimate a mixed run beats full PIC by a wide margin, but it beats PIC with fewer upstream particles by the required 1.3× only if that alternative needs more than about 10. Run the particle-count study of Phase 0C before starting Phase 2.
 
 **The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It has not been tested at a spatial PIC interface.
@@ -1092,8 +1102,31 @@ Both moment models are implemented in [MomentFluid.cpp](../../src/MomentFluid.cp
 | Streaming instability with adaptive steps, 22 retries and 3 energy repairs in 200 steps | Energy to 1e-10 and Gauss's law to 1e-13 |
 | Ion acoustic wave with 8, 16, and 32 cells | Order in space above 1.8 |
 | The wave in a drifting plasma, 0.3 cells per step, $\omega_{pe}h=2.2$, 5% amplitude | Same frequency error. Mean field energy constant within 1.5% |
+| Uniform drift across B with $\omega_{pe}h=300$, 200 steps | Electron energy constant to 1e-13 |
+| Short wave of 2.3 cells in a drift across B, $\omega_{pe}h=10$, 1,500 steps | No growth. With $B$ in place of $\mathcal B$ it grows by 0.35% per step |
+| Sound wave in a pair plasma, one species with five and one with ten moments | Frequency 0.6% below theory |
 | Restart | Passes in 2D and 3D |
 | Pure PIC against the code before this project | Bitwise identical output in all 296 comparisons of test decks that run, 2D and 3D, one rank. Another 22 stop in both versions. Two long 3D decks were compared over 40 steps. GPU, performance, particle tracker, and application decks were not compared |
+
+**Problems found in review.** Several reviews of the first version found the following problems. All are fixed, and none changed the scheme of Sections 2.6–2.11. The fourth column names the regression test that covers the fix, or "none".
+
+| Problem | Effect | Fix | Test |
+|---|---|---|---|
+| Unconverged field solves were accepted | Energy errors up to a factor of 7,000 | Compute the residual of the final $\bar E$. Warn above the tolerance, stop above 100 times | `alfven6` |
+| The tolerance scaled with the first residual only | Pair plasma at rest with mixed closures stopped in the first step | Scale with the largest residual so far | `pair` |
+| The roundoff floor ignored the current | A uniform drift with $\omega_{pe}h=300$ stopped | Include the current term in the floor | `stiff5` |
+| Ten-moment step limit used the mean pressure | Step up to $\sqrt3$ too large for a strongly anisotropic tensor | Use the largest eigenvalue of $P$ | `aniso10` |
+| Retries without dissipation repeated the same step | Wasted work before the repair | Go directly to the repair | `stream5` |
+| The repair could accept NaN | NaN in the state without a stop | Count cells that are not finite | none |
+| Six-moment output used another tensor than the solver | Wrong anisotropy near nulls | Write $pI+\chi\Delta S$ | none |
+| Dissipation ran in all boxes if one cell needed it | Up to four times the cost | Decide for each box | none |
+| Net charge and $\nabla\cdot E$ were missing in the output | No check of Gauss's law | Fill both before output, also after a restart | `stream5` |
+| A later session ignored changed parameters | Old and new values mixed | Update `nPass`, `closureK0`, and `limiterRate`. Stop for other changes | none |
+| Mistyped input, cold plasma, source terms, and invalid solver settings were accepted | Wrong or undefined runs | Stop with a message | none |
+| NaN and missing plots passed the test validator | Failures could go unnoticed | Reject both | none |
+| Restart decks had 25 times more ions than electrons | Unphysical but valid comparison | Equal number densities, also in the two older PIC decks | `restart` |
+
+Four claims were checked and rejected, so do not repeat them. Plain lambdas inside a device lambda need no annotation, and CUDA forbids nested annotated ones. `std::setprecision` in `amrex::Print` does not affect later output. The tensor rotation is accurate to roundoff up to $|\mathbf b|=10^6$. A missing `#EFIELDSOLVER` command is safe, because the defaults are a tolerance of 1e-6 and 200 iterations.
 
 Repository tests are in [tests/basic/moment_fluid](../../tests/basic/moment_fluid/README.md) and [tests/basic/restart](../../tests/basic/restart/README.md). **Not tested:** GPU, OpenMP, and GCC builds, and real mass ratios. The coupling with SWMF is refused until it is tested.
 
