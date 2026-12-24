@@ -1286,6 +1286,45 @@ change it.
 Default is useMomentFluid=F.
 </command>
 
+<command name="PICREGION" alias="PICREGION_FLEKS0,PICREGION_FLEKS1,PICREGION_FLEKS2"
+         multiple="T">
+  <parameter name="regionStr" type="string"/>
+
+#REGION
+sheet                       regionName
+box                         shape
+-10.0                       xMin
+10.0                        xMax
+-3.0                        yMin
+3.0                         yMax
+
+#PICREGION
++sheet                      regionStr
+
+Use particles for all species inside a fixed region and the moment fluids of
+#MOMENTFLUID outside. The regionStr parameter is a list of regions that are defined by
+#REGION. The region is the union of the shapes with a + sign minus those with a - sign.
+A cell belongs to the region if its center is inside. The region can have several parts
+and can touch the periodic boundaries. It must contain some but not all cells.
+
+The particles inside use the unchanged scheme of the full PIC method with #PARTICLES. A
+particle that leaves the region becomes part of the fluid. New particles enter with the
+density, velocity and pressure tensor of the fluid next to the region. The exchange
+conserves the mass, momentum and energy at the edge and the charge in Gauss's law. The
+output variables contain the particles and the fluids.
+
+This command needs #MOMENTFLUID with useDissipation=T and an nMoment that is not 0 for
+every species, and #DIVE with the correction switched on. #COMOVING is refused. The
+region and the species cannot change in a later session. A restart needs the same region.
+
+The time step times the largest gyrofrequency should stay below 5. Above this limit the
+electric field at the edge of the region grows slowly at rest, and the code prints a
+warning. Use about 100 particles per cell. The code stops if too few particles are left in a
+cell at the edge.
+
+Without this command a species is either particles or a fluid everywhere.
+</command>
+
 <command name="DISCRETIZATION" alias="DISCRETIZE">
   <parameter name="theta" type="real" default="0.51"/>
   <parameter name="ratioDivC2C" type="real" default="0.1" />

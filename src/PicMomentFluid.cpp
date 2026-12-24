@@ -12,6 +12,9 @@ using namespace amrex;
 // Check that the options work with #MOMENTFLUID and create the fluids. A later
 // session can change species from particles to fluids or back.
 void Pic::init_moment_fluid() {
+  const bool useRegion = !momentFluidParam.picRegion.empty();
+  if (useRegion && !momentFluidParam.use)
+    Abort("#PICREGION needs #MOMENTFLUID.");
   if (!momentFluidParam.use) {
     if (!momentFluid)
       return;
@@ -71,8 +74,22 @@ void Pic::init_moment_fluid() {
   fsolver.theta = 0.5;
   fsolver.coefDiff = 0.0;
 
+  if (useRegion) {
+    if (particlesInitialized && !has_pic_region())
+      Abort("#PICREGION cannot start in a later session.");
+    if (!momentFluidParam.useDissipation)
+      Abort("#PICREGION needs useDissipation = T in #MOMENTFLUID.");
+    if (solveFieldInCoMov)
+      Abort("#PICREGION does not support #COMOVING.");
+    if (!doCorrectDivE)
+      Abort("#PICREGION needs the correction of div(E) (#DIVE).");
+    for (int i = 0; i < nSpecies; ++i)
+      if (momentFluidParam.n_moment(i) == 0)
+        Abort("#PICREGION needs an nMoment that is not 0 for every species.");
+  }
+
   bool isSame = bool(momentFluid);
-  bool hasParticles = false;
+  bool hasParticles = useRegion;
   for (int i = 0; i < nSpecies; ++i) {
     const int iOld = fluid_index(i);
     const int nOld = iOld < 0 ? 0 : momentFluid->n_moment(iOld);
@@ -313,6 +330,10 @@ void Pic::update_moment_fluid() {
   const Real dt = tc->get_dt();
   MomentFluid& fluid = *momentFluid;
 
+  const bool hasRegion = has_pic_region();
+  if (hasRegion)
+    fill_pic_cells();
+
   const Real rate = fluid.max_transport_rate();
   if (dt * rate > 1.0)
     Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
@@ -322,6 +343,25 @@ void Pic::update_moment_fluid() {
   nodeB[iLev].FillBoundary(period);
   nodeE[iLev].FillBoundary(period);
   fluid.begin_step(nodeB[iLev], dt);
+
+  if (hasRegion && doReport) {
+    // The particles that leave the region do not return after half a gyration.
+    // If a step takes many gyrations, the noise of this exchange feeds the
+    // electric field at the interface.
+    Real qomMax = 0.0, b2 = 0.0;
+    for (int i = 0; i < nSpecies; ++i)
+      qomMax = std::max(qomMax, std::abs(fi->get_species_charge(i) /
+                                         fi->get_species_mass(i)));
+    for (int c = 0; c < nDim3; ++c)
+      b2 += std::pow(nodeB[iLev].norm0(c), 2);
+    const Real angle = dt * qomMax * std::sqrt(b2);
+    constexpr Real maxAngle = 5.0;
+    if (angle > maxAngle)
+      Print() << printPrefix << " #PICREGION: warning: the time step times the "
+              << "largest gyrofrequency is up to " << angle << ". Above "
+              << maxAngle
+              << " the edge of the region is not stable in long runs.\n";
+  }
 
   // Right-hand side of the field equation with the current of the particles
   // only. The passes use jHat for the current of the fluids.
@@ -372,7 +412,21 @@ void Pic::update_moment_fluid() {
             "time step.");
     Print() << printPrefix << " #MOMENTFLUID: warning:" << text << "\n";
   }
-  fluid.accept();
+  if (hasRegion) {
+    // The mass flux of every species through the interface is the one in the
+    // solved field equation.
+    for (int s = 0; s < fluid.n_species(); ++s) {
+      MultiFab nodeFlux(nodeE[iLev].boxArray(), nodeE[iLev].DistributionMap(),
+                        nDim3, 1);
+      nodeFlux.setVal(0.0);
+      parts[fluid.species_id(s)]->add_interface_flux(
+          nodeFlux, fluid.fluid_mask(), nodeEth[iLev], nodeB[iLev], dt, iLev);
+      nodeFlux.SumBoundary(period);
+      fluid.set_particle_flux(s, nodeFlux);
+    }
+  } else {
+    fluid.accept();
+  }
 
   // Ampere's law with the accepted current. Its right-hand side, not the
   // iterative solution, sets the new E, so the solver tolerance does not enter
@@ -389,7 +443,10 @@ void Pic::update_moment_fluid() {
   // The push needs the old B.
   if (has_particle_species()) {
     div_node_to_center(newE, centerDivE[iLev], Geom(iLev).InvCellSize());
-    advance_particles_and_sources(0);
+    if (hasRegion)
+      advance_particles_and_interface();
+    else
+      advance_particles_and_sources(0);
   }
 
   update_B();
@@ -398,6 +455,63 @@ void Pic::update_moment_fluid() {
   fluid.record_pass_change(lastESolverMaxRelErr);
   if (doReport)
     fluid.report(printPrefix);
+}
+
+//==========================================================
+void Pic::fill_pic_cells() {
+  const int iLev = 0;
+  for (int s = 0; s < momentFluid->n_species(); ++s) {
+    MultiFab moments(boxArray(iLev), DistributionMap(iLev),
+                     PicParticles::nFluidState, 0);
+    moments.setVal(0.0);
+    parts[momentFluid->species_id(s)]->add_cell_moments(moments, iLev);
+    momentFluid->fill_particle_cells(s, nodeB[iLev], moments);
+  }
+}
+
+//==========================================================
+// The original mover, then the exchange, then the end of the fluid step. The
+// fluid gains and loses exactly what the crossing particles carry.
+void Pic::advance_particles_and_interface() {
+  timing_func("Pic::advance_particles_and_interface");
+  const int iLev = 0;
+  const Periodicity period = Geom(iLev).periodicity();
+  const BoxArray& ba = boxArray(iLev);
+  const DistributionMapping& dm = DistributionMap(iLev);
+  MomentFluid& fluid = *momentFluid;
+  const MultiFab& isFluid = fluid.fluid_mask();
+  const Real dt = tc->get_dt();
+  const Real dtMove = 0.5 * (dt + tc->get_next_dt());
+
+  particle_mover(0);
+
+  for (int s = 0; s < fluid.n_species(); ++s) {
+    auto& part = *parts[fluid.species_id(s)];
+    MultiFab& gain = fluid.interface_gain(s);
+    MultiFab lost(ba, dm, 2 * nDim, gain.nGrow());
+    MultiFab state(ba, dm, PicParticles::nFluidState, 1);
+    lost.setVal(0.0);
+    gain.setVal(0.0);
+    part.absorb_at_interface(isFluid, dtMove, lost, gain, iLev);
+    lost.SumBoundary(period);
+    fluid.get_interface_state(s, state);
+    part.inject_at_interface(isFluid, fluid.total_node_flux(s), state, lost, dt,
+                             dtMove, fluid.exchange_memory(s)[0], gain,
+                             centerNetChargeOld[iLev], iLev);
+    gain.SumBoundary(period);
+  }
+
+  finish_particle_push();
+
+  // The final fluid step. The noise of the crossing particles is part of it, so
+  // a cell can still run out of energy and then takes some from its neighbors.
+  fluid.use_exchange();
+  std::string reason;
+  if (fluid.make_candidate(nodeEth[iLev]) > 0 && !fluid.borrow_energy(reason))
+    Abort(printPrefix + " #PICREGION: " + reason +
+          " next to the PIC region. Reduce the time step or use more particles "
+          "per cell.");
+  fluid.accept();
 }
 
 //==========================================================

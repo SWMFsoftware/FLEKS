@@ -536,7 +536,9 @@ public:
 
   int n_lev_max() const { return maxLevel() + 1; }
 
-  void add_particles_domain(bool fillAll = false);
+  // isFluid: no particles where this array is not 0 (#PICREGION).
+  void add_particles_domain(bool fillAll = false,
+                            const amrex::MultiFab* isFluid = nullptr);
   // Returns the number of particles added.
   int add_particles_cell(const int iLev, const amrex::MFIter& mfi,
                          const amrex::IntVect ijk,
@@ -1438,6 +1440,35 @@ public:
   // Move the particles by dt * v.
   void drift(amrex::Real dt);
 
+  // ---------- Fixed PIC region (src/ParticlesInterface.cpp) ----------
+  // Add the mass, momentum and momentum flux densities of the particles to the
+  // cells that contain them. No ghost cells are needed.
+  void add_cell_moments(amrex::MultiFab& momentMF, int iLev);
+  // Add the mass flux of the next push with E at the midpoint to the nodes at
+  // the interface. Call SumBoundary() afterwards.
+  void add_interface_flux(amrex::MultiFab& nodeFlux,
+                          const amrex::MultiFab& isFluid,
+                          const amrex::MultiFab& nodeEMF,
+                          const amrex::MultiFab& nodeBMF, amrex::Real dt,
+                          int iLev);
+  // Remove the particles in the fluid cells. dtMove is the time step of their
+  // positions. lostMF: mass for every face (x-, x+, y-, ...) of the PIC cell
+  // that they left. gainMF: their momentum and energy density in the fluid cell
+  // at this face. Both need SumBoundary() afterwards.
+  void absorb_at_interface(const amrex::MultiFab& isFluid, amrex::Real dtMove,
+                           amrex::MultiFab& lostMF, amrex::MultiFab& gainMF,
+                           int iLev);
+  // Create the particles that enter the PIC cells from the fluid stateMF, see
+  // MomentFluid::get_interface_state(). nodeFlux: total mass flux on the nodes.
+  // memoryMF: see MomentFluid::exchange_memory(). chargeMF: old net charge.
+  void inject_at_interface(const amrex::MultiFab& isFluid,
+                           const amrex::MultiFab& nodeFlux,
+                           const amrex::MultiFab& stateMF,
+                           const amrex::MultiFab& lostMF, amrex::Real dt,
+                           amrex::Real dtMove, amrex::MultiFab& memoryMF,
+                           amrex::MultiFab& gainMF, amrex::MultiFab& chargeMF,
+                           int iLev);
+
   amrex::IntVect get_ref_ratio(const int iLev) const {
     const amrex::ParGDBBase* gdb = GetParGDB();
     return gdb->refRatio(iLev);
@@ -1705,7 +1736,8 @@ public:
 
   void divE_correct_position(const amrex::Vector<amrex::MultiFab>& phiMF,
                              int iLev, amrex::Long* nClampedOut = nullptr,
-                             amrex::Long* nCheckedOut = nullptr);
+                             amrex::Long* nCheckedOut = nullptr,
+                             const amrex::MultiFab* isFluid = nullptr);
 
   // False: the div(E) correction also moves the particles next to a
   // resolution change (single-solve correction, #DIVE useSingleSolve).

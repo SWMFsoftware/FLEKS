@@ -11,6 +11,7 @@
 #include <AMReX_Vector.H>
 
 #include "Constants.h"
+#include "Regions.h"
 
 class FluidInterface;
 class InitialCondition;
@@ -36,6 +37,9 @@ struct MomentFluidParam {
   // Six moments: rate that limits the anisotropy at the firehose and mirror
   // thresholds, in units of the slowest gyrofrequency. 0 switches it off.
   amrex::Real limiterRate = 1.0;
+  // Regions (#PICREGION) where the species are particles. Empty: the fluid
+  // species have no particles anywhere.
+  std::string picRegion;
 };
 
 // Cell-centered moment fluids that replace the macroparticles of some or all
@@ -53,6 +57,10 @@ struct MomentFluidParam {
 //     with the local response of the velocities to E.
 // See Section 2 of docs/plans/2026-12-22-pic-multifluid.md. Single level and
 // periodic boundaries only.
+//
+// With #PICREGION a cell belongs either to the fluids or to the particles. The
+// state of the fluids is zero in the PIC cells, except during a step, when
+// these cells hold the moments of the particles for the stencils of the fluid.
 class MomentFluid {
 public:
   MomentFluid(const MomentFluidParam& paramIn, const FluidInterface& fi);
@@ -60,6 +68,12 @@ public:
   // (Re)build all arrays. The fluid state is copied where the grids overlap.
   void define(const amrex::BoxArray& ba, const amrex::DistributionMapping& dm,
               const amrex::Geometry& geomIn);
+
+  // With #PICREGION, call this before define().
+  void set_region_shapes(const amrex::Vector<std::shared_ptr<Shape> >& shapes) {
+    picRegion.define(shapes, param.picRegion);
+  }
+  bool has_region() const { return hasRegion; }
 
   // Parameters of a later session. The arrays and the state keep their layout,
   // so the number of moments and useDissipation cannot change.
@@ -71,6 +85,8 @@ public:
                   const amrex::MultiFab& centerB);
 
   int n_species() const { return static_cast<int>(species.size()); }
+  // Index of a fluid among the plasma species.
+  int species_id(int iSpecies) const { return species[iSpecies].id; }
   // Index of a species of the plasma in this class, -1 if it has particles.
   int index_of(int iPlasmaSpecies) const {
     for (int s = 0; s < n_species(); ++s)
@@ -118,9 +134,11 @@ public:
   void limit_anisotropy(const amrex::MultiFab& centerB);
 
   // Fill the particle-type moments (mass density, momentum, pressure tensor)
-  // of one species on the nodes. Returns the local energy sum.
+  // of one species on the nodes. addBulk adds rho u u to the pressure tensor.
+  // Returns the local energy sum.
   amrex::Real fill_node_moments(int iSpecies, const amrex::MultiFab& nodeB,
-                                amrex::MultiFab& nodeMoments);
+                                amrex::MultiFab& nodeMoments,
+                                bool addBulk = false);
   // Charge density in the cells, ghost cells included. div(E) = 4 pi times this
   // value holds to roundoff if it holds initially.
   void fill_net_charge(amrex::MultiFab& centerCharge);
@@ -142,6 +160,40 @@ public:
   amrex::Long set_from_moments(int iSpecies, const amrex::MultiFab& nodeB,
                                const amrex::MultiFab& momentMF);
 
+  // ---------------- Fixed PIC region (#PICREGION) -----------------
+  // Component 0: 1 in the fluid cells and 0 in the PIC cells. Component 1: the
+  // distance from the PIC cells, counted in cells up to nLayer + 1.
+  const amrex::MultiFab& fluid_mask() const { return mask; }
+  // Set the state of the PIC cells to the moments of the particles. Same input
+  // as set_from_moments().
+  void fill_particle_cells(int iSpecies, const amrex::MultiFab& nodeB,
+                           const amrex::MultiFab& momentMF);
+  void clear_particle_cells();
+  // Stop if a fluid cell has no density, for example after a restart with
+  // another region.
+  void check_region() const;
+  // Mass flux of the particles on the nodes at the midpoint. The mass flux of
+  // the species next to the PIC cells is then the one in Ampere's law.
+  void set_particle_flux(int iSpecies, const amrex::MultiFab& nodeFlux);
+  // Nodal mass flux of the fluid cells and the particles.
+  const amrex::MultiFab& total_node_flux(int iSpecies) const {
+    return totalFlux[iSpecies];
+  }
+  // Density at the start and velocity and pressure tensor at the end of the
+  // step in the fluid cells and one layer of ghost cells.
+  void get_interface_state(int iSpecies, amrex::MultiFab& stateMF);
+  // Momentum (3) and energy density that the cells gain from the particles that
+  // cross the interface in this step.
+  amrex::MultiFab& interface_gain(int iSpecies) { return gain[iSpecies]; }
+  // From now on make_candidate() uses the exchange with the particles instead
+  // of the fluid fluxes between fluid and PIC cells. Ends with accept().
+  void use_exchange() { isExchanged = true; }
+  // For every face of a PIC cell: mass that its particles hold until it enters
+  // as a particle, and the number of particles that have entered.
+  amrex::Vector<amrex::MultiFab>& exchange_memory(int iSpecies) {
+    return memory[iSpecies];
+  }
+
   // Remember how much the last pass of a step changed the field equation,
   // relative to the largest change in the step.
   void record_pass_change(amrex::Real change) {
@@ -158,6 +210,13 @@ public:
   template <int nP> void transport_species(int iSpecies);
   template <int nP> void candidate_species(int iSpecies);
   template <int nP> void accept_species(int iSpecies);
+  template <int nP>
+  void interface_divergence(int iSpecies, const amrex::MFIter& mfi,
+                            bool useNewVelocity,
+                            amrex::FArrayBox& divFab) const;
+  void define_region(const amrex::BoxArray& ba,
+                     const amrex::DistributionMapping& dm);
+  void add_interface_diffusion();
   void average_B(const amrex::MultiFab& nodeB);
   void calc_sensor();
   void calc_gyration(int iSpecies);
@@ -179,6 +238,8 @@ private:
 
   // Components of a fluid state.
   static constexpr int iR_ = 0, iU_ = 1, iP_ = 4;
+  // Width of the dissipation next to the PIC cells, in nodes.
+  static constexpr int nLayer = 4;
 
   MomentFluidParam param;
   amrex::Vector<Species> species;
@@ -220,6 +281,16 @@ private:
   amrex::MultiFab nodeMassDiff; // common diffusivity of mass
   amrex::MultiFab forced;       // 1 where a retry forces the dissipation
   amrex::MultiFab cellWork;     // work of E on the diffusive current
+
+  // Fixed PIC region.
+  Regions picRegion;
+  bool hasRegion = false;
+  bool isExchanged = false;
+  amrex::MultiFab mask;
+  // True for the boxes that touch the dissipative layer.
+  amrex::LayoutData<int> isBoxNearRegion;
+  amrex::Vector<amrex::MultiFab> totalFlux, extraFlux, gain;
+  amrex::Vector<amrex::Vector<amrex::MultiFab> > memory;
 
   amrex::Long nRetry = 0, nBorrow = 0, nMixed = 0;
   amrex::Real maxSwitch = 0.0;

@@ -55,7 +55,7 @@ void Pic::divE_correction() {
       for (int iLev = 0; iLev < n_lev(); ++iLev) {
         for (int i = 0; i < nSpecies; ++i) {
           parts[i]->divE_correct_position(centerPhi, iLev, &clampCounts[0],
-                                          &clampCounts[1]);
+                                          &clampCounts[1], fluid_cells());
         }
       }
     } else {
@@ -110,7 +110,8 @@ void Pic::divE_correct_particle_position() {
   timing_func(nameFunc);
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
     for (int i = 0; i < nSpecies; ++i) {
-      parts[i]->divE_correct_position(centerPhi, iLev);
+      parts[i]->divE_correct_position(centerPhi, iLev, nullptr, nullptr,
+                                      fluid_cells());
     }
   }
 }

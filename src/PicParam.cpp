@@ -576,6 +576,10 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
         Abort("Invalid #MOMENTFLUID: expected one or more lines named nMoment "
               "followed by a line named limiterRate.");
     }
+  } else if (command == "#PICREGION") {
+    param.read_var("regionStr", momentFluidParam.picRegion);
+    if (Regions({}, momentFluidParam.picRegion).empty())
+      Abort("Invalid #PICREGION: name at least one region with a + sign.");
   } else if (command == "#COMOVING") {
     param.read_var("solveFieldInCoMov", solveFieldInCoMov);
     param.read_var("nSmoothBackGroundU", nSmoothBackGroundU);

@@ -449,7 +449,8 @@ void Particles<NStructReal, NStructInt>::add_particles_source(
 //==========================================================
 
 template <int NStructReal, int NStructInt>
-void Particles<NStructReal, NStructInt>::add_particles_domain(bool fillAll) {
+void Particles<NStructReal, NStructInt>::add_particles_domain(
+    bool fillAll, const MultiFab* isFluid) {
   timing_func("Pts::add_particles_domain");
   // Full-domain seeding occurs on initial particle filling (fillAll=true, e.g.
   // cold start or first fill following a fluid-only restart).
@@ -464,6 +465,8 @@ void Particles<NStructReal, NStructInt>::add_particles_domain(bool fillAll) {
       const auto lo = lbound(vbx);
       const auto hi = ubound(vbx);
       const auto& status = cell_status(iLev)[mfi].const_array();
+      const Array4<Real const> fluid =
+          isFluid ? (*isFluid)[mfi].const_array() : Array4<Real const>();
 
       Vector<IntVect> activeCells;
       activeCells.reserve(vbx.numPts());
@@ -471,6 +474,8 @@ void Particles<NStructReal, NStructInt>::add_particles_domain(bool fillAll) {
         for (int j = lo.y; j <= hi.y; ++j)
           for (int i = lo.x; i <= hi.x; ++i) {
             IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (fluid && fluid(ijk) != 0.0)
+              continue;
             // A fluid-only restart can retain mesh cells without restoring any
             // particles. The first particle fill must seed every leaf cell.
             if ((fillAll || bit::is_new(status(ijk))) &&
@@ -1108,7 +1113,7 @@ void Particles<NStructReal, NStructInt>::drift(Real dt) {
   template void T::add_center_moments(MultiFab&, Real, int);                   \
   template void T::sample_fluid_state(const MultiFab&, int);                   \
   template void T::drift(Real);                                                \
-  template void T::add_particles_domain(bool);                                 \
+  template void T::add_particles_domain(bool, const MultiFab*);                \
   template int T::add_particles_cell(                                          \
       const int, const MFIter&, const IntVect, const FluidInterface*, bool,    \
       IntVect, const Vel&, Real, Real, Vector<T::ParticleType>*);              \

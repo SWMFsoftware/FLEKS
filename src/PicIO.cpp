@@ -871,8 +871,12 @@ void Pic::save_restart_data() {
     if (iFluid >= 0) {
       write_restart_mf(momentFluid->get_state(iFluid),
                        prefix + "_fluid" + std::to_string(iPart));
-      continue;
+      if (has_pic_region())
+        write_restart_mf(momentFluid->exchange_memory(iFluid),
+                         prefix + "_exchange" + std::to_string(iPart));
     }
+    if (!has_particles(iPart))
+      continue;
     parts[iPart]->label_particles_outside_active_region();
     parts[iPart]->redistribute_particles();
     parts[iPart]->Checkpoint(restartDir,
@@ -996,13 +1000,19 @@ void Pic::read_restart() {
     if (iFluid >= 0) {
       read_restart_mf(momentFluid->get_state(iFluid),
                       prefix + "_fluid" + std::to_string(iPart));
-    } else {
+      if (has_pic_region())
+        read_restart_mf(momentFluid->exchange_memory(iFluid),
+                        prefix + "_exchange" + std::to_string(iPart));
+    }
+    if (has_particles(iPart)) {
       parts[iPart]->Restart(restartDir,
                             gridName + "_particles" + std::to_string(iPart));
     }
   }
-  if (momentFluid)
+  if (momentFluid) {
     momentFluid->set_initialized();
+    momentFluid->check_region();
+  }
   particlesInitialized = true;
 
   if (usePIC &&
@@ -1278,9 +1288,12 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
       sums.insert(sums.end(), { nInject, mInject });
     }
     const int iMass = sums.size();
-    for (int i = 0; i < nSpecies; ++i)
-      sums.push_back(fluid_index(i) >= 0 ? momentFluid->sum_mass(fluid_index(i))
-                                         : parts[i]->total_moments(true)[0]);
+    for (int i = 0; i < nSpecies; ++i) {
+      Real sum = has_particles(i) ? parts[i]->total_moments(true)[0] : 0.0;
+      if (fluid_index(i) >= 0)
+        sum += momentFluid->sum_mass(fluid_index(i));
+      sums.push_back(sum);
+    }
     // Mass injected through / removed across each face, per species.
     if (logFaces)
       for (int i = 0; i < nSpecies; ++i)

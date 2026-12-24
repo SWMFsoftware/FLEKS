@@ -1182,7 +1182,8 @@ public:
   void refresh_intrinsic_fields(amrex::Real tCode);
   // Regional resistivity / hyper-resistivity setup and update methods.
   void set_region_shapes(const amrex::Vector<std::shared_ptr<Shape> > &shapes) {
-    if (useHybridPIC && (hasRegionalResistivity_ || hasRegionalHyper_)) {
+    if ((useHybridPIC && (hasRegionalResistivity_ || hasRegionalHyper_)) ||
+        !momentFluidParam.picRegion.empty()) {
       regionShapes = shapes;
     }
   }
@@ -1246,8 +1247,8 @@ public:
 
     ensure_wave_bc_initialized();
     for (int i : kineticSpecies_) {
-      if (fluid_index(i) < 0)
-        parts[i]->add_particles_domain(!particlesInitialized);
+      if (has_particles(i))
+        parts[i]->add_particles_domain(!particlesInitialized, fluid_cells());
     }
   }
 
@@ -1257,7 +1258,7 @@ public:
 
     ensure_wave_bc_initialized();
     for (int i : kineticSpecies_) {
-      if (fluid_index(i) < 0)
+      if (has_particles(i))
         parts[i]->inject_particles_at_boundary();
     }
   }
@@ -1277,13 +1278,25 @@ public:
 
   //-------------Moment fluids (src/PicMomentFluid.cpp)-------------
   void init_moment_fluid();
-  // Index of a species in momentFluid, -1 if it has particles.
+  // Index of a species in momentFluid, -1 if it has only particles.
   int fluid_index(int iSpecies) const {
     return momentFluid ? momentFluid->index_of(iSpecies) : -1;
   }
+  // True if the fluid species are particles in a part of the domain.
+  bool has_pic_region() const {
+    return momentFluid && momentFluid->has_region();
+  }
+  bool has_particles(int iSpecies) const {
+    return fluid_index(iSpecies) < 0 || has_pic_region();
+  }
   // True if at least one species has particles.
   bool has_particle_species() const {
-    return !momentFluid || momentFluid->n_species() < nSpecies;
+    return !momentFluid || momentFluid->n_species() < nSpecies ||
+           has_pic_region();
+  }
+  // Not 0 in the cells outside the PIC region. Null without a region.
+  const amrex::MultiFab *fluid_cells() const {
+    return has_pic_region() ? &momentFluid->fluid_mask() : nullptr;
   }
   // Without particles there is nothing to correct: the fluid conserves charge.
   bool use_divE_correction() const {
@@ -1302,6 +1315,11 @@ public:
       amrex::Abort("#MOMENTFLUID does not support source terms.");
   }
   void update_moment_fluid();
+  // Give the fluid the moments of the particles in the PIC cells.
+  void fill_pic_cells();
+  // Push the particles and exchange them with the fluid across the faces of the
+  // PIC region.
+  void advance_particles_and_interface();
   // Charge density of the fluids and div(E) for the output.
   void update_moment_fluid_charge();
   // Warn if the initial state violates Gauss's law.
