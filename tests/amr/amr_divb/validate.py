@@ -267,6 +267,26 @@ def validate_plot(test_name=None, run_dir=None):
     return True, f"Plot verified: max error={max_err:.2e}"
 
 
+def validate_loadbalance(run_dir=None, test_name=None):
+    """Verify #LOADBALANCE actually triggered during the run."""
+    rd = run_dir or RUN_DIR
+    stdout_path = None
+    for name in ("fleks_stdout.log", "run.log"):
+        cand = os.path.join(rd, name)
+        if os.path.isfile(cand):
+            stdout_path = cand
+            break
+    if not stdout_path:
+        return False, "No stdout log found for load-balance verification"
+
+    with open(stdout_path, "r", encoding="utf-8", errors="replace") as f:
+        content = f.read()
+    if "Load balance" not in content:
+        return False, "Expected 'Load balance' report in stdout log (#LOADBALANCE did not trigger)"
+
+    return True, "Load-balance execution verified"
+
+
 def validate(run_dir=None, test_name=None, pic_diags=None, **kwargs):
     """Top-level validator called by validate_tests.py."""
     if run_dir:
@@ -284,5 +304,10 @@ def validate(run_dir=None, test_name=None, pic_diags=None, **kwargs):
     ok, msg = validate_plot(test_name=test_name, run_dir=run_dir)
     if not ok:
         return False, msg
+
+    if test_name and "loadbalance" in test_name:
+        ok, msg = validate_loadbalance(run_dir=run_dir, test_name=test_name)
+        if not ok:
+            return False, msg
 
     return True, "AMR div(B) preservation test passed"
