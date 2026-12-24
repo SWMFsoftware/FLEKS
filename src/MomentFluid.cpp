@@ -1876,6 +1876,7 @@ bool MomentFluid::borrow_energy() {
         const Array4<Real> o = offer[mfi].array();
         parallel_for_omp(mfi.validbox(),
                          [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           amrex::ignore_unused(k);
                            const IntVect c{ AMREX_D_DECL(i, j, k) };
                            Real near = 0.0;
                            for (int d = 0; d < nDim; ++d) {
@@ -1894,6 +1895,7 @@ bool MomentFluid::borrow_energy() {
         const Array4<Real const> o = offer[mfi].const_array();
         parallel_for_omp(mfi.validbox(),
                          [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           amrex::ignore_unused(k);
                            const IntVect c{ AMREX_D_DECL(i, j, k) };
                            Real part = 0.0;
                            for (int d = 0; d < nDim; ++d) {
