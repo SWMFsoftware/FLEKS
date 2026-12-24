@@ -1,7 +1,8 @@
 # Restart Regression Tests (`tests/restart/`)
 
 Standalone checkpoint/restart regression tests verifying bitwise/round-off
-trajectory continuity across all three FLEKS field solvers:
+trajectory continuity across all three FLEKS field solvers and the moment fluids.
+The decks with electrons and ions start charge neutral (equal number densities):
 
 | Variant | Input Deck | Field Solver | Key Exercised Restart State |
 | :--- | :--- | :--- | :--- |

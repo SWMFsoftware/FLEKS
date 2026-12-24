@@ -45,7 +45,8 @@ and secondary test utilities also live in `tests/scripts/`.
 | Inflow BC | `bc_inflow/` | `#INFLOW`-driven inflow face |
 | Wave injection BC | `bc_wave/` | Grouped: mono Bz wave + shear Alfvén wave via `#WAVEBC` |
 | Coil fields | `coil_field/` | Grouped: `#COIL`, `#TOROIDALFIELD`, `#COILWAVEFORM` waveforms, `E0 = -dA0/dt`, and `tools/extract_probes.py` |
-| Restart | `restart/` | Checkpoint/restart continuity across implicit, explicit, and hybrid PIC solvers |
+| Moment fluids | `moment_fluid/` | `#MOMENTFLUID`: waves, drifts, instabilities, current sheets, conservation |
+| Restart | `restart/` | Checkpoint/restart continuity across implicit, explicit, and hybrid PIC solvers and moment fluids |
 | Performance | `performance/` | Beam-based scaling benchmark (see `validate_performance.py`) |
 
 - Directories may ship a `PARAM.in.hybrid` (or `PARAM.in.<suffix>`) variant; the

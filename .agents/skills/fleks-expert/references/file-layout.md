@@ -37,6 +37,7 @@ FLEKS/
 | Intrinsic & external coil fields | `src/IntrinsicBField.cpp`, `include/IntrinsicBField.h`, `src/ExternalCoilField.cpp`, `include/ExternalCoilField.h` |
 | Full-PIC field solve / div(E) | `src/PicFieldSolver.cpp`, `src/PicDivE.cpp` |
 | Hybrid solver | `src/PicHybrid.cpp` |
+| Moment fluids (`#MOMENTFLUID`) | `src/MomentFluid.cpp`, `src/PicMomentFluid.cpp` |
 | Particles | `src/Particles.cpp` plus the `src/Particles*.cpp` split files |
 | Fluid / coupling state | `src/FluidInterface.cpp` |
 | Output | `src/PlotWriter.cpp`, `src/PicIO.cpp` |

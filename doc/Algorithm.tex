@@ -818,6 +818,87 @@ Two time-advancement algorithms are provided via \texttt{\#FIELDINTEGRATOR}:
 
 Unlike the semi-implicit full PIC solver, which allocates auxiliary GMRES Krylov vectors, preconditioner blocks, and mass-matrix MultiFabs on each AMR level, the explicit full PIC solver operates directly on the core $(\mathbf{E}, \mathbf{B}, \mathbf{J})$ MultiFabs. This reduces peak memory usage per grid cell by approximately $60\%$ and avoids iterative linear solver convergence checks, making it well-suited for high-resolution relativistic and laser-plasma or electromagnetic shock regimes.
 
+\section{Moment fluids with the implicit Maxwell solver}
+\label{sec:moment_fluid}
+
+\texttt{\#MOMENTFLUID} replaces the particles of all species by five-, six- or ten-moment fluids. The fluids use the field equation of Section~\ref{sec:full_pic}, and no particles are created. The full PIC algorithm does not change: with \texttt{useMomentFluid} set to F, or without the command, the code runs as before. The mode needs a periodic, uniform, single-level grid. The derivation, the linear stability tests and the nonlinear tests are in \texttt{docs/plans/2026-12-22-pic-multifluid.md}.
+
+\subsection{Operators and stored state}
+
+Each species stores the mass density $\rho$, the velocity $\mathbf{u}$ and the pressure at cell centers and at integer time levels, together with $\mathbf{E}^n$ and $\mathbf{B}^n$. The stored pressure is
+\begin{itemize}
+  \item five moments: the scalar $p$, with $\gamma = 5/3$;
+  \item six moments: the mean pressure $p = (p_\parallel + 2p_\perp)/3$ and the anisotropy $\Delta = p_\parallel - p_\perp$;
+  \item ten moments: the six components of the tensor $\mathbf{P}$.
+\end{itemize}
+Let $W$ be the average from nodes to cells, $W^\dagger$ its adjoint from cells to nodes, and $D$ the node-to-cell gradient. The fluid equations use the gradient $\mathbf{G} = D W^\dagger$ and the averaged magnetic field $\mathcal{B} = W W^\dagger \mathbf{B}$. Both averages are essential. With $\mathbf{B}$ in place of $\mathcal{B}$, a plasma that drifts across the magnetic field develops growing short waves. The charge-to-mass ratio is $a = q/m$, $h = \Delta t$, and bars mark midpoint values.
+
+\subsection{Midpoint equations}
+
+The advection of a vector $\mathbf{v}$ by the mass flux $\mathbf{M}$ is
+\begin{equation}
+A(\mathbf{M},\mathbf{v}) = \tfrac12\left[\mathbf{G}\cdot(\mathbf{M}\mathbf{v}) + \mathbf{M}\cdot\mathbf{G}\mathbf{v} - \mathbf{v}\,\mathbf{G}\cdot\mathbf{M}\right],
+\end{equation}
+which does no net work on $\mathbf{v}$. With the predicted density $\tilde\rho = \rho^n - \frac h2 \mathbf{G}\cdot(\rho\mathbf{u})^n$, the midpoint velocity, mass flux and density of each species satisfy
+\begin{align}
+\bar{\mathbf{u}} &= \mathbf{u}^n - \frac{h}{2\tilde\rho}\left[N(\bar{\mathbf{u}}) + \mathbf{G}\cdot\bar{\mathbf{P}}\right] + \frac{ha}{2}\left[W\bar{\mathbf{E}} + \bar{\mathbf{u}}\times\mathcal{B}^n + \mathbf{u}^n\times(\bar{\mathcal{B}} - \mathcal{B}^n)\right], \\
+N(\mathbf{v}) &= A(\tilde\rho\mathbf{u}^n,\mathbf{v}) + A(\tilde\rho\mathbf{v},\mathbf{u}^n) - A(\tilde\rho\mathbf{u}^n,\mathbf{u}^n), \\
+\bar{\mathbf{M}} &= \tilde\rho\bar{\mathbf{u}} + \mathbf{u}^n(\bar\rho - \tilde\rho), \qquad \bar\rho = \rho^n - \tfrac h2 \mathbf{G}\cdot\bar{\mathbf{M}}.
+\end{align}
+The fluid current in Amp\`ere's law is $\bar{\mathbf{J}} = \sum_s a_s W^\dagger\bar{\mathbf{M}}_s$. The mode uses $\theta = 1/2$ and \texttt{ratioDivC2C} $= 0$, because $\theta > 1/2$ makes a drifting fluid unstable.
+
+\subsection{Pressure}
+
+For five moments the midpoint pressure is
+\begin{equation}
+\bar p = p^n - \tfrac h2\left[Q(\mathbf{u}^n,\bar p) + Q(\bar{\mathbf{u}},p^n) - Q(\mathbf{u}^n,p^n)\right], \qquad Q(\mathbf{u},p) = \mathbf{u}\cdot\mathbf{G}p + \gamma p\,\mathbf{G}\cdot\mathbf{u}.
+\end{equation}
+For ten moments the tensor is advanced in the same way with the compression and shear terms of $\mathbf{P}$. The rotation of $\mathbf{P}$ by the magnetic field is solved exactly in each cell, so the gyroperiod does not have to be resolved. The input \texttt{closureK0} $= k_0 d_s$, where $d_s$ is the inertial length of the species, relaxes $\mathbf{P}$ to isotropy at the rate $\nu = k_0 v_{th}$ and stands for the missing heat flux.
+
+For six moments the tensor is
+\begin{equation}
+\mathbf{P} = p\mathbf{I} + \chi\Delta\left(\mathbf{b}\mathbf{b} - \tfrac13\mathbf{I}\right), \qquad \chi = \frac{\Omega^4}{\Omega^4 + \omega_w^4}, \qquad \omega_w^2 = |a|\sqrt{p/\rho}\;|\mathbf{G}\mathcal{B}| + |\mathbf{G}\mathbf{u}|^2,
+\end{equation}
+where $\Omega = |a||\mathcal{B}|$ and $\mathbf{b} = \mathbf{B}/|\mathbf{B}|$. In a strong field $\chi = 1$, and $p$ and $\Delta$ follow the double-adiabatic equations. Near a magnetic null $\chi$ goes to zero and the species behaves like a five-moment fluid. Where $\sum_s\Delta_s > B^2/4\pi$ (firehose) or $\sum_s p_{\perp s}(p_{\perp s}/p_{\parallel s} - 1) > B^2/8\pi$ (mirror), a limiter relaxes $\Delta$ to the threshold at the rate \texttt{limiterRate} times the smallest gyrofrequency. The mean pressure, and with it the energy, does not change. \texttt{closureK0} relaxes $\Delta$ as it does the ten-moment tensor.
+
+\subsection{Solution in passes}
+
+The coupled equations are solved by \texttt{nPass} alternating passes (6 by default), starting from $\bar{\mathbf{E}} = \mathbf{E}^n$:
+\begin{enumerate}
+  \item \emph{Transport.} Evaluate all gradients from the last pass and apply the local magnetic rotations. This gives $\bar\rho$, the pressure and the current for $\bar{\mathbf{E}} = 0$.
+  \item \emph{Field solve.} Solve eq.~\eqref{eq:esolve_operator} with GMRES. The mass matrix is replaced by the local fluid response $\delta\mathbf{J} = \frac h2 \sum_s a_s^2 W^\dagger[\tilde\rho_s\boldsymbol{\alpha}_s W\bar{\mathbf{E}}]$, a $3\times3$ matrix per cell, where $\boldsymbol{\alpha}_s$ is the rotation by $\frac h2 a_s\mathcal{B}^n$. The solve starts from the last $\bar{\mathbf{E}}$.
+  \item \emph{Kick.} Add $\frac h2 a\,\boldsymbol{\alpha}W\bar{\mathbf{E}}$ to the velocity.
+\end{enumerate}
+All passes are solved to the same absolute residual
+\begin{equation}
+\epsilon = \max\left(\texttt{EFieldTol}\cdot\max_{\text{passes}}\|\mathbf{r}\|,\; 100\,\epsilon_{\text{mach}}\max(\|\mathbf{R}\|, \|4\pi\theta h\hat{\mathbf{J}}\|)\right),
+\label{eq:fluid_tolerance}
+\end{equation}
+where $\mathbf{r}$ is the residual before the solve of each pass, $\mathbf{R}$ the right-hand side without the current, and $\hat{\mathbf{J}}$ the current for $\bar{\mathbf{E}} = 0$. The largest residual is used because the first one can vanish, for example in a pair plasma at rest. The second term is needed at large $\omega_{pe}h$, where the current and the plasma response nearly cancel.
+
+\subsection{Accepting the step}
+
+Before the step is accepted, the residual of the final $\bar{\mathbf{E}}$ is computed directly. The code warns if it exceeds $\epsilon$ and stops if it exceeds $100\epsilon$. Density, momentum and total energy are then updated in conservation form with fluxes shared between cells, and the pressure follows from the new internal energy. The new electric field is
+\begin{equation}
+\mathbf{E}^{n+1} = \frac1\theta\left[\bar{\mathbf{E}} + \mathbf{r} - (1-\theta)\mathbf{E}^n\right],
+\end{equation}
+where $\mathbf{r}$ is the final residual. This has the following consequences.
+\begin{itemize}
+  \item \emph{Charge.} The mass flux that moves the charge is also the one in Amp\`ere's law. The scheme keeps $\nabla\cdot\mathbf{E} - 4\pi\rho_c$ constant to roundoff for any solver tolerance, so the initial state must satisfy Gauss's law.
+  \item \emph{Energy.} Fluid plus field energy is conserved up to the solver tolerance.
+  \item \emph{Momentum.} The total momentum of fluids and fields is not conserved exactly.
+\end{itemize}
+
+\subsection{Dissipation, positivity and time step}
+
+The scheme above has no damping. With \texttt{useDissipation}, a sensor detects jumps in density and pressure and strong compression, and adds diffusion around these cells. The diffusion is exactly zero in smooth flow. The mass diffusivity is common to all species, so that a neutral density gradient carries no current, and the current of the diffusion enters Amp\`ere's law. If the new density of a cell is not positive, or its internal energy falls below $10^{-3}$ of the old value, the step is repeated up to three times with more diffusion around the cell. After that, or at once without \texttt{useDissipation}, internal energy is moved from neighboring cells. A negative density cannot be repaired, and the code stops.
+
+The transport is explicit in the passes and limits the time step to
+\begin{equation}
+h\left[\sum_d\frac{|u_d|}{\Delta x_d} + c_s\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\right] \le 1,
+\end{equation}
+with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step and stops if a fixed step exceeds it. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
+
 \section{Miscellaneous}
 \subsection{Calculate total pressure tensor from sub groups}
 Pressure tensor for each sub group is:
