@@ -266,6 +266,10 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
     bool doMoveData = false;
     // div(E)/div(B) correction and implicit E-solver arrays (full-PIC only).
     if (hasFullPicMoments) {
+      // The copy to the new boxes also reads the ghost cells, which only hold a
+      // part of the charge. The particles alone are not neutral next to fluids.
+      if (momentFluid && !centerNetChargeOld[iLev].empty())
+        centerNetChargeOld[iLev].FillBoundary(Geom(iLev).periodicity());
       distribute_FabArray(centerNetChargeOld[iLev], boxArray(iLev),
                           DistributionMap(iLev), 1, get_n_ghost());
       distribute_FabArray(centerNetChargeN[iLev], boxArray(iLev),
