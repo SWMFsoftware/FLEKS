@@ -137,9 +137,9 @@ void Pic::fill_new_cells() {
 #endif
       if (finestLevel() == 0) {
         sum_to_center(false);
-      } else if (doCorrectDivE && useSingleSolveDivE) {
+      } else if (use_divE_correction() && useSingleSolveDivE) {
         sum_to_center_single_solve(false);
-      } else if (doCorrectDivE) {
+      } else if (use_divE_correction()) {
         for (int iLev = 0; iLev < n_lev(); iLev++) {
           sum_to_center_amr(false, iLev);
         }
@@ -293,7 +293,7 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
 
       if (hasPicSolverEM) {
         // The moment fluids compute their response to E without a matrix.
-        if (!momentFluid)
+        if (has_particle_species())
           distribute_FabArray(nodeMM[iLev], node_box_array(iLev),
                               DistributionMap(iLev), 1, 1, doMoveData);
         if (nodeMM_comm_data.size() != n_lev()) {
@@ -1284,10 +1284,16 @@ const amrex::Vector<amrex::MultiFab>& Pic::total_node_E(
 //==========================================================
 void Pic::fill_particles() {
   if (momentFluid) {
-    if (!momentFluid->is_initialized())
+    if (!momentFluid->is_initialized()) {
       momentFluid->init_state(*fi, ic_.get(), centerB[0]);
-    particlesInitialized = true;
-    return;
+      // Particles have noise, and their charge is corrected.
+      if (!has_particle_species())
+        check_moment_fluid_charge();
+    }
+    if (!has_particle_species()) {
+      particlesInitialized = true;
+      return;
+    }
   }
   inject_particles_for_new_cells();
   particlesInitialized = true;
@@ -1949,6 +1955,7 @@ void Pic::particle_mover(int pushStage) {
 
   Real dt = tc->get_dt();
   Real dtnext = tc->get_next_dt();
+  dtNextPush_ = dtnext;
 
   const Vector<MultiFab>& nodeEbase = solveEM ? nodeEth : nodeE;
   const Vector<MultiFab>& nodeEpush = total_node_E(nodeEbase);
@@ -2486,14 +2493,16 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
 
   timing_func(nameFunc);
 
-  if (momentFluid)
+  // With particles sum_to_center() adds the charge of the fluids.
+  if (!has_particle_species())
     update_moment_fluid_charge();
 
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
+    const int iFluid = fluid_index(i);
     Real energy =
-        momentFluid
-            ? momentFluid->fill_node_moments(i, nodeB[0], nodePlasma[i][0])
+        iFluid >= 0
+            ? momentFluid->fill_node_moments(iFluid, nodeB[0], nodePlasma[i][0])
             : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
     plasmaEnergy[i] = energy;
     plasmaEnergy[iTot] += energy;
@@ -2518,7 +2527,7 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
     }
 
     for (int i = 0; i < nSpecies; ++i) {
-      if (!momentFluid)
+      if (fluid_index(i) < 0)
         parts[i]->convert_to_fluid_moments(nodePlasma[i]);
     }
 
@@ -2940,7 +2949,7 @@ void Pic::update(bool doReportIn) {
 #endif
 
   if (momentFluid) {
-    // E, B and the fluids are advanced together above.
+    // E, B, the fluids and the particles are advanced together above.
   } else if (useExplicitPIC) {
     advance_explicit_full_pic();
   } else if (solveEM) {
@@ -3053,7 +3062,7 @@ void Pic::update(bool doReportIn) {
     refresh_intrinsic_fields(tStepEnd);
   }
 
-  if ((solveEM || useExplicitPIC) && doCorrectDivE) {
+  if ((solveEM || useExplicitPIC) && use_divE_correction()) {
     if (finestLevel() == 0) {
       divE_correction();
     } else if (useSingleSolveDivE) {
@@ -3838,7 +3847,8 @@ void Pic::warn_target_ppc_clearance(int npresplitcells) {
   // With #DIVE active, div(E) skips one additional boundary/edge layer inside
   // the inflow face beyond the #PRESPLITTING stencil (npresplitcells + 2 L0
   // cells vs. npresplitcells + 1 without #DIVE).
-  const int minInflowClearance = npresplitcells + (doCorrectDivE ? 2 : 1);
+  const int minInflowClearance =
+      npresplitcells + (use_divE_correction() ? 2 : 1);
   const BoxArray& ba1 = boxArray(1);
   if (!ba1.empty()) {
     const Box domain0 = Geom(0).Domain();
@@ -3880,7 +3890,8 @@ void Pic::warn_target_ppc_clearance(int npresplitcells) {
                   << "), below the recommended minimum of "
                   << minInflowClearance << " L0 cells (" << npresplitcells
                   << " presplit"
-                  << (doCorrectDivE ? " + 2 div(E)/boundary" : " + 1 boundary")
+                  << (use_divE_correction() ? " + 2 div(E)/boundary"
+                                            : " + 1 boundary")
                   << ") for #PRESPLITTING.\n";
         }
       }

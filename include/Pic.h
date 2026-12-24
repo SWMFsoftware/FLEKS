@@ -525,6 +525,11 @@ private:
   // The particle containers then stay empty.
   MomentFluidParam momentFluidParam;
   std::unique_ptr<MomentFluid> momentFluid;
+  // Input that #MOMENTFLUID replaces, for a later session without fluids.
+  amrex::Real thetaInput_ = 0.51, coefDiffInput_ = 0.1;
+  // Step used in the second half of the last particle push, < 0 before the
+  // first one. Particles are ahead of their velocity by half of it.
+  amrex::Real dtNextPush_ = -1.0;
 
   bool doCorrectDivE = true;
   int nDivECorrection = 3;
@@ -1241,7 +1246,8 @@ public:
 
     ensure_wave_bc_initialized();
     for (int i : kineticSpecies_) {
-      parts[i]->add_particles_domain(!particlesInitialized);
+      if (fluid_index(i) < 0)
+        parts[i]->add_particles_domain(!particlesInitialized);
     }
   }
 
@@ -1251,7 +1257,8 @@ public:
 
     ensure_wave_bc_initialized();
     for (int i : kineticSpecies_) {
-      parts[i]->inject_particles_at_boundary();
+      if (fluid_index(i) < 0)
+        parts[i]->inject_particles_at_boundary();
     }
   }
 
@@ -1270,6 +1277,25 @@ public:
 
   //-------------Moment fluids (src/PicMomentFluid.cpp)-------------
   void init_moment_fluid();
+  // Index of a species in momentFluid, -1 if it has particles.
+  int fluid_index(int iSpecies) const {
+    return momentFluid ? momentFluid->index_of(iSpecies) : -1;
+  }
+  // True if at least one species has particles.
+  bool has_particle_species() const {
+    return !momentFluid || momentFluid->n_species() < nSpecies;
+  }
+  // Without particles there is nothing to correct: the fluid conserves charge.
+  bool use_divE_correction() const {
+    return doCorrectDivE && has_particle_species();
+  }
+  // Replace the particles of some species by fluids or the reverse.
+  void convert_species(std::unique_ptr<MomentFluid> newFluid);
+  // Shift the particles of the given species until their charge density at the
+  // cell centers is the target. Returns the largest remaining difference
+  // relative to the mean charge density of these species.
+  amrex::Real fit_particle_charge(const std::vector<int> &iSpecies,
+                                  const amrex::MultiFab &target);
   // The sources are created after the parameters are read.
   void reject_moment_fluid_source(bool hasSource) const {
     if (hasSource && momentFluid)
@@ -1278,6 +1304,8 @@ public:
   void update_moment_fluid();
   // Charge density of the fluids and div(E) for the output.
   void update_moment_fluid_charge();
+  // Warn if the initial state violates Gauss's law.
+  void check_moment_fluid_charge();
   // Returns the tolerance of the residual.
   amrex::Real solve_moment_fluid_passes(const amrex::MultiFab &rhsMF, int iLev);
   amrex::Real set_moment_fluid_solver_rhs(const amrex::MultiFab &rhsMF,
@@ -1286,6 +1314,9 @@ public:
                                   amrex::MultiFab &residual, int iLev);
 
   //-------------Electric field solver begin-------------
+  // The part of update_E_M_dot_E() that belongs to the particles.
+  void apply_mass_matrix(const amrex::MultiFab &inMF, amrex::MultiFab &outMF,
+                         int iLev);
   void update_E();
   void update_E_impl();
   void update_E_composite();

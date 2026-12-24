@@ -922,7 +922,192 @@ void Particles<NStructReal, NStructInt>::inject_reservoir_shell(
   }
 }
 
+//==========================================================
+template <int NStructReal, int NStructInt>
+void Particles<NStructReal, NStructInt>::add_center_moments(MultiFab& stateMF,
+                                                            Real shift,
+                                                            int iLev) {
+  timing_func("Pts::add_center_moments");
+  AMREX_ALWAYS_ASSERT(stateMF.nGrow() >= 2);
+  const Real coefMass = qomSign * mass * invVol[iLev];
+  Real maxShift = 0.0;
+  for (PIter pti(*this, iLev); pti.isValid(); ++pti) {
+    const Array4<Real> arr = stateMF[pti].array();
+    for (const auto& p : pti.GetArrayOfStructs()) {
+      if (p.id() < 0)
+        continue;
+      const Real vel[3] = { p.rdata(iup_), p.rdata(ivp_), p.rdata(iwp_) };
+      RealVect xyz = p.pos();
+      for (int d = 0; d < nDim; ++d) {
+        xyz[d] += shift * vel[d];
+        maxShift =
+            std::max(maxShift, std::abs(shift * vel[d]) * invDx[iLev][d]);
+      }
+      if (maxShift > 1.0)
+        break;
+
+      IntVect lo;
+      RealVect w;
+      find_cell_index(xyz, plo[iLev].begin(), invDx[iLev].begin(), lo, w);
+      const Real m = coefMass * p.rdata(iqp_);
+      const Real values[nFluidState] = { m,
+                                         m * vel[0],
+                                         m * vel[1],
+                                         m * vel[2],
+                                         m * vel[0] * vel[0],
+                                         m * vel[1] * vel[1],
+                                         m * vel[2] * vel[2],
+                                         m * vel[0] * vel[1],
+                                         m * vel[0] * vel[2],
+                                         m * vel[1] * vel[2] };
+      for (int n = 0; n < (1 << nDim); ++n) {
+        IntVect cell = lo;
+        Real weight = 1.0;
+        for (int d = 0; d < nDim; ++d) {
+          const int up = (n >> d) & 1;
+          cell[d] += up;
+          weight *= up ? w[d] : 1.0 - w[d];
+        }
+        for (int c = 0; c < nFluidState; ++c)
+          arr(cell, c) += weight * values[c];
+      }
+    }
+  }
+  ParallelDescriptor::ReduceRealMax(maxShift);
+  if (maxShift > 1.0)
+    Abort("A particle moves by more than two cells per step. Reduce the time "
+          "step before the change to a moment fluid.");
+}
+
+//==========================================================
+namespace {
+
+// Lower triangular L with L L^T = a for a symmetric matrix (xx, yy, zz, xy, xz,
+// yz). A direction without spread gives a zero column.
+void cholesky(const Real a[6], Real l[3][3]) {
+  const Real tiny = 1e-14 * std::max({ a[0], a[1], a[2], Real(0.0) });
+  auto root = [tiny](Real x) { return x > tiny ? std::sqrt(x) : 0.0; };
+  auto divide = [](Real x, Real y) { return y > 0.0 ? x / y : 0.0; };
+  l[0][1] = l[0][2] = l[1][2] = 0.0;
+  l[0][0] = root(a[0]);
+  l[1][0] = divide(a[3], l[0][0]);
+  l[2][0] = divide(a[4], l[0][0]);
+  l[1][1] = root(a[1] - l[1][0] * l[1][0]);
+  l[2][1] = divide(a[5] - l[2][0] * l[1][0], l[1][1]);
+  l[2][2] = root(a[2] - l[2][0] * l[2][0] - l[2][1] * l[2][1]);
+}
+
+} // namespace
+
+//==========================================================
+template <int NStructReal, int NStructInt>
+void Particles<NStructReal, NStructInt>::sample_fluid_state(
+    const MultiFab& stateMF, int iLev) {
+  timing_func("Pts::sample_fluid_state");
+  this->clearParticles();
+
+  const int np = product(nPartPerCell);
+  // Half of the particles mirror the velocities of the other half. Three pairs
+  // are the least that can have any covariance matrix.
+  const int nPair = np / 2;
+  if (np % 2 != 0 || nPair < 3)
+    Abort("The change from a moment fluid to particles needs an even number of "
+          "at least 6 particles per cell in #PARTICLES.");
+
+  const Real volume = dx[iLev].product();
+  const int nz = nDim > 2 ? nPartPerCell[nDim - 1] : 1;
+  HostFabCache hostState;
+  Vector<std::array<Real, 3> > xi(np);
+
+  for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
+    const Array4<Real const> state = hostState.array(stateMF, mfi);
+    const Box& box = mfi.validbox();
+    for (BoxIterator bit(box); bit.ok(); ++bit) {
+      const IntVect ijk = bit();
+      const Real rho = state(ijk, 0);
+
+      // The positions do not depend on the species, so that a neutral plasma
+      // stays neutral.
+      RandNum rngPos, rngVel;
+      const long seed = calc_random_seed(iLev, ijk, nPartPerCell);
+      rngPos.set_seed(seed / (speciesID + 3) + 1);
+      rngVel.set_seed(seed + 1 + 104729L * (speciesID + 1));
+
+      // Normal deviates in pairs +xi, -xi: no mean velocity and no heat flux.
+      // Then scale them to a covariance of exactly one.
+      Real cov[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+      for (int n = 0; n < nPair; ++n) {
+        Real g[4];
+        for (int c = 0; c < 4; c += 2) {
+          const Real r =
+              std::sqrt(-2.0 * std::log(1.0 - .999999999 * rngVel()));
+          const Real angle = 2.0 * M_PI * rngVel();
+          g[c] = r * std::cos(angle);
+          g[c + 1] = r * std::sin(angle);
+        }
+        xi[n] = { g[0], g[1], g[2] };
+        cov[0] += g[0] * g[0] / nPair;
+        cov[1] += g[1] * g[1] / nPair;
+        cov[2] += g[2] * g[2] / nPair;
+        cov[3] += g[0] * g[1] / nPair;
+        cov[4] += g[0] * g[2] / nPair;
+        cov[5] += g[1] * g[2] / nPair;
+      }
+      Real s[3][3], t[3][3], pressure[6];
+      cholesky(cov, s);
+      for (int c = 0; c < 6; ++c)
+        pressure[c] = state(ijk, 4 + c) / rho;
+      cholesky(pressure, t);
+      for (int n = 0; n < nPair; ++n) {
+        auto& g = xi[n];
+        g[0] /= s[0][0];
+        g[1] = (g[1] - s[1][0] * g[0]) / s[1][1];
+        g[2] = (g[2] - s[2][0] * g[0] - s[2][1] * g[1]) / s[2][2];
+        g = { t[0][0] * g[0], t[1][0] * g[0] + t[1][1] * g[1],
+              t[2][0] * g[0] + t[2][1] * g[1] + t[2][2] * g[2] };
+        xi[nPair + n] = { -g[0], -g[1], -g[2] };
+      }
+
+      auto& tile = get_particle_tile(iLev, mfi, ijk);
+      int n = 0;
+      for (int ii = 0; ii < nPartPerCell[ix_]; ++ii)
+        for (int jj = 0; jj < nPartPerCell[iy_]; ++jj)
+          for (int kk = 0; kk < nz; ++kk, ++n) {
+            const IntVect sub{ AMREX_D_DECL(ii, jj, kk) };
+            auto p = make_particle();
+            for (int d = 0; d < nDim; ++d)
+              p.pos(d) = plo[iLev][d] +
+                         dx[iLev][d] *
+                             (ijk[d] + (sub[d] + rngPos()) / nPartPerCell[d]);
+            p.rdata(iup_) = state(ijk, 1) + xi[n][0];
+            p.rdata(ivp_) = state(ijk, 2) + xi[n][1];
+            p.rdata(iwp_) = state(ijk, 3) + xi[n][2];
+            p.rdata(iqp_) = qomSign * rho / mass * volume / np;
+            set_ids(p);
+            tile.push_back(p);
+          }
+    }
+  }
+  redistribute_particles();
+}
+
+//==========================================================
+template <int NStructReal, int NStructInt>
+void Particles<NStructReal, NStructInt>::drift(Real dt) {
+  for (int iLev = 0; iLev < n_lev(); ++iLev)
+    for (PIter pti(*this, iLev); pti.isValid(); ++pti)
+      for (auto& p : pti.GetArrayOfStructs()) {
+        const Real vel[3] = { p.rdata(iup_), p.rdata(ivp_), p.rdata(iwp_) };
+        for (int d = 0; d < nDim; ++d)
+          p.pos(d) += dt * vel[d];
+      }
+  redistribute_particles();
+}
+
 #define INSTANTIATE_PARTICLES_INIT(T)                                          \
+  template void T::add_center_moments(MultiFab&, Real, int);                   \
+  template void T::sample_fluid_state(const MultiFab&, int);                   \
+  template void T::drift(Real);                                                \
   template void T::add_particles_domain(bool);                                 \
   template int T::add_particles_cell(                                          \
       const int, const MFIter&, const IntVect, const FluidInterface*, bool,    \

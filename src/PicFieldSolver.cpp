@@ -702,11 +702,22 @@ void Pic::update_E_M_dot_E(const MultiFab& inMF, MultiFab& outMF, int iLev) {
   std::string nameFunc = "Pic::update_E_M_dot_E";
   timing_func(nameFunc);
 
-  Real c0 = fourPI * fsolver.theta * tc->get_dt();
-  if (momentFluid) {
-    momentFluid->apply_response(inMF, outMF, c0);
+  if (!momentFluid) {
+    apply_mass_matrix(inMF, outMF, iLev);
     return;
   }
+  const Real c0 = fourPI * fsolver.theta * tc->get_dt();
+  momentFluid->apply_response(inMF, outMF, c0);
+  if (has_particle_species()) {
+    MultiFab particleMF(outMF.boxArray(), outMF.DistributionMap(), nDim3, 0);
+    apply_mass_matrix(inMF, particleMF, iLev);
+    MultiFab::Add(outMF, particleMF, 0, 0, nDim3, 0);
+  }
+}
+
+//==========================================================
+void Pic::apply_mass_matrix(const MultiFab& inMF, MultiFab& outMF, int iLev) {
+  Real c0 = fourPI * fsolver.theta * tc->get_dt();
   parallel_for_mf_omp(
       outMF, [](const MFIter& mfi) { return mfi.validbox(); },
       [&](const MFIter& mfi) {
@@ -844,9 +855,11 @@ void Pic::update_E_rhs(MultiFab& temp2Node, int iLev) {
   MultiFab::Add(temp2Node, nodeE[iLev], 0, 0, nodeE[iLev].nComp(),
                 temp2Node.nGrow());
 
-  if (solveFieldInCoMov) {
+  // The background field is part of the particle current only. The current of
+  // the moment fluids does not depend on the frame.
+  if (solveFieldInCoMov && has_particle_species()) {
     tempNode.setVal(0.0);
-    update_E_M_dot_E(eBg[iLev], tempNode, iLev);
+    apply_mass_matrix(eBg[iLev], tempNode, iLev);
     MultiFab::Add(temp2Node, tempNode, 0, 0, tempNode.nComp(),
                   tempNode.nGrow());
   }

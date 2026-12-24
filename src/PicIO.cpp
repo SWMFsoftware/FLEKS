@@ -866,14 +866,13 @@ void Pic::save_restart_data() {
   }
 #endif
 
-  if (momentFluid) {
-    for (int i = 0; i < nSpecies; ++i)
-      write_restart_mf(momentFluid->get_state(i),
-                       prefix + "_fluid" + std::to_string(i));
-    return;
-  }
-
   for (int iPart = 0; iPart < parts.size(); iPart++) {
+    const int iFluid = fluid_index(iPart);
+    if (iFluid >= 0) {
+      write_restart_mf(momentFluid->get_state(iFluid),
+                       prefix + "_fluid" + std::to_string(iPart));
+      continue;
+    }
     parts[iPart]->label_particles_outside_active_region();
     parts[iPart]->redistribute_particles();
     parts[iPart]->Checkpoint(restartDir,
@@ -992,17 +991,18 @@ void Pic::read_restart() {
     }
   }
 
-  if (momentFluid) {
-    for (int i = 0; i < nSpecies; ++i)
-      read_restart_mf(momentFluid->get_state(i),
-                      prefix + "_fluid" + std::to_string(i));
-    momentFluid->set_initialized();
-  } else {
-    for (int iPart = 0; iPart < parts.size(); iPart++) {
+  for (int iPart = 0; iPart < parts.size(); iPart++) {
+    const int iFluid = fluid_index(iPart);
+    if (iFluid >= 0) {
+      read_restart_mf(momentFluid->get_state(iFluid),
+                      prefix + "_fluid" + std::to_string(iPart));
+    } else {
       parts[iPart]->Restart(restartDir,
                             gridName + "_particles" + std::to_string(iPart));
     }
   }
+  if (momentFluid)
+    momentFluid->set_initialized();
   particlesInitialized = true;
 
   if (usePIC &&
@@ -1024,11 +1024,11 @@ void Pic::read_restart() {
     sum_moments();
     // div(E)-correction fields are full-PIC only.
     if (!useHybridPIC) {
-      if (momentFluid) {
+      if (!has_particle_species()) {
         // sum_moments() has calculated the charge.
       } else if (finestLevel() == 0) {
         sum_to_center(false);
-      } else if (doCorrectDivE) {
+      } else if (use_divE_correction()) {
         for (int iLev = 0; iLev <= finestLevel(); ++iLev) {
           sum_to_center_amr(false, iLev);
         }
@@ -1279,8 +1279,8 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
     }
     const int iMass = sums.size();
     for (int i = 0; i < nSpecies; ++i)
-      sums.push_back(momentFluid ? momentFluid->sum_mass(i)
-                                 : parts[i]->total_moments(true)[0]);
+      sums.push_back(fluid_index(i) >= 0 ? momentFluid->sum_mass(fluid_index(i))
+                                         : parts[i]->total_moments(true)[0]);
     // Mass injected through / removed across each face, per species.
     if (logFaces)
       for (int i = 0; i < nSpecies; ++i)

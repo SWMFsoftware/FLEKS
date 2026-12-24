@@ -652,7 +652,7 @@ void Pic::calc_fullpic_dt(Real& dtNext, bool& doImmediateCut, bool doReport) {
         }
       }
     }
-    if (doCorrectDivE && lastDivEClampFrac > divEClampMax) {
+    if (use_divE_correction() && lastDivEClampFrac > divEClampMax) {
       const Real cand =
           lastFullPicStepDt * std::sqrt(divEClampMax / lastDivEClampFrac);
       if (cand < dtTier3) {

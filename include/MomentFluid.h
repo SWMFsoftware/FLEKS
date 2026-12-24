@@ -1,6 +1,7 @@
 #ifndef _MOMENTFLUID_H_
 #define _MOMENTFLUID_H_
 
+#include <algorithm>
 #include <string>
 
 #include <AMReX_Array.H>
@@ -18,9 +19,13 @@ class InitialCondition;
 struct MomentFluidParam {
   bool use = false;
   // 5 (scalar pressure), 6 (pressure along and across the magnetic field) or
-  // 10 (pressure tensor) for each species. Species without an entry use the
-  // last one.
+  // 10 (pressure tensor) for each species. 0 keeps the particles of a species.
+  // Species without an entry use the last one.
   amrex::Vector<int> nMoment = { 5 };
+  int n_moment(int iSpecies) const {
+    const int nInput = static_cast<int>(nMoment.size());
+    return use ? nMoment[std::min(iSpecies, nInput - 1)] : 0;
+  }
   // Number of transport passes, each with one electric field solve.
   int nPass = 6;
   // Isotropization rate of ten moments: v_th * |k0| with k0 = closureK0 / d_s,
@@ -33,7 +38,9 @@ struct MomentFluidParam {
   amrex::Real limiterRate = 1.0;
 };
 
-// Cell-centered moment fluids that replace the macroparticles of all species.
+// Cell-centered moment fluids that replace the macroparticles of some or all
+// species. The other species stay particles in the same field solve. In this
+// class a species index counts the fluid species only.
 //
 // The fluid equations are advanced with an implicit midpoint rule that shares
 // the nodal electric field E(n+1/2) with the implicit field solver:
@@ -64,6 +71,14 @@ public:
                   const amrex::MultiFab& centerB);
 
   int n_species() const { return static_cast<int>(species.size()); }
+  // Index of a species of the plasma in this class, -1 if it has particles.
+  int index_of(int iPlasmaSpecies) const {
+    for (int s = 0; s < n_species(); ++s)
+      if (species[s].id == iPlasmaSpecies)
+        return s;
+    return -1;
+  }
+  int n_moment(int iSpecies) const { return species[iSpecies].nP + 4; }
   // The level vector of one species, for the restart files.
   amrex::Vector<amrex::MultiFab>& get_state(int iSpecies) {
     return state[iSpecies];
@@ -109,10 +124,32 @@ public:
   // Charge density in the cells, ghost cells included. div(E) = 4 pi times this
   // value holds to roundoff if it holds initially.
   void fill_net_charge(amrex::MultiFab& centerCharge);
+  // Add it to an array, without ghost cells.
+  void add_net_charge(amrex::MultiFab& centerCharge) const;
   // Local mass sum.
   amrex::Real sum_mass(int iSpecies) const;
+  // Global mass, momentum (3) and energy.
+  amrex::GpuArray<amrex::Real, 5> total_moments(int iSpecies) const;
+  // Sum over the cells of the absolute charge density of all species.
+  amrex::Real sum_absolute_charge() const;
 
-  // One line with the use of dissipation and repairs since the last call.
+  // Exchange of a species with particles. The components are the mass density,
+  // three of velocity and six of the pressure tensor in get_tensor_state(), and
+  // the mass, momentum and momentum flux densities in set_from_moments().
+  // Returns the number of cells without a positive density and pressure.
+  void get_tensor_state(int iSpecies, const amrex::MultiFab& nodeB,
+                        amrex::MultiFab& stateMF);
+  amrex::Long set_from_moments(int iSpecies, const amrex::MultiFab& nodeB,
+                               const amrex::MultiFab& momentMF);
+
+  // Remember how much the last pass of a step changed the field equation,
+  // relative to the largest change in the step.
+  void record_pass_change(amrex::Real change) {
+    maxPassChange = std::max(maxPassChange, change);
+  }
+
+  // One line with the use of dissipation and repairs and the convergence of the
+  // passes since the last call.
   void report(const std::string& prefix);
 
   // The functions below are parts of the steps above. They are public because
@@ -131,6 +168,8 @@ public:
 
 private:
   struct Species {
+    // Index of the species in the plasma.
+    int id = 0;
     amrex::Real charge = 0.0;
     amrex::Real mass = 1.0;
     amrex::Real qom = 0.0;
@@ -184,6 +223,7 @@ private:
 
   amrex::Long nRetry = 0, nBorrow = 0, nMixed = 0;
   amrex::Real maxSwitch = 0.0;
+  amrex::Real maxPassChange = 0.0;
 };
 
 #endif

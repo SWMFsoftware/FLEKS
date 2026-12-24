@@ -1424,6 +1424,20 @@ public:
 
   int sup_id() const { return supID; }
 
+  // Conversion from and to a moment fluid (#MOMENTFLUID). The components of a
+  // state are the mass density, the velocity and the six pressure components.
+  static constexpr int nFluidState = 10;
+  // Add the mass, momentum and momentum flux densities of the particles at the
+  // position x + shift * v to the cells, with the weights of sum_to_center().
+  // stateMF needs two ghost cells, and |shift * v| must stay below one cell.
+  void add_center_moments(amrex::MultiFab& stateMF, amrex::Real shift,
+                          int iLev);
+  // Replace the particles by a sample of the Gaussian with the density,
+  // velocity and pressure tensor of every cell. The sums over a cell are exact.
+  void sample_fluid_state(const amrex::MultiFab& stateMF, int iLev);
+  // Move the particles by dt * v.
+  void drift(amrex::Real dt);
+
   amrex::IntVect get_ref_ratio(const int iLev) const {
     const amrex::ParGDBBase* gdb = GetParGDB();
     return gdb->refRatio(iLev);

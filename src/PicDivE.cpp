@@ -340,6 +340,10 @@ void Pic::sum_to_center(bool isBeforeCorrection) {
         rhoTheta, centerNetChargeNew[iLev], 0, 0,
         centerNetChargeN[iLev].nComp(), centerNetChargeN[iLev].nGrow());
 
+    // The density of the fluids is at the time of E, not of the particles.
+    if (momentFluid)
+      momentFluid->add_net_charge(centerNetChargeN[iLev]);
+
     if (!isBeforeCorrection) {
       MultiFab::Copy(centerNetChargeOld[iLev], centerNetChargeNew[iLev], 0, 0,
                      centerNetChargeOld[iLev].nComp(),
