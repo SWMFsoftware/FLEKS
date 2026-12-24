@@ -1115,6 +1115,11 @@ void MomentFluid::transport(const MultiFab& nodeE, MultiFab& nodeJ) {
       transport_species<2>(s);
     else
       transport_species<6>(s);
+  }
+
+  // Only now replace the last pass: the neutral mass exchange of a species uses
+  // the densities of the others, and all of them must be from the same pass.
+  for (int s = 0; s < n_species(); ++s) {
     std::swap(midState[s], newState[s]);
     midState[s].FillBoundary(geom.periodicity());
 
