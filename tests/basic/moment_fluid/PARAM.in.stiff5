@@ -1,0 +1,100 @@
+#DESCRIPTION
+The cross-field drift of PARAM.in with wpe*dt = 300. The current and the response of
+the plasma to E are 1e4 times larger than the other terms of the field equation and
+cancel. The roundoff of the residual is set by these terms. The solver must accept
+it, and the fluids must keep the uniform state.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-16.0                   xMin
+16.0                    xMax
+-4.0                    yMin
+4.0                     yMax
+-0.5                    zMin
+0.5                     zMax
+
+#NCELL
+32                      nCellX
+8                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+8                       maxBlockSizeX
+4                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+0.0                     closureK0
+T                       useDissipation
+5                      nMoment
+1.0                     limiterRate
+
+#PLASMA
+2                       nSpecies
+0.01                    mass
+-1.0                    charge
+1.0                     mass
+1.0                     charge
+
+mi/me = 100, wpe*dt = 300, Omega_e/wpe = 2e-3, U*dt/dx = 0.5, vthe*dt/dx = 0.1.
+#UNIFORMSTATE
+46.667                  rho [/cc]
+0.0                     ux [km/s]
+5.0                     uy [km/s]
+0.0                     uz [km/s]
+1.21146                 T [K]
+46.667                  rho [/cc]
+0.0                     ux [km/s]
+5.0                     uy [km/s]
+0.0                     uz [km/s]
+1.21146                 T [K]
+0.0                     bx [T]
+0.0                     by [T]
+6.2634e-12              bz [T]
+-3.13170e-08            ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#TIMESTEPPING
+T                       useFixedDt
+10.0                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#EFIELDSOLVER
+1e-8                    EFieldTol
+400                     EFieldIter
+
+#MONITOR
+200                     dnReport
+
+#SAVELOG
+50                      dnSavePic
+50                      dnSavePT
+
+#PARTICLES
+1                       nParticle per cell in X
+1                       nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#STOP
+200                     MaxIter
+-1.0                    TimeMax

@@ -16,12 +16,14 @@ RUN_DIR = "run_test"
 # 1e-8 (1e-6 for the current sheet).
 ENERGY_TOL = {
     "full": 1e-11,
+    "stiff5": 1e-11,
     "wave5": 1e-10,
     "wave6": 1e-10,
     "wave10": 1e-10,
     "aniso10": 1e-10,
     "drift5": 1e-10,
     "cross5": 1e-10,
+    "pair": 1e-10,
     "alfven6": 1e-10,
     "mirror6": 1e-10,
     "stream5": 1e-10,
@@ -201,12 +203,16 @@ def _check_stream(plots, text):
 
 
 def _check_cross(plots, text):
-    """The short wave does not grow. Ex is the field of the drift."""
+    """The short wave does not grow. Ex is the field of the drift.
+
+    The wave beats, and the ratio is 0.83 for any number of processors. A growth of
+    0.02% per step exceeds the limit.
+    """
     waves = [p["ey"].std() / abs(plots[0]["ex"].mean()) for p in plots]
     half = len(waves) // 2
     growth = max(waves[half:]) / max(waves[:half])
     text += f", Ey fluctuation {max(waves):.1e}, ratio of the halves {growth:.2f}"
-    return bool(growth < 2.0), text
+    return bool(growth < 0.95), text
 
 
 def _check_mirror(plots, text):
@@ -268,7 +274,10 @@ def _frequency(rows, key, omega):
 
 def _check_frequency(pic_diags, key, omega, text):
     """Compare half the frequency of the energy key with omega."""
-    error = _frequency(pic_diags, key, omega) / omega - 1.0
+    return _check_error(_frequency(pic_diags, key, omega) / omega - 1.0, text)
+
+
+def _check_error(error, text):
     text += f", frequency error {100 * error:+.1f}%"
     if not abs(error) < 0.02:
         return False, text
@@ -303,7 +312,7 @@ def _validate(pic_diags, test_name):
         return False, "Particles were created"
     text = f"energy change {change:.1e}"
 
-    if case == "full":
+    if case in ("full", "stiff5"):
         # No numerical heating of the electrons.
         heat = max(abs(d["Epart0"] / first["Epart0"] - 1.0) for d in pic_diags)
         if not heat < 1e-9:
@@ -344,6 +353,18 @@ def _validate(pic_diags, test_name):
         is_good, text = _check_frequency(pic_diags, "Eb", omega, text)
         if is_good:
             is_good, text = _check_failed_solver(text)
+        if not is_good:
+            return False, text
+    elif case == "pair":
+        # The start is isothermal, so the field varies as 1 - cos(omega t).
+        k = 2.0 * math.pi / 16.0
+        omega = k * math.sqrt((5.0 / 3.0 + 3.0) * 5e-4 / 2.0)
+        fit = _fit_frequency(
+            [d["time"] for d in pic_diags],
+            [math.sqrt(d["Ee"]) for d in pic_diags],
+            omega,
+        )
+        is_good, text = _check_error(fit / omega - 1.0, text)
         if not is_good:
             return False, text
     elif case in PLOT_CHECKS:

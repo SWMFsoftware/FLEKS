@@ -25,6 +25,12 @@ description = "Ion acoustic wave in a drifting plasma, five-moment fluids."
 [cases.cross5]
 description = "Short wave in a plasma that drifts across B, five-moment fluids."
 
+[cases.stiff5]
+description = "Uniform drift across B with wpe*dt = 300, five-moment fluids."
+
+[cases.pair]
+description = "Sound wave in a pair plasma with a five- and a ten-moment species."
+
 [cases.mirror6]
 description = "Mirror-unstable plasma, six-moment fluids with the anisotropy limiter."
 

@@ -2,7 +2,7 @@
 The cross-field drift of PARAM.in with stronger coupling (wpe*dt = 10,
 Omega_e*dt = 2) and a short density wave of 2.3 cells across the drift. The magnetic
 force must use the averaged B: with the B of the cells this wave grows by 0.35% per
-step. The fluctuation of Ey must not grow.
+step. The fluctuation of Ey must not grow. It beats, so the plots are frequent.
 
 #INITFROMSWMF
 F                       initFromSWMF
@@ -98,7 +98,7 @@ T                       useFixedDt
 #SAVEPLOT
 1                       nPlot
 z=0 var real8 pic       plotString
-150                     dn
+25                      dn
 -1.0                    dt
 1                       dx
 Ex Ey                   varName
