@@ -3014,6 +3014,7 @@ void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
     fill_fine_lev_edge_from_coarse(
         nodeEmf[iLev - 1], nodeEmf[iLev], 0, nDim3, refRatio(iLev - 1),
         Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+    nodeEmf[iLev].OverrideSync(Geom(iLev).periodicity());
     nodeEmf[iLev].FillBoundary(Geom(iLev).periodicity());
     apply_field_bc(node_status(iLev), nodeEmf[iLev], 0, nDim3, &Pic::get_node_E,
                    iLev, false, 0.0, timeOverride);

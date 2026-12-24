@@ -1,6 +1,7 @@
 #ifndef _GRIDUTILITY_H_
 #define _GRIDUTILITY_H_
 
+#include <algorithm>
 #include <limits>
 #include <string>
 #include <vector>
@@ -692,8 +693,13 @@ void distribute_FabArray(amrex::FabArray<FAB>& fa, const amrex::BoxArray& baNew,
     tmp.define(baNew, dm, nComp, nGst);
     tmp.setVal(initValT);
     if (doCopy && !fa.empty()) {
-      tmp.ParallelCopy(fa, 0, 0, fa.nComp(), nGst, nGst);
-      // tmp.Redistribute(fa, 0, 0, tmp.nComp(), tmp.nGrowVect());
+      // Copy outer-to-inner so valid cells (ng = 0) and evolved layer-1
+      // ghosts (ng = 1, e.g. Faraday centerB) always win over neighbor ghosts.
+      const int nCompCopy = std::min(nComp, fa.nComp());
+      const int srcGrow = std::min(nGst, fa.nGrow());
+      for (int ng = srcGrow; ng >= 0; --ng) {
+        tmp.ParallelCopy(fa, 0, 0, nCompCopy, ng, nGst);
+      }
     } else {
       tmp.setVal(0);
     }
