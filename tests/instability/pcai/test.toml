@@ -3,3 +3,7 @@ slow = ["full"]
 
 [cases.full]
 description = "Hybrid PIC (kinetic ions / fluid electrons) Proton Cyclotron Anisotropy"
+# 4000-step hybrid PIC instability (t*Omega_ci = 40): cross-platform libm
+# drift in 3D (~1.1e-6 on Etot, ~6.6e-5 on Ee).
+rtol = 1e-5
+col_rtol = { Ee = 3e-4 }

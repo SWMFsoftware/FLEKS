@@ -25,9 +25,17 @@ description = "Inner-body (absorbing sphere) test using the hybrid PIC solver: a
 
 [cases.insulating]
 description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
+# Cross-platform libm/GMRES/resampling/body-absorption sensitivity.
+rtol = 5e-3
+count_rtol = 1e-2
 
 [cases.linetied]
 description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
+# Cross-platform libm/GMRES/resampling/body-absorption sensitivity;
+# partial cancellation in qBodyAbsorb (qBodyS0 + qBodyS1 ~ -0.14).
+rtol = 5e-3
+count_rtol = 1e-2
+col_atol = { qBodyAbsorb = 3e-3 }
 
 [cases.mesh_conducting]
 description = "Inner-body test with a binary STL 2D extruded owl mesh: a uniform plasma streams in +x"
@@ -37,12 +45,28 @@ count_rtol = 1e-2
 
 [cases.mesh_linetied]
 description = "Inner-body test with a closed 2D extruded owl mesh: a uniform plasma streams in +x"
+# Cross-platform libm/GMRES/resampling/body-absorption sensitivity;
+# near-cancellation in qBodyAbsorb (qBodyS0 + qBodyS1 ~ -0.016).
+rtol = 5e-3
+count_rtol = 1e-2
+col_atol = { qBodyAbsorb = 5e-3 }
 
 [cases.mesh_reflect]
 description = "Inner-body test with a closed 2D extruded owl mesh: specular particle reflection on"
+# Cross-platform libm/GMRES/resampling/body-reflection sensitivity.
+rtol = 5e-3
+count_rtol = 1e-2
 
 [cases.reflect]
 description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
+# Cross-platform libm/GMRES/resampling/body-reflection sensitivity.
+rtol = 5e-3
+count_rtol = 1e-2
 
 [cases.region_csg]
 description = "Inner-body test with a CSG region body: union of a sphere and an ellipsoid"
+# Cross-platform libm/GMRES/resampling/body-absorption sensitivity;
+# partial cancellation in qBodyAbsorb (qBodyS0 + qBodyS1 ~ 0.052).
+rtol = 5e-3
+count_rtol = 2e-2
+col_atol = { qBodyAbsorb = 2e-3 }

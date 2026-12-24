@@ -386,7 +386,7 @@ multi-part `strings` parameter, e.g. the `plotString` of `#SAVEPLOT`. SWMF's
 
 - Each `reference/*.ref` file has **exactly two lines**: the native diagnostic log header and the final nonblank row (verified against the driver's `FLEKS_FINAL_STATE` cycle and time).
 - Default comparison tolerances are `rtol = 1e-6`, `atol = 1e-12` (with category scale floors computed from reference values only for energies, face fluxes, body charges, and PT momenta), and exact integer matching (`count_atol = 0`) for `nStep` and particle/body counts.
-- On failure, the runner prints the exact case, dimension, profile, stream, column, expected value, actual value, error, and limit. Only relax per-case tolerances (`rtol`, `atol`, `col_atol`, `count_atol`, `count_rtol` in `test.toml`) after investigating the physical/numerical cause across platforms.
+- On failure, the runner prints the exact case, dimension, profile, stream, column, expected value, actual value, error, and limit. Only relax per-case tolerances (`rtol`, `atol`, `col_atol`, `col_rtol`, `count_atol`, `count_rtol` in `test.toml`) after investigating the physical/numerical cause across platforms.
 
 ## Adding a New Test
 
@@ -419,7 +419,7 @@ max_steps = 50           # optional cap override
 smoke_3d = false         # set true to also run a 2D-home case in 3D PR regression
 ```
 
-Other supported case/family keys: `exclude_dim` (`["2d"]` or `["3d"]`), `streams` (`["pic"]`, `["pt"]`, or both), `postproc` (`true`/`false`), `cap_eligible` (`true`/`false`), `benchmark` (`true` for long nightly-only decks), and tolerance overrides (`rtol`, `atol`, `col_atol`, `count_atol`, `count_rtol`).
+Other supported case/family keys: `exclude_dim` (`["2d"]` or `["3d"]`), `streams` (`["pic"]`, `["pt"]`, or both), `postproc` (`true`/`false`), `cap_eligible` (`true`/`false`), `benchmark` (`true` for long nightly-only decks), and tolerance overrides (`rtol`, `atol`, `col_atol`, `col_rtol`, `count_atol`, `count_rtol`).
 
 Dimension-routing and capping guidelines:
 

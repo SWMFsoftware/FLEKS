@@ -1,6 +1,7 @@
 """Test discovery, declarative TOML catalogue, and suite/dimension selection."""
 from dataclasses import dataclass, field
 import glob
+import math
 import os
 import re
 
@@ -76,6 +77,7 @@ ALLOWED_CASE_KEYS = {
     "count_atol",
     "count_rtol",
     "col_atol",
+    "col_rtol",
     "physics_only_full",
     "physics_only_reason",
 }
@@ -115,6 +117,7 @@ class CaseSpec:
     count_atol: int = 0
     count_rtol: float = 0.0
     col_atol: dict = field(default_factory=dict)
+    col_rtol: dict = field(default_factory=dict)
     physics_only_full: bool = False
     physics_only_reason: str = ""
     ncell_z: int = 1
@@ -329,8 +332,13 @@ def _check_positive_int(val, label):
 
 
 def _check_nonneg_float(val, label):
-    if not isinstance(val, (int, float)) or isinstance(val, bool) or val < 0:
-        raise CatalogError(f"{label} must be a nonnegative number, got {val!r}")
+    if (
+        not isinstance(val, (int, float))
+        or isinstance(val, bool)
+        or not math.isfinite(val)
+        or val < 0
+    ):
+        raise CatalogError(f"{label} must be a finite nonnegative number, got {val!r}")
 
 
 def load_family_spec(test_dir, family_name):
@@ -529,6 +537,25 @@ def load_family_spec(test_dir, family_name):
             _check_nonneg_float(fval, f"{manifest_path}: [cases.{tok}].col_atol.{col_name}")
             col_atol[col_name] = fval
 
+        raw_col_rtol = ov.get("col_rtol", {})
+        if not isinstance(raw_col_rtol, dict):
+            raise CatalogError(
+                f"{manifest_path}: [cases.{tok}].col_rtol must be a table of column -> float"
+            )
+        col_rtol = {}
+        for col_name, col_val in raw_col_rtol.items():
+            if not isinstance(col_name, str) or not col_name or col_name == "nStep":
+                raise CatalogError(
+                    f"{manifest_path}: [cases.{tok}].col_rtol has invalid column name {col_name!r}"
+                )
+            if isinstance(col_val, bool) or not isinstance(col_val, (int, float)):
+                raise CatalogError(
+                    f"{manifest_path}: [cases.{tok}].col_rtol.{col_name} must be a nonnegative number"
+                )
+            fval = float(col_val)
+            _check_nonneg_float(fval, f"{manifest_path}: [cases.{tok}].col_rtol.{col_name}")
+            col_rtol[col_name] = fval
+
         phys_only = ov.get("physics_only_full", False)
         phys_reason = ov.get("physics_only_reason", "")
         if not isinstance(phys_only, bool):
@@ -575,6 +602,7 @@ def load_family_spec(test_dir, family_name):
                 count_atol=count_atol,
                 count_rtol=count_rtol,
                 col_atol=col_atol,
+                col_rtol=col_rtol,
                 physics_only_full=phys_only,
                 physics_only_reason=str(phys_reason),
                 ncell_z=info["ncell_z"] if info["ncell_z"] is not None else -1,

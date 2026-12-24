@@ -500,6 +500,7 @@ def compare_reference(
     count_atol=0,
     count_rtol=0.0,
     col_atol=None,
+    col_rtol=None,
     cap_steps=None,
 ):
     """Compare actual final row against reference by header name.
@@ -532,6 +533,24 @@ def compare_reference(
                     f"{case_id}: tolerance col_atol[{col_name!r}]={col_val!r} must be finite and nonnegative"
                 )
             validated_col_atol[col_name] = fval
+
+    validated_col_rtol = {}
+    if col_rtol is not None:
+        if not isinstance(col_rtol, Mapping):
+            raise RefError(f"{case_id}: tolerance col_rtol must be a mapping")
+        for col_name, col_val in col_rtol.items():
+            if col_name == "nStep":
+                raise RefError(f"{case_id}: col_rtol cannot override exact column 'nStep'")
+            if isinstance(col_val, bool) or not isinstance(col_val, (int, float)):
+                raise RefError(
+                    f"{case_id}: tolerance col_rtol[{col_name!r}]={col_val!r} must be a finite nonnegative number"
+                )
+            fval = float(col_val)
+            if not math.isfinite(fval) or fval < 0:
+                raise RefError(
+                    f"{case_id}: tolerance col_rtol[{col_name!r}]={col_val!r} must be finite and nonnegative"
+                )
+            validated_col_rtol[col_name] = fval
 
     ref_set = set(ref_cols)
     act_set = set(actual_cols)
@@ -598,7 +617,12 @@ def compare_reference(
             if validated_col_atol
             else base_atol
         )
-        limit = max(eff_atol, scale_floor) + rtol * abs(exp_f)
+        eff_rtol = (
+            max(rtol, validated_col_rtol.get(col, 0.0))
+            if validated_col_rtol
+            else rtol
+        )
+        limit = max(eff_atol, scale_floor) + eff_rtol * abs(exp_f)
         if abs(exp_f) > 0:
             max_rel = max(max_rel, err / abs(exp_f))
         if err > limit:

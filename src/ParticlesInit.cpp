@@ -53,7 +53,7 @@ int Particles<NStructReal, NStructInt>::add_particles_cell(
     nPPC = ppc;
   }
 
-  if (nPPC == 0)
+  if (product(nPPC) <= 0)
     return 0;
 
   // No particle is created inside the absorbing inner body (see #BODY). The
@@ -92,6 +92,8 @@ int Particles<NStructReal, NStructInt>::add_particles_cell(
 
   const Real vol = dx[iLev].product();
   const int npcel = product(nPPC);
+  if (npcel <= 0)
+    return 0;
 
   const Real vol2Npcel = qomSign * vol / npcel;
 

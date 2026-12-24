@@ -7,9 +7,21 @@ description = "1D oblique shock test: flow along x into a reflecting left wall, 
 
 [cases.hybrid_2d]
 description = "2D oblique shock with the hybrid solver at dx = 0.5 d_i over about three ion"
+# 4000-step 2D supercritical hybrid shock with inflow/reflection ripples:
+# chaotic ramp turbulence shifts instantaneous Ee (~3.7%) while Etot/Eb/Epart
+# agree within ~9e-3 and counts within ~1.8e-3 across platforms.
+rtol = 3e-2
+col_rtol = { Ee = 1.5e-1 }
+count_rtol = 1e-2
 
 [cases.hybrid_2d_hyper]
 description = "2D oblique shock with the hybrid solver at dx = 0.5 d_i over about three ion"
+# 4000-step 2D supercritical hybrid shock with hyper-resistivity and inflow:
+# chaotic ramp turbulence shifts instantaneous Ee (~3.5%) while Etot/Eb/Epart
+# agree within ~3.5e-3 and counts within ~8.1e-4 across platforms.
+rtol = 2e-2
+col_rtol = { Ee = 1.5e-1 }
+count_rtol = 1e-2
 
 [cases.implicit]
 description = "1D oblique shock test: flow along x into a reflecting left wall, open inflow"
