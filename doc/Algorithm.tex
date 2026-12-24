@@ -821,7 +821,7 @@ Unlike the semi-implicit full PIC solver, which allocates auxiliary GMRES Krylov
 \section{Moment fluids with the implicit Maxwell solver}
 \label{sec:moment_fluid}
 
-\texttt{\#MOMENTFLUID} replaces the particles of all species by five-, six- or ten-moment fluids. The fluids use the field equation of Section~\ref{sec:full_pic}, and no particles are created. The full PIC algorithm does not change: with \texttt{useMomentFluid} set to F, or without the command, the code runs as before. The mode needs a periodic, uniform, single-level grid. The derivation, the linear stability tests and the nonlinear tests are in \texttt{docs/plans/2026-12-22-pic-multifluid.md}.
+\texttt{\#MOMENTFLUID} replaces the particles of some or all species by five-, six- or ten-moment fluids. The fluids use the field equation of Section~\ref{sec:full_pic}, and a fluid species has no particles. The full PIC algorithm does not change: with \texttt{useMomentFluid} set to F, or without the command, the code runs as before. The mode needs a periodic, uniform, single-level grid. The derivation, the linear stability tests and the nonlinear tests are in \texttt{docs/plans/2026-12-22-pic-multifluid.md}.
 
 \subsection{Operators and stored state}
 
@@ -885,7 +885,7 @@ Before the step is accepted, the residual of the final $\bar{\mathbf{E}}$ is com
 where $\mathbf{r}$ is the final residual. This has the following consequences.
 \begin{itemize}
   \item \emph{Charge.} The mass flux that moves the charge is also the one in Amp\`ere's law. The scheme keeps $\nabla\cdot\mathbf{E} - 4\pi\rho_c$ constant to roundoff for any solver tolerance, so the initial state must satisfy Gauss's law.
-  \item \emph{Energy.} Fluid plus field energy is conserved up to the solver tolerance.
+  \item \emph{Energy.} Fluid plus field energy is conserved up to the solver tolerance. \texttt{\#UPWINDB} breaks this: it removes magnetic energy without heating the plasma.
   \item \emph{Momentum.} The total momentum of fluids and fields is not conserved exactly.
 \end{itemize}
 
@@ -898,6 +898,26 @@ The transport is explicit in the passes and limits the time step to
 h\left[\sum_d\frac{|u_d|}{\Delta x_d} + c_s\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\right] \le 1,
 \end{equation}
 with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step and stops if a fixed step exceeds it. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
+
+\subsection{Fluids together with particles}
+
+A species with \texttt{nMoment} $= 0$ keeps its particles, with the time levels $\mathbf{x}^{n+1/2}$ and $\mathbf{v}^n$ of Section~\ref{sec:full_pic}. One step is:
+\begin{enumerate}
+  \item Deposit the current $\hat{\mathbf{J}}$ and the mass matrix of the particles once.
+  \item Do the passes of the fluids. The matrix of the field solve is the sum of the mass matrix and the fluid response, and $\hat{\mathbf{J}}$ of the particles is part of the right-hand side.
+  \item Push the particles with the final $\bar{\mathbf{E}}$ and $\mathbf{B}^n$, then update $\mathbf{B}$.
+  \item Correct the particle positions. The charge density in Gauss's law is the one of the particles plus $\sum_s a_s\rho_s^{n+1}$ of the fluids.
+\end{enumerate}
+The particle steps are those of the full PIC method. The fluid neither changes its density nor receives work in the correction. Energy is conserved, because both materials gain exactly the work that the field loses.
+
+\subsection{Changing a species between particles and a fluid}
+
+A species can change at the start of a session, when $\mathbf{E}^n$ and $\mathbf{B}^n$ are known. Let $\rho_c^* = \nabla\cdot\mathbf{E}^n/4\pi$ minus the charge density of the species that are a fluid or keep their particles.
+\begin{itemize}
+  \item \emph{Particles to a fluid.} Move the particles back to $t^n$ by $-\frac h2\mathbf{v}^n$. Shift them with the correction of Gauss's law until their charge density is $\rho_c^*$. Then deposit density, momentum and momentum flux at the cell centers with linear weights, the same ones that define the charge density. The pressure is the momentum flux minus $\rho\mathbf{u}\mathbf{u}$. Five moments take a third of its trace, and six moments also its component along $\mathbf{B}$.
+  \item \emph{A fluid to particles.} Place the particles of a cell on a jittered grid, at the same positions for all species. Draw their velocities in pairs $\mathbf{u} \pm \mathbf{L}\boldsymbol\xi$ with $\mathbf{L}\mathbf{L}^T = \mathbf{P}/\rho$, after a linear transformation that gives the $\boldsymbol\xi$ of each cell a covariance of exactly one. This needs at least three pairs. Shift the particles with the correction of Gauss's law until they have the charge density of the fluid, and advance them by $\frac h2\mathbf{v}^n$.
+\end{itemize}
+Both directions conserve mass, momentum and energy of each species to roundoff, because the weights add up to one and the shifts do not change velocities. The error of Gauss's law after the change is at roundoff except for a net charge of the whole domain, which no shift can remove. The new particles have no heat flux and no higher moments.
 
 \section{Miscellaneous}
 \subsection{Calculate total pressure tensor from sub groups}

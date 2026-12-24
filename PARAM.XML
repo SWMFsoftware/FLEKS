@@ -1190,6 +1190,7 @@ This is also the default without #LOADBALANCE.
     <parameter name="useDissipation" type="logical" default="T"/>
     <for from="1" to="$nS">
       <parameter name="nMoment" type="integer" input="select">
+        <option value="0" name="0 (particles)"/>
         <option value="5" default="T"/>
         <option value="6"/>
         <option value="10"/>
@@ -1207,11 +1208,15 @@ T                           useDissipation
 10                          nMoment     Species 1
 1.0                         limiterRate
 
-Replace the particles of all species by moment fluids that use the implicit
-Maxwell solver of the full PIC method. No particles are created. The particle
+Replace the particles of some or all species by moment fluids that use the implicit
+Maxwell solver of the full PIC method. A fluid species has no particles. The particle
 scheme does not change when this command is absent or useMomentFluid is F.
 
-A species with nMoment=5 has a scalar pressure with $\gamma=5/3$. A species with
+A species with nMoment=0 keeps its particles. At least one species must be a fluid.
+Particles and fluids share the field solve, so the total energy is conserved, and the
+correction of the particle positions includes the charge of the fluids in Gauss's law.
+Particles need species whose charge is 1 or -1, and they keep their noise and
+their numerical heating in a fast drift across the magnetic field. A species with nMoment=5 has a scalar pressure with $\gamma=5/3$. A species with
 nMoment=6 has the pressures along and across the magnetic field, without heat
 flux. It is meant for species whose gyration is fast compared with the flow. Where
 the field is too weak to bind the particles, for example where it reverses through
@@ -1223,7 +1228,9 @@ are read only if useMomentFluid is T.
 
 The nPass parameter is the number of alternating fluid transport and field
 solves per step. Each pass costs one GMRES solve that starts from the last pass.
-Fewer than 4 passes let short waves grow slowly. 6 is recommended.
+Fewer than 4 passes let short waves grow slowly. 6 is recommended. The code warns
+if the last pass still changes the field equation by more than 0.1\% of the largest
+change in the step.
 
 The closureK0 parameter is used by six- and ten-moment species. The pressure tensor
 relaxes to isotropy at the rate closureK0*vth/d, where vth is the thermal speed
@@ -1245,24 +1252,36 @@ With useDissipation=F it is not repeated. If a pressure is still too low, intern
 energy is moved from the surrounding cells. The code stops if this does not help or
 if a density is not positive.
 
-The total energy is conserved up to the tolerance of #EFIELDSOLVER. The code stops
+The total energy is conserved up to the tolerance of #EFIELDSOLVER, unless #UPWINDB
+is used. #UPWINDB removes magnetic energy and does not heat the plasma. The code stops
 if the residual of the last field solve exceeds 100 times this tolerance. Mass and
 Gauss's law are conserved to roundoff. The transport is explicit, so the flow
 plus the fastest thermal wave (the electrons in most cases) must not cross more
 than one cell per step. With useFixedDt=F in #TIMESTEPPING the code limits the step to 80\% of
-this value. With a fixed step the code stops when the limit is exceeded. The
-plasma frequency, the gyrofrequency and the light speed do not limit the step.
+this value. With a fixed step the code stops when the limit is exceeded. Species
+with particles keep their usual limits in addition. The plasma frequency, the gyrofrequency and the light speed do not limit the step.
 
 This command needs #SOLVEEM T, periodic boundaries and a single level. EFieldTol
 in #EFIELDSOLVER must be between 0 and 1, and EFieldIter at least 1.
 #DISCRETIZATION must have theta=0.5 and ratioDivC2C=0, which are the defaults
-with this command. #UPWINDE, #COMOVING, #SMOOTHE, #SMOOTHJ, #BODY, sources, an
-intrinsic magnetic field, the coupling with SWMF and the AMReX E solver are
+with this command. #COMOVING acts on the particles only, because the current of a
+fluid does not depend on the frame. #UPWINDE, #SMOOTHE, #SMOOTHJ, #BODY, sources, an intrinsic magnetic field, the coupling with SWMF and the AMReX E solver are
 refused. #UPWINDE would make drifting fluids unstable. The initial density and
-temperature must be positive.
+temperature must be positive. The code warns if the initial div(E) does not match the
+net charge, because the difference never decays without particles.
 
-In a later session nPass, closureK0 and limiterRate can change. The code stops if
-useMomentFluid, nMoment or useDissipation changes.
+In a later session nPass, closureK0 and limiterRate can change. A species can also
+change from particles to a fluid or back, with nMoment or useMomentFluid. A fluid
+keeps its number of moments, and useDissipation can only change together with a
+species. The fluid takes the density, velocity and pressure of the particles. The
+particles start with a normal distribution, so higher moments are lost. The change
+conserves the mass, momentum and energy of each species to roundoff. Small shifts of
+the particle positions keep Gauss's law. New particles use #PARTICLES, which must give
+an even number of at least 6 particles per cell. The code prints how exact the change is.
+
+A restart file holds particles or a fluid for each species. The first session after a
+restart must use the nMoment of the run that wrote the file. A later session can
+change it.
 
 Default is useMomentFluid=F.
 </command>

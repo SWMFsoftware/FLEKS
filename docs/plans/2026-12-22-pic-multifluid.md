@@ -1,6 +1,6 @@
 # A shared Maxwell solver for local PIC and two-fluid regions in FLEKS
 
-Updated December 23, 2026 · Design, reproducible tests, and status of the full-domain fluid mode
+Updated December 24, 2026 · Design, reproducible tests, and status of the fluid mode in FLEKS
 
 ## Project goal
 
@@ -21,16 +21,17 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 ## Current status
 
-**Implemented.** FLEKS can replace the particles of all species by five-, six-, or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). The input command is `#MOMENTFLUID`, documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
+**Implemented.** FLEKS can replace the particles of some or all species by five-, six-, or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). Particles and fluids can share all cells, and a species can change from one to the other between sessions (Phase 2). The input command is `#MOMENTFLUID`, documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
 
 | Phase | State |
 |---|---|
 | 0A, linear checks | Done, except the PIC heating with the intended production settings |
 | 0B, nonlinear prototype | Main tests pass. PIC comparisons of shocks, mirror and firehose saturation, and mass ratios above 100 are open |
-| 0C, profile | Done on a laptop for GEM decks. The study of reduced particles per cell and the target hardware are open |
+| 0C, profile | Done on a laptop for GEM decks, with the study of reduced particles per cell (Section 3.5). The target hardware is open |
 | 1, full-domain fluid | Implemented and tested on CPUs |
 | Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
-| 2 and 3, coupling to PIC in space | Not started |
+| 2, mixed response, charge correction, conversion | Done for whole species in all cells in FLEKS, and for fixed regions in a 2D prototype without particle exchange (Section 6) |
+| 3, particle exchange across fixed interfaces | Not started |
 
 **Where it is documented.**
 
@@ -42,7 +43,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | Problems found in review and their fixes | Phase 1 in Section 6 |
 | Regression tests | [moment_fluid](../../tests/basic/moment_fluid/README.md) and [restart](../../tests/basic/restart/README.md) |
 
-**Next decision.** The fluid costs as much as about 5 to 7 particles per cell and species (Section 3.5). By this estimate a mixed run beats full PIC by a wide margin, but it beats PIC with fewer upstream particles by the required 1.3× only if that alternative needs more than about 10. Run the particle-count study of Phase 0C before starting Phase 2.
+**Next decision.** The target is a problem where PIC covers 20% of the cells with 100 particles per cell and species. With the measured 2D costs (Section 3.5), before interface work, load imbalance, and MPI, a mixed run is then about 4.1× (five moments) or 3.7× (ten) faster than PIC with 100 particles everywhere. Over PIC with 100 particles in the same 20% and 6 elsewhere the gain is only about 1.4× or 1.25×, close to the 1.3× threshold. So Phase 3 is worth starting if the target needs more than about 6 particles per cell outside the PIC region. GEM did not. Phase 3 is also where the open risks are: particles that cross the interface, and the net charge of each region.
 
 **The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It has not been tested at a spatial PIC interface.
 
@@ -397,8 +398,8 @@ The original PIC algorithm stays as it is, so treat this as a limit on where and
 
 - Run full PIC with the intended settings first. Use a mixed run only where that PIC run has acceptable heating.
 - Compare every mixed run with full PIC at the same settings. The PIC region must not heat more than it does in full PIC.
-- The existing comoving, upwinding, and smoothing options control the heating in these runs. **`#UPWINDE` cannot be used with a drifting fluid.** It makes the fluid grow by up to 0.04 per step, so the code refuses it. `#UPWINDB` is stable, with growth below 2e-7 per step, and is allowed. `#COMOVING`, `#SMOOTHE`, and `#SMOOTHJ` are refused because they are untested with fluids.
-- **The comoving frame together with `#UPWINDB` is enough to control the heating here.** Neither works alone, and `#UPWINDE` is not needed. Before Phase 3, make the fluid scheme work with `#COMOVING` and test its stability. Until then a mixed run cannot use the setting that controls the PIC heating.
+- The existing comoving, upwinding, and smoothing options control the heating in these runs. **`#UPWINDE` cannot be used with a drifting fluid.** It makes the fluid grow by up to 0.04 per step, so the code refuses it. `#UPWINDB` is stable, with growth below 2e-7 per step, and is allowed. `#UPWINDB` removes magnetic energy without heating the plasma, so the total energy is not conserved. `#COMOVING` is accepted and has no effect on the fluids. `#SMOOTHE` and `#SMOOTHJ` are refused because they are untested with fluids.
+- **The comoving frame together with `#UPWINDB` is enough to control the heating here.** Neither works alone, and `#UPWINDE` is not needed. The fluid current does not depend on the frame, so only the particles use the background field $-\mathbf U_0\times\mathbf B$. Fluid runs with and without `#COMOVING` agree bitwise.
 - Reducing the time step helps slowly. Heating was still about nine times the thermal energy at $\omega_{pe}h=1$.
 
 The prototype couples each fluid model to the original PIC algorithm, with each species split equally between the two in every cell. Heating is measured over 600 steps with $\omega_{pe}h=10$. The energy error comes from a separate 200-step wave test at rest.
@@ -413,7 +414,7 @@ At rest the coupling conserves energy to roundoff and adds no heating. In fast d
 
 **Conversion between models.** FLEKS already deposits density, momentum, and all six pressure components, so the PIC moments define a ten-moment state directly and a five-moment state through the trace. Bin particles at $\mathbf x^{n+1/2}-\tfrac h2\mathbf v^n$ so that positions and velocities are both at $t^n$. Compute this position for the conversion only and leave the stored one unchanged. In the other direction, draw velocities from a Gaussian with mean $\mathbf u$ and covariance $P/\rho$, that is $\mathbf v=\mathbf u+L\boldsymbol\xi$ with $LL^T=P/\rho$, and then advance positions by $\tfrac h2\mathbf v$. Section 5 gives the constraints on both. Ten to five moments keeps the trace, and five to ten starts from $P=pI$.
 
-**Untested.** A spatial PIC–fluid interface, exchange of particles, and the conversion rules above are designed but untested.
+**Tested.** The conversion rules and particles together with fluids in the same cells are implemented in FLEKS and tested in Phase 2 of Section 6. FLEKS moves the particles themselves to $t^n$, corrects their charge there, and then takes the moments. **Untested.** A spatial PIC–fluid interface in FLEKS and the exchange of particles.
 
 ### 2.9 Dissipation and positivity
 
@@ -854,6 +855,35 @@ GMRES takes about half of the fluid time, with 15 to 17 products in the first pa
 
 **What this means.** Let 10% of the particle work remain in PIC, and use the 3D ten-moment cost of 6.1 pairs. Against 64 particles per cell and species, the mixed run costs $0.1+0.9\times6.1/64=0.19$ of full PIC, about 5 times less. Reducing the upstream particles by a factor $\kappa$ costs $0.1+0.9/\kappa$. The mixed run reaches the 1.3× threshold below only for $\kappa\lesssim6$, that is if PIC needs more than about 10 particles per cell upstream. These numbers exclude interface work, load imbalance, and MPI scaling.
 
+**Study of reduced particles per cell.** GEM deck `gem_pic` with 128 × 64 cells of 0.2 $d_i$, $m_i/m_e=25$, $\theta=0.51$, a step of $0.02/\Omega_i$, no resampling, until $t=40/\Omega_i$. Cells within 2 $d_i$ of the midplane start with 64 particles per species and the others with the number in the table. 10 seeds each, 5 for 32. The criteria of Section 6 were fixed before the runs. The rate is the mean between 20% and 80% of the largest reconnected flux of the reference. Brackets are 95% intervals.
+
+| Upstream particles | Reconnection rate | Electron share of the heating | Both criteria | Energy lost at $t=40$ | Upstream $T_e/T_{e0}$ at $t=40$ |
+|---:|---:|---:|---|---:|---:|
+| 64 | reference | 0.308 | | 1.3% | 0.93 |
+| 32 | −1.4% [−4.2, 1.4] | −0.006 [−0.022, 0.009] | pass | 1.7% | 0.86 |
+| 16 | 0.3% [−2.6, 3.1] | −0.003 [−0.012, 0.007] | pass | 2.2% | 0.74 |
+| 12 | 1.9% [−0.8, 4.7] | −0.012 [−0.022, −0.002] | pass | 2.6% | 0.69 |
+| 6 | 0.8% [−2.2, 3.8] | −0.020 [−0.031, −0.010] | pass | 3.5% | 0.52 |
+
+With 5 seeds the rate of 16, 12, and 6 was undecided, so seeds were added as planned. The last two columns use the first 5 seeds. They did not enter the criteria, but they show the cost of few particles: the damping of $\theta=0.51$ acts on the noise and cools the electrons. In 3 runs each with $\theta=0.5$ the energy is constant, and the electrons gain 0.085 with 16 upstream particles against 0.087 with 64.
+
+**Measured cost per cell.** Same grid and step, double current sheet with 128² cells, one core, the particle number equal in all cells.
+
+| | Five moments | Ten | PIC, 1 | 6 | 12 | 16 | 32 | 64 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| µs per cell and step | 2.1 | 3.5 | 4.0 | 6.8 | 10.1 | 12.1 | 17.6 | 27.9 |
+
+PIC has a fixed cost per cell, so few particles save less than the estimate above assumes. With these costs, the mixed run is 1.3× faster than PIC with fewer upstream particles only if PIC with 64 particles covers less than this share of the cells:
+
+| Upstream particles in the alternative | 6 | 12 | 16 | 32 |
+|---|---:|---:|---:|---:|
+| Five-moment fluid | 33% | 47% | 53% | 64% |
+| Ten-moment fluid | 21% | 40% | 47% | 61% |
+
+In the GEM run the closed field lines reach 1.6 $d_i$ from the midplane at $t=12$ and 3.8 $d_i$ at $t=40$. PIC in that region and 1 $d_i$ around it covers 22% of the box at the start, 75% at the end, and 55% on average. The mixed run then gains 1.13× (five moments) or 1.09× (ten) over 6 particles, without interface work, load imbalance, and MPI. A larger box or a PIC region that covers only the electron diffusion region changes this, but the accuracy of such a small region is unknown.
+
+**Limits of the study.** One 2D problem without upstream drift, at one resolution and mass ratio. Integral quantities only. Costs in 3D and on the target hardware were not measured this way.
+
 The rest of this section is the original estimate.
 
 Let $P,F,O$ be the fractions of baseline PIC step time spent on particles, fields, and other work. Let $f$ be the remaining fraction of particle work, $r$ the cost of all field solves relative to one baseline solve including preconditioning and warm starts, and $D$ the extra fluid, interface, GL, and communication cost normalized by the baseline step time. Estimate wall-clock speedup as
@@ -1012,7 +1042,7 @@ For each face, compare the signed crossing charge, the time integral of the face
 
 Switch at synchronized step boundaries. For PIC-to-fluid conversion, sum macroparticle mass, momentum, and kinetic energy by species. Subtract bulk motion to obtain $P$ for ten moments, or the scalar pressure from its trace for five. Save grid charge and nodal current before and after conversion. Binning by particle location preserves totals but may change cloud-in-cell (CIC) charge. Track shape-function contributions across blocks and compare conservative remapping with local constrained projection.
 
-For fluid-to-PIC conversion, stratify positions, draw paired velocity samples, subtract the sample mean, and transform the covariance to match $pI/\rho$ or $P/\rho$ before adding the bulk velocity. Require full-rank sample covariance in each cell. Verify positive weights, kinetic energy, and discrete charge. Defer and log switches that cannot meet all constraints. Repeated conversion discards higher moments even if a single transfer conserves global totals.
+For fluid-to-PIC conversion, stratify positions, draw paired velocity samples, subtract the sample mean, and transform the covariance to match $pI/\rho$ or $P/\rho$ before adding the bulk velocity. Require full-rank sample covariance in each cell. Verify positive weights, kinetic energy, and discrete charge. FLEKS does this for whole species in the full domain (Phase 2 in Section 6): the moments use the CIC weights of the charge density, so the conversion keeps the charge of every cell, and a correction of the positions replaces the local projection. Defer and log switches that cannot meet all constraints. Repeated conversion discards higher moments even if a single transfer conserves global totals.
 
 ### 5.3 Calibrating the switching criteria
 
@@ -1034,7 +1064,7 @@ Require several consecutive windows below a stricter threshold before leaving PI
 
 ### Phase 0C — Profile full PIC and alternatives first (partly done)
 
-**Done.** Serial GEM profiles on a laptop (Section 3.5). **Open.** The particle-count study, the target hardware and MPI layout, and a production deck. The particle-count study decides whether Phase 2 is worth starting.
+**Done.** Serial GEM profiles and the particle-count study on a laptop (Section 3.5). **Open.** The target hardware and MPI layout, and a production deck. The target is 20% PIC with 100 particles per cell and species. The cost of 100 particles is extrapolated from 64.
 
 Profile a representative 2D or 3D case on the intended MPI layout. Separate particle push, moment deposition, matrix assembly and reduction, GMRES setup and iterations, GL correction, redistribution, and communication. Avoid double-counting nested timers. Record the slowest rank, memory high-water marks, and wall time per unit simulated time.
 
@@ -1135,11 +1165,51 @@ Repository tests are in [tests/basic/moment_fluid](../../tests/basic/moment_flui
 
 ### Phase 2 — Static mixed response, charge correction, and conversion
 
-Separate the following tests before any physical particle exchange. Run each with five and with ten moments.
+**Done.** Tests 1 and 2 are in [check_interface.py](check_interface.py), a NumPy prototype with a fixed mask that runs in seconds. Test 3 and the mixed species are in FLEKS, in the decks `mixed5`, `mixed10`, `convert`, and `convert10`.
+
+    python3 docs/plans/check_interface.py
+
+The plan was to separate the following tests before any physical particle exchange, each with five and with ten moments. The response to $E$ depends only on density and $B$, so tests 1 and 2 are the same for both.
 
 1. **Frozen response.** Apply prescribed field modes to a homogeneous state across a fixed mask. Measure $\hat J$, $ME$, and work against the pure PIC and pure fluid responses in Section 3.4. Repeat with varying particles per cell and mask positions to separate sampling noise from stencil mismatch.
 2. **Static GL solve.** Prescribe globally neutral charge errors without advancing time. Include opposite regional means, disconnected patches, nearly empty cells, and errors concentrated at the interface. Measure null-space dimension, symmetry defect, singular values and conditioning on the solvable subspace, residual reduction, and particle clamps. Verify charge by redeposition and track changes in mass, momentum, and energy. Resolve unexplained null modes or incompatible regional means before enabling crossings.
 3. **Conversion.** Test periodic PIC → fluid → PIC round trips both with and without time advancement. Run a separate mixed-species case throughout the domain to isolate matrix addition. Initially require double-precision conversion errors in global mass, momentum, and energy below $10^{-11}$ times characteristic scales. Compare charge and electrostatic transients against unswitched PIC runs with multiple random seeds.
+
+**Results.**
+
+| Test | Result |
+|---|---|
+| 1. Uniform $E$ across the interface | Same current as in pure PIC and pure fluid, to roundoff |
+| 1. Work and symmetry of the mixed matrix | Both to roundoff. The energy drifts by 2e-13 in 1,000 steps with fixed positions |
+| 1. Mismatch of the two responses, whistler and ion cyclotron waves | Reflects 0.12% at 26 cells per wavelength and 1.4% at 8. The limit is 2% |
+| 1. The same for light waves without $\mathbf B$ | 0.25% for an electron inertial length of 3 cells, 2.8% for 1 cell, 18% for 0.3 cells. Light waves are not resolved there |
+| 1. Particle noise with 100 per cell | Scatters about 1.2% at 26 cells per wavelength in PIC and in the mixed run, ten times the mismatch |
+| 2. Moving only the particles | Removes any charge error in the PIC cells (1e-9 in three iterations, no clamps). It cannot remove an error in the fluid or the net charge of a region: 73% to 94% remains |
+| 2. Moving also the fluid, nothing through the interface | Removes all errors. One null mode, condition number 90, shifts below 0.04 cells, density changes below 3% |
+| 3. Every change of mass, momentum, and energy | Below 4e-15, also for 10 round trips without time steps, for five, six, and ten moments |
+| 3. Charge density after a change | Error below 1e-13 |
+| 3. Position and pressure tensor in a drift of 0.25 cells per step | A third of a half step after 40 steps, mostly the dispersion of the fluid. Pressure within 1%, the particle noise |
+| Mixed species, 200 steps | Energy to 1e-11 of the thermal energy, mass to 1e-14. The same with adaptive steps |
+| Restart of a mixed run, change after a restart | Same as without a restart |
+| Pure PIC against the code before this project | Bitwise identical for 188 test decks. 2 more stop in both |
+
+**Electrostatic noise after a round trip.** Uniform plasma, 100 particles per cell, 8 seeds, energy of $E$ over the thermal energy in steps 151 to 200:
+
+| Run | $10^4\,W_E/W_{th}$ |
+|---|---:|
+| PIC, evenly spread particles at the start | 17.4 ± 0.2 |
+| PIC, random positions at the start | 25.7 |
+| PIC, fluid, and PIC again at the same time | 21.5 ± 0.3 |
+| PIC, fluid for 50 steps, PIC | 18.4 ± 0.2 |
+| The same for the electrons only, without fluid steps | 21.3 ± 0.2 |
+
+A change does not start plasma oscillations beyond the noise of random particles. The energy of the electrons changes by less than 0.06% of the thermal energy. The noise is higher than in the unswitched run because that run keeps the memory of its evenly spread start. It still is at step 800.
+
+**What Phase 3 has to solve.** With the particle correction alone, a fluid region keeps its charge error forever, and the net charge of a PIC region cannot be corrected. So the exchange must carry charge exactly as Ampère's law does, or the correction must move the fluid as well.
+
+**Problems found.** Copies of the same node in two boxes differed by roundoff in a mixed run, and the fluid mass drifted exponentially. The new $E$ is now made equal on shared nodes. The drift was visible after 30 steps at 1e-10.
+
+**Limits.** Particles require species with a charge of 1 or −1. New particles need an even number of at least 6 per cell. A fluid cannot change its number of moments. Heat flux and all higher moments are lost.
 
 ### Phase 3 — Particle exchange across fixed interfaces
 
