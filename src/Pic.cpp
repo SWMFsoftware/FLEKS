@@ -3317,7 +3317,7 @@ void Pic::update_U0_E0() {
       MultiFab crseOfFine(
           coarsen_box_array(mf[iLev].boxArray(), refRatio(iLev - 1)),
           mf[iLev].DistributionMap(), nDim3, 0);
-      average_down_nodal(mf[iLev], crseOfFine, refRatio(iLev - 1));
+      average_down_nodal(mf[iLev], crseOfFine, refRatio(iLev - 1), 0, true);
 
       MultiFab fromFine(crse.boxArray(), crse.DistributionMap(), nDim3, 0);
       fromFine.setVal(0.0);

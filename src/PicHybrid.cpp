@@ -2977,7 +2977,7 @@ void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
     MultiFab crseOfFine(
         coarsen_box_array(nodeEmf[iLev].boxArray(), refRatio(iLev - 1)),
         nodeEmf[iLev].DistributionMap(), nDim3, 0);
-    average_down_nodal(nodeEmf[iLev], crseOfFine, refRatio(iLev - 1));
+    average_down_nodal(nodeEmf[iLev], crseOfFine, refRatio(iLev - 1), 0, true);
     MultiFab fromFine(crse.boxArray(), crse.DistributionMap(), nDim3, 0);
     fromFine.setVal(0.0);
     fromFine.ParallelCopy(crseOfFine, 0, 0, nDim3, IntVect(0), IntVect(0),

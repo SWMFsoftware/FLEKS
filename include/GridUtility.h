@@ -926,7 +926,9 @@ void sum_fine_to_coarse_lev_bny_node(
   // side without the fine contribution.
   amrex::FabArray<FAB> cfine(coarsen_box_array(f.boxArray(), ratio),
                              f.DistributionMap(), nComp, 0);
-  amrex::average_down_nodal(f, cfine, ratio);
+  // coarsen_box_array() preserves box order and DistributionMap, so direct
+  // MFIter averaging is safe even though uniqify() breaks SameRefs().
+  amrex::average_down_nodal(f, cfine, ratio, 0, true);
   ctmp.ParallelCopy(cfine, 0, 0, nComp, amrex::IntVect(0), amrex::IntVect(0),
                     period);
 
