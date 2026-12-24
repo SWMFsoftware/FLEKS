@@ -31,7 +31,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | 1, full-domain fluid | Implemented and tested on CPUs |
 | Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
 | 2, mixed response, charge correction, conversion | Done for whole species in all cells in FLEKS, and for fixed regions in a 2D prototype without particle exchange (Section 6) |
-| 3, particle exchange across fixed interfaces | Not started |
+| 3, particle exchange across fixed interfaces | Works in a prototype in one dimension, with one exchange step in 2D (Section 6). Not started in FLEKS |
 
 **Where it is documented.**
 
@@ -43,9 +43,9 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | Problems found in review and their fixes | Phase 1 in Section 6 |
 | Regression tests | [moment_fluid](../../tests/basic/moment_fluid/README.md) and [restart](../../tests/basic/restart/README.md) |
 
-**Baseline and next step.** Production PIC runs start with about 100 particles per cell and species everywhere, so this is the baseline for the speedup. PIC with fewer particles upstream is not an alternative in practice. The target is a problem where PIC covers 20% of the cells. With the 2D costs of Section 3.5, extrapolated from 64 to 100 particles, and before interface work, load imbalance, and MPI, a mixed run is then about 4.1× (five moments) or 3.7× (ten) faster. This is well above the 1.3× threshold, so the cost no longer speaks against Phase 3. Its open risks are particles that cross the interface and the net charge of each region.
+**Baseline and next step.** Production PIC runs start with about 100 particles per cell and species everywhere, so this is the baseline for the speedup. PIC with fewer particles upstream is not an alternative in practice. The target is a problem where PIC covers 20% of the cells. With the 2D costs of Section 3.5, extrapolated from 64 to 100 particles, and before interface work, load imbalance, and MPI, a mixed run is then about 4.1× (five moments) or 3.7× (ten) faster. This is well above the 1.3× threshold, so the cost no longer speaks against Phase 3. The two main risks, particles that cross the interface and the net charge of each region, are solved in a prototype (Phase 3 in Section 6). The next step is a fixed PIC region in FLEKS.
 
-**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It has not been tested at a spatial PIC interface.
+**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It also works next to a PIC region in the prototype of Phase 3.
 
 **Known limit of mixed runs.** The original PIC algorithm heats a plasma that drifts quickly across a magnetic field when the time step is large. A mixed run inherits this heating in its PIC regions. Section 2.8 gives the measurements and explains how to choose the operating range. PIC itself stays unchanged.
 
@@ -1016,6 +1016,8 @@ Test corrections in this order.
 
 ### 5.1 Fixed interfaces
 
+**Replaced in part.** The prototype of Phase 3 uses a simpler rule than the midpoint ownership below: the stored half-step position decides who owns a particle, and the mass flux through the interface is the one in Ampère's law. Section 6 describes it. The original proposal stays here for its tests and open questions.
+
 Freeze the mode mask before permitting any crossings. This separates the susceptibility and GL operator tests in Phase 2 from errors introduced by particle transfer. Once those tests pass, use midpoint ownership because the material that receives the electromagnetic impulse must also supply the current used for field work.
 
 Start with two planar interfaces in a periodic domain. Test transport without fields before enabling electromagnetic forces. Keep the original particle mover, with stored positions at $t^{n+1/2}$. To classify crossings, compute the integer-time position $\mathbf x^{n+1}=\mathbf x^{n+1/2}+\tfrac h2\mathbf v^{n+1}$ separately and never store it in the particle. Adapt the fluid side of the exchange to these time levels. Particles that stay in PIC must follow the same trajectories as with the original mover. Recheck this with GL correction, injection, resampling, variable steps, and restarts.
@@ -1205,7 +1207,7 @@ The plan was to separate the following tests before any physical particle exchan
 
 A change does not start plasma oscillations beyond the noise of random particles. The energy of the electrons changes by less than 0.06% of the thermal energy. The noise is higher than in the unswitched run because that run keeps the memory of its evenly spread start. It still is at step 800.
 
-**What Phase 3 has to solve.** With the particle correction alone, a fluid region keeps its charge error forever, and the net charge of a PIC region cannot be corrected. So the exchange must carry charge exactly as Ampère's law does, or the correction must move the fluid as well.
+**What Phase 3 has to solve.** (Solved in the prototype, see Phase 3.) With the particle correction alone, a fluid region keeps its charge error forever, and the net charge of a PIC region cannot be corrected. So the exchange must carry charge exactly as Ampère's law does, or the correction must move the fluid as well.
 
 **Problems found.** Copies of the same node in two boxes differed by roundoff in a mixed run, and the fluid mass drifted exponentially. The new $E$ is now made equal on shared nodes. The drift was visible after 30 steps at 1e-10.
 
@@ -1213,7 +1215,56 @@ A change does not start plasma oscillations beyond the noise of random particles
 
 ### Phase 3 — Particle exchange across fixed interfaces
 
-Start without fields, then test a uniform thermal plasma, normal drift, strong tangential fields, and waves incident from both sides. Require at least 1,000 steps without persistent depletion, interface charge layers, or heating outside the baseline statistical range. Separate physical dispersion mismatch from numerical reflection. Where the models agree on dispersion, target reflected amplitudes below 2% of incident amplitudes. Check convergence with particles per cell, mesh spacing, step size, and buffer width. Require the half-space and return-trajectory tests in Section 5.1 to meet the target transport error budget. If strong-field memory loss dominates, widen the PIC region and re-evaluate the cost. Finish with a fixed-interface GEM comparison against full PIC with about 100 particles per cell and species. Require the scientific targets above, a measured wall-time benefit over that run, and lower peak memory than full PIC before proposing dynamic switching.
+**State.** Step 1, the prototype [check_crossing.py](check_crossing.py), is done. Step 2 is a fixed PIC region in FLEKS, and step 3 the GEM comparison. The prototype has one dimension, three velocity components, two interfaces in a periodic domain, and 100 particles per cell and species. It takes about 3 minutes.
+
+    python3 docs/plans/check_crossing.py
+
+**Algorithm.** The mover, the deposition, and the field solve of PIC are unchanged. A cell is either PIC or fluid.
+
+1. The particles of each PIC cell give their moments to the fluid arrays, as neighbors for the fluid fluxes. These cells carry no fluid current.
+2. One field solve includes the particles and the fluid cells.
+3. The original mover pushes the particles. A particle whose stored half-step position is in a fluid cell is removed there, before it can deposit.
+4. The mass flux of a species through the interface is its nodal current in Ampère's law, from the fluid cells and the particles. So the charge of the fluid itself follows $\nabla\cdot E$ exactly.
+5. The mass that enters PIC is this flux plus the mass that left. It enters as whole particles, drawn from the half-space flux $(v_n)_+f$ of the fluid cell with its full pressure tensor. The weights of the particles in the cell at the interface hold the remainder. A running balance pays it back with later particles.
+6. The fluid cell gains and loses exactly the momentum and energy of these particles, in place of its own flux.
+7. The existing correction of Gauss's law shifts particles. The charge that crossed must also be added to the stored old charge, because the correction uses $0.51\,\rho^{n+1/2}+0.49\,\rho^{n-1/2}$.
+8. The four fluid cells next to PIC use 30% of upwind dissipation, based on the mean flow through them. Without it a zigzag from cell to cell grows in a flow through the interface. At rest it nearly vanishes.
+
+**Results.** Fluids with five and ten moments. Temperatures are relative to the start, and $n$ is the electron density in the PIC cells.
+
+| Test | Result |
+|---|---|
+| Mass of each species, total energy | Errors below 1e-15 and 1e-12 in all runs |
+| Charge in 2D, corners and two patches, one step | Fluid cells exact to 2e-16, net error of each patch 3e-15. Particle shifts remove the rest |
+| At rest, $\omega_{pe}h$ = 1, 3, 10, 1,500 steps | Temperatures within 2% of full PIC, $n$ within 2% |
+| Drift across $\mathbf B$, and $\omega_{ce}h$ = 2 | Within 2% |
+| Flow through the interface, $U$ = 0.03 to 0.3 cells per step, $v_{te}$ = 0.3 | Within 3%, except the electrons at $U$ = 0.3: they stay cold (1.00) while full PIC heats them to 1.05 |
+| The same with $v_{te}$ = 0.1, $U$ = 0.03 | 0.99, full PIC 1.08 |
+| $v_{te}$ = 0.1, $U$ = 0.1, scratch run | Heats to 1.5. Full PIC heats to 5.7, its known limit (Section 2.8) |
+| Gyration radius of 2 cells | With six seeds, $T_e$ is 2% (five moments) and 3% (ten) below full PIC. $T_{e\parallel}$ is 1.01 and 1.06 ± 0.02, full PIC 1.03 |
+| $P_\perp=2P_\parallel$ in an oblique field, ten moments, 500 steps | $T_e$ within 2%, but $T_{e\parallel}$ is 0.68 in the PIC cells and 0.82 in full PIC, which relaxes faster. The fluid has 0.62 |
+| Whistler, 26 cells per wavelength, scratch run | Reflects 0.2% ± 0.2% from the fluid side and 0.6% ± 0.6% from the PIC side. The limit is 2% |
+| Compressional wave across $\mathbf B$, scratch run | Adds 0.5% ± 0.2% from the fluid side. From the PIC side 1.6% ± 1.5%, which does not settle the 2% limit |
+
+**Slow drift at rest.** After 5,000 steps with three seeds, the density in the PIC cells is 1.6% (five moments) and 2.0% (ten) too high, and the ions there are 2% colder than in full PIC. Earlier versions of the prototype, without dissipation or with little, reached 4% to 5% for the ions after 6,000 steps. The pressure stays balanced. The density error falls with more particles per cell: in such a version about 3% with 25 and 1% with 100 after 2,500 steps. The cause is a slow exchange of energy driven by the particle noise. It is not understood in detail. The PIC region of the test has only 12 cells, so this is close to the worst case.
+
+**Is the flux of Ampère's law needed?** With the plain fluid flux at the interface instead, the fluid cell there gets a charge error of about 1e-2 in each step. The test at rest still gives the same temperatures, because the clouds of the nearest particles reach into this cell. Their own charge there is noisy by about the same amount, and the existing correction removes both. The net charge of a region stays right as long as both sides use the same flux. So this flux keeps the error of the fluid at roundoff, but it is not strictly necessary in one dimension.
+
+**Problems found.**
+
+- Constant dissipation next to the interface turned the particle noise into heat. The electrons there reached 1.4 times their temperature with 25 particles per cell. It now follows the mean flow.
+- Mass that was too small for a particle first went to the weights for good. The weights then spread by 15% to 80%. The running balance keeps the spread near 1%.
+- If the plasma leaves PIC faster than three thermal speeds, nearly nothing should come back. There the injected mass is limited to three times the physical flux, or the noise returns as a hot tail. The weights take the rest for good.
+
+**Open before or during step 2.**
+
+- Two and three dimensions have been tested for the charge only, not for momentum, energy, or long runs.
+- Ion cyclotron waves have not been run.
+- The prototype has no shock dissipation. A compressional wave with an amplitude of 40% of $B_0$ made a fluid cell fail.
+- Mesh spacing and the width of the dissipative strip have not been varied.
+- The return of particles within a gyroperiod has been tested through temperatures only, not through return times or the correlation of velocities.
+
+**Requirements for steps 2 and 3.** Test a uniform thermal plasma, normal drift, strong tangential fields, and waves incident from both sides. Require at least 1,000 steps without persistent depletion, interface charge layers, or heating outside the baseline statistical range. Separate physical dispersion mismatch from numerical reflection. Where the models agree on dispersion, target reflected amplitudes below 2% of incident amplitudes. Check convergence with particles per cell, mesh spacing, step size, and buffer width. Require the half-space and return-trajectory tests in Section 5.1 to meet the target transport error budget. If strong-field memory loss dominates, widen the PIC region and re-evaluate the cost. Finish with a fixed-interface GEM comparison against full PIC with about 100 particles per cell and species. Require the scientific targets above, a measured wall-time benefit over that run, and lower peak memory than full PIC before proposing dynamic switching.
 
 ### Future proposal, Phase 4 — Moving and adaptive interfaces
 
