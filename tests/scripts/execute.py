@@ -576,6 +576,7 @@ def _check_or_stage_references(
             count_atol=case.count_atol,
             count_rtol=case.count_rtol,
             col_atol=case.col_atol,
+            col_rtol=case.col_rtol,
             cap_steps=cap_steps,
         )
         if not ok:
@@ -1175,6 +1176,7 @@ def verify_capped_candidate(
                 count_atol=case.count_atol,
                 count_rtol=case.count_rtol,
                 col_atol=case.col_atol,
+                col_rtol=case.col_rtol,
                 cap_steps=cap_steps,
             )
             if not ok:

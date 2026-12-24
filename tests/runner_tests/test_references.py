@@ -327,6 +327,54 @@ class TestScaledComparisonBounds(unittest.TestCase):
                 col_atol={"nStep": 1},
             )
 
+    def test_col_rtol_scopes_relative_tolerance_to_named_column(self):
+        cols = ["time", "nStep", "Etot", "Ee", "Epart"]
+        ref = {
+            "time": "1.0",
+            "nStep": "10",
+            "Etot": "1.0e-3",
+            "Ee": "1.0e-6",
+            "Epart": "9.99e-4",
+        }
+        col_rtol = {"Ee": 0.25}
+
+        # Drift inside Ee col_rtol passes while Etot/Epart remain tight under base rtol
+        ok_ee, _, _ = logs.compare_reference(
+            "langmuir.explicit_mag", 2, "full", "pic", cols, ref, cols,
+            dict(ref, Ee="1.2e-6"), rtol=1e-3, col_rtol=col_rtol,
+        )
+        self.assertTrue(ok_ee)
+
+        # Zeroing Ee must still FAIL under col_rtol (relative error is 1.0 > 0.25)
+        ok_zero, msg_zero, _ = logs.compare_reference(
+            "langmuir.explicit_mag", 2, "full", "pic", cols, ref, cols,
+            dict(ref, Ee="0.0"), rtol=1e-3, col_rtol=col_rtol,
+        )
+        self.assertFalse(ok_zero)
+        self.assertIn("Ee", msg_zero)
+
+        # Drift on Epart beyond base rtol must still FAIL
+        ok_ep, msg_ep, _ = logs.compare_reference(
+            "langmuir.explicit_mag", 2, "full", "pic", cols, ref, cols,
+            dict(ref, Epart="1.05e-3"), rtol=1e-3, col_rtol=col_rtol,
+        )
+        self.assertFalse(ok_ep)
+        self.assertIn("Epart", msg_ep)
+
+        # Invalid col_rtol specs raise RefError
+        for bad in (
+            {"nStep": 1},
+            {"Ee": -0.1},
+            {"Ee": True},
+            {"Ee": float("nan")},
+            0.1,
+        ):
+            with self.assertRaises(logs.RefError):
+                logs.compare_reference(
+                    "demo.full", 2, "full", "pic", cols, ref, cols, ref,
+                    col_rtol=bad,
+                )
+
 
 class TestAtomicUpdateAndFlags(unittest.TestCase):
     def test_update_preserves_unrelated_refs_and_is_idempotent(self):

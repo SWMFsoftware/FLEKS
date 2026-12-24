@@ -10,9 +10,17 @@ description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the
 
 [cases.fadeev_hybrid_long]
 description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the HYBRID"
+# 6000-step hybrid reconnection benchmark: cross-platform libm/resampling
+# drift (~1.3e-5 on Ee, ~1.4e-6 on Eb, ~9e-5 on counts).
+rtol = 5e-5
+count_rtol = 5e-4
 
 [cases.fadeev_pic]
 description = "Magnetic reconnection (Fadeev current-sheet equilibrium) with the FULL PIC"
+# Full-PIC Fadeev reconnection (EFieldTol = 1e-6, resampling): cross-platform
+# libm/GMRES/resampling drift (~3.0e-4 on Ee, ~1.5e-4 on Epart1, ~6.4e-4 on counts).
+rtol = 1.5e-3
+count_rtol = 3e-3
 
 [cases.forcefree_hybrid]
 description = "Magnetic reconnection from a force-free current sheet (Le et al. 2016)"
@@ -28,3 +36,8 @@ description = "Classic GEM Challenge magnetic reconnection benchmark (Birn et al
 
 [cases.gem_pic]
 description = "Classic GEM Challenge magnetic reconnection benchmark (Birn et al. 2001)"
+# Full-PIC GEM reconnection (EFieldTol = 1e-6, resampling): cross-platform
+# libm/GMRES/resampling drift (~3.3e-4 on Epart1, ~4.3e-3 on Ee, ~5.8e-4 on counts).
+rtol = 1.5e-3
+col_rtol = { Ee = 2e-2 }
+count_rtol = 3e-3

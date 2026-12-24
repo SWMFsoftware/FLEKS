@@ -504,6 +504,36 @@ class TestCatalogAndCLI(unittest.TestCase):
                 with self.assertRaises(sel.CatalogError):
                     sel.load_family_spec(fam, "demo")
 
+    def test_col_rtol_manifest_validation(self):
+        from tests.scripts import selection as sel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fam = os.path.join(tmp, "demo")
+            os.makedirs(fam)
+            with open(os.path.join(fam, "PARAM.in"), "w") as f:
+                f.write("#NCELL\n4 nCellX\n4 nCellY\n1 nCellZ\n")
+            with open(os.path.join(fam, "test.toml"), "w") as f:
+                f.write(
+                    'group = "basic"\n'
+                    "[cases.full]\n"
+                    'description = "ok"\n'
+                    "col_rtol = { Ee = 0.25 }\n"
+                )
+            spec = sel.load_family_spec(fam, "demo")
+            self.assertEqual(spec.cases[0].col_rtol, {"Ee": 0.25})
+
+            for bad_body in (
+                'col_rtol = { nStep = 1 }\n',
+                'col_rtol = { Ee = -0.1 }\n',
+                'col_rtol = { Ee = true }\n',
+                'col_rtol = { Ee = nan }\n',
+                "col_rtol = 0.25\n",
+            ):
+                with open(os.path.join(fam, "test.toml"), "w") as f:
+                    f.write('group = "basic"\n[cases.full]\ndescription = "bad"\n' + bad_body)
+                with self.assertRaises(sel.CatalogError):
+                    sel.load_family_spec(fam, "demo")
+
 
 class TestBuildDimAndProbeArgs(unittest.TestCase):
     @staticmethod
