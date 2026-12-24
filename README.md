@@ -7,7 +7,7 @@ It natively serves as the **PC** (Particle-in-Cell) and **PT** (Particle Tracker
 ## Primary Capabilities
 - **Implicit PIC:** Semi-implicit $\theta$-scheme solvers leveraging AMReX GMRES and heavily optimized particle-push boundaries.
 - **Hybrid PIC:** Kinetic ions + massless fluid electrons via a generalized Ohm's law, with an explicit RK4/SSPRK3 Faraday advance (see `doc/Algorithm.tex`).
-- **Moment Fluids:** Five-, six- or ten-moment electron and ion fluids in place of particles, coupled to the implicit Maxwell solver with `#MOMENTFLUID` (periodic, uniform grids; see `doc/Algorithm.tex`).
+- **Moment Fluids:** Five-, six- or ten-moment electron and ion fluids in place of particles, coupled to the implicit Maxwell solver with `#MOMENTFLUID` (periodic, uniform grids; see `doc/Algorithm.tex`). `#PICREGION` keeps particles in a fixed region.
 - **Particle Tracking:** Massively parallel test particle tracking in turbulent MHD and PIC electromagnetic fields.
 - **MHD-AEPIC:** True bi-directional coupling between global space weather MHD states and sub-grid PIC regimes.
 - **Adaptive Tracing:** Utilizes AMReX regridding and dynamic load balancing.

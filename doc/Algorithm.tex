@@ -919,6 +919,27 @@ A species can change at the start of a session, when $\mathbf{E}^n$ and $\mathbf
 \end{itemize}
 Both directions conserve mass, momentum and energy of each species to roundoff, because the weights add up to one and the shifts do not change velocities. The error of Gauss's law after the change is at roundoff except for a net charge of the whole domain, which no shift can remove. The new particles have no heat flux and no higher moments.
 
+\subsection{A fixed PIC region inside the fluids}
+
+With \texttt{\#PICREGION} all species are particles in the cells of a fixed region and fluids in the other cells. The particle scheme inside is the one of Section~\ref{sec:full_pic}. A particle belongs to the cell of its stored position $\mathbf{x}^{n+1/2}$. One step is:
+\begin{enumerate}
+  \item The particles of each PIC cell give their density, velocity and pressure to the fluid arrays. The fluid uses them only as neighbors in its stencils: these cells have no fluid current and no fluid response.
+  \item One set of passes solves the field equation with the particles and the fluid cells.
+  \item The original mover pushes the particles. A particle that ends in a fluid cell is removed. Its mass, momentum and energy go to the fluid cell at the last face of the region on its straight path.
+  \item The mass flux of a species on a node at the interface is its flux in Amp\`ere's law,
+\begin{equation}
+\mathbf{M}_g = \frac{1}{2^D}\sum_{\text{fluid cells}}\mathbf{M}_c + \frac1V\sum_p m_p W_{pg}\bar{\mathbf{v}}_p,
+\end{equation}
+  where $\bar{\mathbf{v}}_p$ is the velocity of the particle in the implicit current. The mass that enters through a face of area $A$ is $h A\,\mathbf{n}\cdot\langle\mathbf{M}_g\rangle$, averaged over the corners of the face, plus the mass of the particles that left through this face.
+  \item This mass enters as particles with the weight of the fluid cell divided by the number of particles per cell in \texttt{\#PARTICLES}. Their velocities follow $v_n f(\mathbf{v})$ for $v_n > 0$, where $f$ is the normal distribution with the density, velocity and pressure tensor of the fluid cell. The points are quasi-random. The weights of the particles in the PIC cell take the remainder, and later particles pay it back.
+  \item The fluid step is finished. Its momentum and energy fluxes between fluid cells and PIC cells are replaced by the momentum and energy of the particles that crossed.
+\end{enumerate}
+Mass, momentum exchange and energy are conserved to roundoff and the tolerance of the field solver. The fluid conserves its charge in every cell. The correction of Gauss's law shifts the particles only, and never out of the region. It uses the charge density $\rho_\theta\,\rho^{n+3/2} + (1-\rho_\theta)\,\rho^{n+1/2}$ of the particles, so the charge that crossed is also added to the old density.
+
+The four nodes next to the region have an additional diffusivity $0.15\,\Delta x\,|\bar u|$, where $\bar u$ is the mean flow around the node. Without it, a flow through the interface feeds a zigzag from cell to cell. If the fluid leaves the region faster than three thermal speeds, the entering mass is limited to three times the flux of $f$, and the weights take the rest.
+
+A particle that leaves the region does not come back after half a gyration. A new one enters instead. If a step takes many gyrations, this loss of memory feeds the electric field at the interface. For a plasma at rest and 4,000 steps, $\Omega_e h = 6$ is nearly stable and $\Omega_e h = 8$ is not, so $\Omega_e h$ should stay below 5.
+
 \section{Miscellaneous}
 \subsection{Calculate total pressure tensor from sub groups}
 Pressure tensor for each sub group is:

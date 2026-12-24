@@ -21,7 +21,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 ## Current status
 
-**Implemented.** FLEKS can replace the particles of some or all species by five-, six-, or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). Particles and fluids can share all cells, and a species can change from one to the other between sessions (Phase 2). The input command is `#MOMENTFLUID`, documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
+**Implemented.** FLEKS can replace the particles of some or all species by five-, six-, or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). Particles and fluids can share all cells, and a species can change from one to the other between sessions (Phase 2). With `#PICREGION`, all species are particles inside a fixed region and fluids outside (Phase 3, step 2). The commands are documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
 
 | Phase | State |
 |---|---|
@@ -31,21 +31,21 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | 1, full-domain fluid | Implemented and tested on CPUs |
 | Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
 | 2, mixed response, charge correction, conversion | Done for whole species in all cells in FLEKS, and for fixed regions in a 2D prototype without particle exchange (Section 6) |
-| 3, particle exchange across fixed interfaces | Works in a prototype in one dimension, with one exchange step in 2D (Section 6). Not started in FLEKS |
+| 3, particle exchange across fixed interfaces | Fixed regions work in FLEKS in 2D and 3D (Section 6). The GEM comparison is open |
 
 **Where it is documented.**
 
 | Content | Location |
 |---|---|
 | Algorithm as implemented | Section "Moment fluids" of [Algorithm.tex](../../doc/Algorithm.tex) |
-| Input parameters and limits | `#MOMENTFLUID` in [PARAM.XML](../../PARAM.XML) |
+| Input parameters and limits | `#MOMENTFLUID` and `#PICREGION` in [PARAM.XML](../../PARAM.XML) |
 | Derivation, prototype tests, results, open items | This plan |
 | Problems found in review and their fixes | Phase 1 in Section 6 |
 | Regression tests | [moment_fluid](../../tests/basic/moment_fluid/README.md) and [restart](../../tests/basic/restart/README.md) |
 
-**Baseline and next step.** Production PIC runs start with about 100 particles per cell and species everywhere, so this is the baseline for the speedup. PIC with fewer particles upstream is not an alternative in practice. The target is a problem where PIC covers 20% of the cells. With the 2D costs of Section 3.5, extrapolated from 64 to 100 particles, and before interface work, load imbalance, and MPI, a mixed run is then about 4.1× (five moments) or 3.7× (ten) faster. This is well above the 1.3× threshold, so the cost no longer speaks against Phase 3. The two main risks, particles that cross the interface and the net charge of each region, are solved in a prototype (Phase 3 in Section 6). The next step is a fixed PIC region in FLEKS.
+**Baseline and next step.** Production PIC runs start with about 100 particles per cell and species everywhere, so this is the baseline for the speedup. PIC with fewer particles upstream is not an alternative in practice. The target is a problem where PIC covers 20% of the cells. The costs of Section 3.5 gave an estimate of 4.1× (five moments) or 3.7× (ten) for such a run. **The first measurement in FLEKS gives 2.5× and 2.3×** on one core with 20.5% PIC, and 40% less memory (Phase 3 in Section 6). This is above the 1.3× threshold, but MPI load imbalance is not included. The next step is the GEM comparison with full PIC.
 
-**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It also works next to a PIC region in the prototype of Phase 3.
+**The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It also works next to a PIC region in the prototype and in FLEKS (Phase 3).
 
 **Known limit of mixed runs.** The original PIC algorithm heats a plasma that drifts quickly across a magnetic field when the time step is large. A mixed run inherits this heating in its PIC regions. Section 2.8 gives the measurements and explains how to choose the operating range. PIC itself stays unchanged.
 
@@ -1215,11 +1215,13 @@ A change does not start plasma oscillations beyond the noise of random particles
 
 ### Phase 3 — Particle exchange across fixed interfaces
 
-**State.** Step 1, the prototype [check_crossing.py](check_crossing.py), is done. Step 2 is a fixed PIC region in FLEKS, and step 3 the GEM comparison. The prototype has one dimension, three velocity components, two interfaces in a periodic domain, and 100 particles per cell and species. It takes about 3 minutes.
+**State.** Step 1, the prototype [check_crossing.py](check_crossing.py), is done. Step 2, a fixed PIC region in FLEKS, is implemented and tested on CPUs with the limits below. Step 3, the GEM comparison, has not started.
+
+**Step 1, prototype.** It has one dimension, three velocity components, two interfaces in a periodic domain, and 100 particles per cell and species. It takes about 3 minutes.
 
     python3 docs/plans/check_crossing.py
 
-**Algorithm.** The mover, the deposition, and the field solve of PIC are unchanged. A cell is either PIC or fluid.
+**Algorithm.** The mover, the deposition, and the time levels of PIC are unchanged. A cell is either PIC or fluid.
 
 1. The particles of each PIC cell give their moments to the fluid arrays, as neighbors for the fluid fluxes. These cells carry no fluid current.
 2. One field solve includes the particles and the fluid cells.
@@ -1230,7 +1232,7 @@ A change does not start plasma oscillations beyond the noise of random particles
 7. The existing correction of Gauss's law shifts particles. The charge that crossed must also be added to the stored old charge, because the correction uses $0.51\,\rho^{n+1/2}+0.49\,\rho^{n-1/2}$.
 8. The four fluid cells next to PIC use 30% of upwind dissipation, based on the mean flow through them. Without it a zigzag from cell to cell grows in a flow through the interface. At rest it nearly vanishes.
 
-**Results.** Fluids with five and ten moments. Temperatures are relative to the start, and $n$ is the electron density in the PIC cells.
+**Results of the prototype.** Fluids with five and ten moments. Temperatures are relative to the start, and $n$ is the electron density in the PIC cells.
 
 | Test | Result |
 |---|---|
@@ -1256,15 +1258,53 @@ A change does not start plasma oscillations beyond the noise of random particles
 - Mass that was too small for a particle first went to the weights for good. The weights then spread by 15% to 80%. The running balance keeps the spread near 1%.
 - If the plasma leaves PIC faster than three thermal speeds, nearly nothing should come back. There the injected mass is limited to three times the physical flux, or the noise returns as a hot tail. The weights take the rest for good.
 
-**Open before or during step 2.**
+**Step 2, FLEKS.** `#PICREGION` selects the cells with the shapes of `#REGION`. The region can have several parts and can cross periodic boundaries. It cannot change during a run. The algorithm is the one of the prototype, with these differences:
 
-- Two and three dimensions have been tested for the charge only, not for momentum, energy, or long runs.
-- Ion cyclotron waves have not been run.
-- The prototype has no shock dissipation. A compressional wave with an amplitude of 40% of $B_0$ made a fluid cell fail.
-- Mesh spacing and the width of the dissipative strip have not been varied.
+- The dissipation next to PIC acts on the faces 1 to 4 layers away from the region, with a coefficient of $0.3\cdot\tfrac12\Delta x\,|\bar u|$. It is zero on nodes that touch a PIC cell.
+- The correction of Gauss's law may not move a particle out of its cell, so it cannot carry particles across the interface.
+- The mass still owed to PIC is stored per face and written to the restart files.
+
+| Test in FLEKS, 100 particles per cell and species | Result |
+|---|---|
+| Mass of each species | Errors up to 5e-15, for 5, 6, and 10 moments, an L-shaped region, two boxes, a region across the periodic boundary, 3D, and 4 ranks |
+| Total energy in the same runs | 1e-13 to 1e-9 of the plasma energy |
+| 1, 2, and 4 ranks, 200 steps | Agree to about 1e-12 |
+| With load balancing | Same as without, to roundoff |
+| Flow along $\mathbf B$, 1,000 steps | Density 2.6% above full PIC. $T_e$ = 1.045, full PIC 1.163 |
+| Drift across $\mathbf B$, 1,000 steps | $T_e$ = 1.025 and $T_i$ = 1.14, full PIC 1.36 and 2.09, its known limit (Section 2.8) |
+| Ion acoustic wave, 1,000 steps | Within about 1% of full PIC |
+| At rest, $\Omega_e h$ = 6, 4,000 steps | Density within 0.2%, temperatures within 1% |
+| At rest, weaker fields, 2,000 steps | Density within 0.3%. $T_i$ is 2.6% lower in one case |
+| 3D with flow, 400 steps | Density 1.6% above full PIC. $T_e$ = 1.003, full PIC 1.13 |
+| Without a region, 205 decks | Output identical byte for byte to the code before step 2. Two more decks stop in both versions |
+| Deliberate errors in the code | The tests catch 13 of 14. The last one was in a line without effect, which was removed |
+
+In the runs with flow, full PIC itself heats, so the difference in temperature is not a measure of the error of the region.
+
+**First measurement of cost.** Uniform plasma with flow, 128×128 cells, 20 steps, one core of a laptop, two runs each. The time includes the start of the run.
+
+| Run | Time (s) | Speedup | Peak memory (MB) |
+|---|---:|---:|---:|
+| Full PIC | 14.0 | 1 | 707 |
+| 20.5% PIC, five moments | 5.6 | 2.5 | 423 |
+| 20.5% PIC, ten moments | 6.1 | 2.3 | 434 |
+| Five moments everywhere | 0.55 | 25 | 287 |
+
+The sum of its parts, 20.5% of full PIC plus the fluid run, would be 3.4 s, a speedup of 4.1. In the five-moment run, `RedistributeCPU` takes 0.6 s more than its share of the cells. The six field solves per step act on all cells and need more iterations with particles present (818 products with the matrix in place of 260). The rest has not been broken down, and none of this has been optimized. With 32×32 cells, 25% PIC, and 100 steps the speedup is 2.0. With MPI the region must be spread evenly over the ranks, which has not been measured.
+
+**Limit in strong fields.** At rest, the electric field at the edge of the region grows slowly if $\Omega_e h$ is too large. Over 4,000 steps, 6 is nearly stable, and 8 and 10 grow. FLEKS prints a warning above 5. The cause is not known.
+
+**Problem found with load balancing.** When the boxes move to other ranks, `distribute_FabArray` also copies ghost cells of the old net charge that were never filled over valid cells. The correction of Gauss's law then starts from a wrong charge. Runs with mixed species failed Gauss's law after a load balance. The ghost cells are now filled first, in runs with fluids only. Full PIC has the same flaw with a small effect: a residual of up to 1.6e-3 in Gauss's law in place of 1e-7, and about 1e-3 in the electric energy. It is unchanged, because this plan does not change PIC without a separate decision.
+
+**Open.**
+
+- Ion cyclotron waves have not been run, and wave reflection has been measured in the one-dimensional prototype only.
+- Shocks at the interface. A compressional wave with an amplitude of 40% of $B_0$ made a fluid cell fail in the prototype, which has no shock dissipation.
+- Convergence with mesh spacing, step size, and the width of the dissipative strip.
 - The return of particles within a gyroperiod has been tested through temperatures only, not through return times or the correlation of velocities.
+- Wall time with MPI and load balancing, and GPU builds.
 
-**Requirements for steps 2 and 3.** Test a uniform thermal plasma, normal drift, strong tangential fields, and waves incident from both sides. Require at least 1,000 steps without persistent depletion, interface charge layers, or heating outside the baseline statistical range. Separate physical dispersion mismatch from numerical reflection. Where the models agree on dispersion, target reflected amplitudes below 2% of incident amplitudes. Check convergence with particles per cell, mesh spacing, step size, and buffer width. Require the half-space and return-trajectory tests in Section 5.1 to meet the target transport error budget. If strong-field memory loss dominates, widen the PIC region and re-evaluate the cost. Finish with a fixed-interface GEM comparison against full PIC with about 100 particles per cell and species. Require the scientific targets above, a measured wall-time benefit over that run, and lower peak memory than full PIC before proposing dynamic switching.
+**Requirements for step 3.** Test a uniform thermal plasma, normal drift, strong tangential fields, and waves incident from both sides. Require at least 1,000 steps without persistent depletion, interface charge layers, or heating outside the baseline statistical range. Separate physical dispersion mismatch from numerical reflection. Where the models agree on dispersion, target reflected amplitudes below 2% of incident amplitudes. Check convergence with particles per cell, mesh spacing, step size, and buffer width. Require the half-space and return-trajectory tests in Section 5.1 to meet the target transport error budget. If strong-field memory loss dominates, widen the PIC region and re-evaluate the cost. Finish with a fixed-interface GEM comparison against full PIC with about 100 particles per cell and species. Require the scientific targets above, a measured wall-time benefit over that run, and lower peak memory than full PIC before proposing dynamic switching.
 
 ### Future proposal, Phase 4 — Moving and adaptive interfaces
 
@@ -1277,6 +1317,7 @@ Prioritize AMR, load balancing, nonlocal heat-flux closures, or independent spec
 ## 7. FLEKS integration points and references
 
 - [MomentFluid.h](../../include/MomentFluid.h) holds the fluid state and all fluid operators. [PicMomentFluid.cpp](../../src/PicMomentFluid.cpp) checks the input, runs the passes, and accepts the step. The fluid replaces the particle step in `Pic::update`, and the local response enters `update_E_M_dot_E`. Restart files add one fluid file per species.
+- [ParticlesInterface.cpp](../../src/ParticlesInterface.cpp) removes and injects particles at the edge of a fixed PIC region and gives the particle moments and fluxes to the fluid.
 
 - [Pic.cpp](../../src/Pic.cpp#L2217) multiplies `jHat` by inverse volume before reduction and uses a dedicated reduction for `nodeMM`. Verify both conventions with a known single-cell response. Remove particle dependencies such as `parts[0]` from fluid-only boundary handling. Provide fluid paths for time-step selection, output, and initialization. Prevent accumulation or repeated `SumBoundary` calls on previously reduced data across iterations.
 - Keep the existing matrix-vector product in [PicFieldSolver.cpp](../../src/PicFieldSolver.cpp#L514). Separate trial solves from committing the accepted state so iterations do not repeatedly advance B, apply smoothing, or overwrite old fields. [Algorithm.tex](../../doc/Algorithm.tex#L308) describes the additional divergence term.
