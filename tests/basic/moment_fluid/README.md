@@ -25,15 +25,26 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.mixed10` | Electrons as a ten-moment fluid and ions as particles | The same |
 | `PARAM.in.convert` | Five sessions: particles, ten moments, particles, only the electrons as a fluid, only the ions as a fluid | The same, and every change keeps mass, momentum and energy to 1e-11 and the charge density to 1e-9. The same in a rerun where a fluid takes no time step |
 | `PARAM.in.convert10` | Particles, ten- and six-moment fluids, particles, fluids in a drifting plasma with `p_perp = 4 p_par` | The phase of a density wave shows the positions to half of a half step. The parallel pressure and, for ten moments, the norm of the pressure tensor stay within 3% |
+| `PARAM.in.region` | Flow along B through a fixed PIC region (`#PICREGION`) with a reentrant corner, five-moment electrons and ten-moment ions outside | See below |
+| `PARAM.in.region_cross` | Drift across B through a PIC region at the periodic boundaries, ten-moment electrons and six-moment ions outside | See below |
+| `PARAM.in.region3d` | Flow along B through a box in 12 x 12 x 12 cells, only in 3D | See below |
+
+The decks with a PIC region check that the energy changes by less than 1e-9 of the
+plasma energy, and that the number of particles matches the region at the start and stays
+within -2% and +10%. Gauss's law must hold to 1% of the charge of a species where the
+particles reach, and to 1e-9 in the fluid beyond. The density and velocity of the uniform
+plasma must stay within 5% and the pressure within 10%, inside and outside the region. A
+rerun with another number of processes and with load balancing must give the same energies
+to 1e-10.
 
 Every case checks that total energy and the mass of each species are conserved
-and that a fluid species has no particles. NaN in a log or plot, a missing plot and a
+and, without a PIC region, that a fluid species has no particles. NaN in a log or plot, a missing plot and a
 rerun with an unexpected exit code fail the test. The frequency is fitted to the energy of the
 ambipolar electric field (`alfven6`: the magnetic field) in the log, which varies
 with twice the wave frequency.
 
 The restart of the fluid state is tested by `PARAM.in.momentfluid`,
-`PARAM.in.momentfluid6` and `PARAM.in.momentfluid_mixed` in `tests/basic/restart/`.
+`PARAM.in.momentfluid6`, `PARAM.in.momentfluid_mixed` and `PARAM.in.momentfluid_region` in `tests/basic/restart/`.
 
 ## Run
 

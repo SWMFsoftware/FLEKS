@@ -18,3 +18,6 @@ description = "Restart regression test (six-moment fluids, MOMENTFLUID)."
 
 [cases.momentfluid_mixed]
 description = "Restart regression test (electrons as particles, ions as a fluid)."
+
+[cases.momentfluid_region]
+description = "Restart regression test (moment fluids with a fixed PIC region)."

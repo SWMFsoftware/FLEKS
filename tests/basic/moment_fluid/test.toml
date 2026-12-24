@@ -62,3 +62,14 @@ smoke_3d = true
 [cases.convert10]
 description = "Position and pressure tensor when a drifting plasma changes its kind."
 smoke_3d = true
+
+[cases.region]
+description = "Flow through a fixed PIC region with a reentrant corner."
+smoke_3d = true
+
+[cases.region_cross]
+description = "Drift across B through a fixed PIC region at the periodic boundaries."
+
+[cases.region3d]
+description = "Flow through a fixed PIC region in three dimensions."
+dim = "3d"

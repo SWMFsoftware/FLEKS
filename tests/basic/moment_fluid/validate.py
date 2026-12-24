@@ -49,6 +49,10 @@ PARTICLES = {
 }
 
 
+# Decks with a fixed PIC region.
+REGIONS = ("region", "region_cross", "region3d")
+
+
 class CheckError(Exception):
     """A check failed. The message is the reason."""
 
@@ -89,7 +93,8 @@ def _read_plots():
         names = records[-n_var - 2].decode().lower().split()[n_dim:]
         fields = [np.frombuffer(r, "<f8") for r in records[-n_var:]]
         plots.append(dict(zip(names, fields)))
-        plots[-1]["x"] = np.frombuffer(records[-n_var - 1], "<f8")[: fields[0].size]
+        coords = np.frombuffer(records[-n_var - 1], "<f8").reshape(n_dim, -1)
+        plots[-1]["x"], plots[-1]["y"] = coords[0], coords[1]
     n_plot = max(_deck_values("MaxIter")) // max(_deck_values("dn")) + 1
     if len(plots) != n_plot:
         raise CheckError(f"{len(plots)} plots instead of {n_plot}")
@@ -423,6 +428,89 @@ def _check_particles(case, rows, text):
     return True, text
 
 
+def _in_region(deck, *point):
+    """True for the points inside the boxes of the deck."""
+    inside = False
+    for box in re.findall(r"^#REGION\n\S+.*\nbox.*\n((?:\S+ .*\n){6})", deck, re.M):
+        edge = [float(line.split()[0]) for line in box.splitlines()]
+        inside |= np.logical_and.reduce(
+            [(edge[2 * d] < v) & (v < edge[2 * d + 1]) for d, v in enumerate(point)]
+        )
+    return inside
+
+
+def _check_region(rows, text):
+    """Fixed PIC region: conservation, Gauss's law and the state of the plasma."""
+    with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
+        deck = f.read()
+    first, last = rows[0], rows[-1]
+    change = max(abs(r["Etot"] - first["Etot"]) for r in rows) / first["Epart"]
+    text += f", {change:.1e} of the plasma energy"
+    if not change < 1e-9:
+        return False, text
+
+    # Particles fill the region at the start and stay there. New ones have the
+    # weight of the old ones.
+    low, n_cell = {}, {}
+    for d in "XYZ":
+        n_cell[d] = _deck_values(f"nCell{d}")[0]
+        low[d] = float(re.search(rf"^(\S+)\s+{d.lower()}Min", deck, re.M)[1])
+    flat = n_cell["Z"] == 1
+    dx = 0.5
+    axes = [low[d] + dx * (np.arange(n_cell[d]) + 0.5) for d in "XYZ"]
+    if flat:
+        axes[2] = np.zeros(1)
+    n_start = 100 * int(_in_region(deck, *np.meshgrid(*axes)).sum())
+    counts = [(r["nPart0"], r["nPart1"]) for r in (first, last)]
+    if counts[0] != (n_start, n_start) or any(
+        not 0.98 < n / n_start < 1.1 for n in counts[1]
+    ):
+        return False, f"{counts} particles instead of {n_start} per species"
+
+    # Gauss's law. A particle has its charge in up to one cell around it. The
+    # fluid conserves the charge beyond to roundoff.
+    plots = _read_plots()
+    x, y = plots[0]["x"] + dx / 2, plots[0]["y"] + dx / 2
+    size = n_cell["X"] * dx, n_cell["Y"] * dx
+    near = np.zeros(x.size, bool)
+    for i in (-1, 0, 1):
+        for j in (-1, 0, 1):
+            x1 = low["X"] + (x + i * dx - low["X"]) % size[0]
+            y1 = low["Y"] + (y + j * dx - low["Y"]) % size[1]
+            near |= _in_region(deck, x1, y1, 0 * x + dx / 2)
+    charge = first["Mpart1"] / (size[0] * size[1] * (1 if flat else size[0]))
+    error = [np.abs(p["divec"] / (4.0 * math.pi) - p["qc"]) / charge for p in plots[1:]]
+    in_pic = max(e[near].max() for e in error)
+    in_fluid = max(e[~near].max() for e in error)
+    text += f", Gauss error {in_pic:.0e} (PIC) {in_fluid:.0e} (fluid)"
+    if not (in_pic < 0.01 and in_fluid < 1e-9):
+        return False, text
+
+    # The uniform plasma keeps its state on both sides.
+    inside = _in_region(deck, plots[0]["x"], plots[0]["y"], 0 * x)
+    for name in ("rhos0", "rhos1", "uxs0", "uxs1", "ps0", "ps1"):
+        start = plots[0][name].mean()
+        ratio = [plots[-1][name][s].mean() / start for s in (inside, ~inside)]
+        text += f", {name} {ratio[0]:.3f} {ratio[1]:.3f}"
+        limit = 0.1 if name[0] == "p" else 0.05
+        if not max(abs(r - 1.0) for r in ratio) < limit:
+            return False, text
+
+    # The result does not depend on the processes and the load balancing.
+    balance = "#LOADBALANCE\nparticle    strategy\n7           dn\n-1.0        dt\n\n"
+    n_proc = 1 if _n_proc() > 1 else 2
+    _, again = _rerun(
+        {}, n_proc, edit=lambda deck: deck.replace("#STOP\n", balance + "#STOP\n")
+    )
+    change = max(
+        abs(a[k] - b[k]) / first["Epart"]
+        for a, b in zip(rows, again)
+        for k in ("Ee", "Epart0", "Epart1")
+    )
+    text += f", {change:.0e} with {n_proc} processes and load balancing"
+    return len(rows) == len(again) and change < 1e-10, text
+
+
 PLOT_CHECKS = {
     "stream5": _check_stream,
     "cross5": _check_cross,
@@ -487,8 +575,8 @@ def validate_log(pic_diags=None, test_name=None):
 def _validate(pic_diags, test_name):
     if not pic_diags or len(pic_diags) < 3:
         return False, "No PIC log"
-    case = (test_name or "").lower().rsplit("_", 1)[-1]
-    if case not in ENERGY_TOL and case not in PARTICLES:
+    case = (test_name or "").lower().split("moment_fluid_")[-1]
+    if case not in ENERGY_TOL and case not in PARTICLES and case not in REGIONS:
         case = "full"
     first, last = pic_diags[0], pic_diags[-1]
 
@@ -503,6 +591,8 @@ def _validate(pic_diags, test_name):
     text = f"energy change {change:.1e}"
     if case in PARTICLES:
         return _check_particles(case, pic_diags, text)
+    if case in REGIONS:
+        return _check_region(pic_diags, text)
     if last.get("nParticles", 0) != 0:
         return False, "Particles were created"
 
