@@ -486,7 +486,7 @@ where $\langle\cdot\rangle$ averages the corner cells. The pair kinetic flux rep
 
 **Step F. Repair what is left without losing conservation.**
 
-- **Energy.** If a cell is still below the energy floor, move internal energy into it from neighbors of the same species. Each donor gives at most half of its excess to each side. In 2D and 3D divide by the number of neighbors. Stop when the shortfall is below $10^{-9}$ of the floor, which is roundoff.
+- **Energy.** If a cell is still below the energy floor, move internal energy of the same species into it from the surrounding cells. Let $x$ be the energy above the floor. A region starts with the cells that are short. In every iteration, each pair of neighbors with at least one cell in the region exchanges $(x_j-x_i)/(2n)$, where $n$ is the number of neighbors of a cell, and then the region grows by one cell. The growth lets cells farther away refill the donors. An earlier version let donors give only down to their floor. Energy then moved by one cell, and the middle of three short cells never received any. After 400 iterations, which move energy by about 10 cells, the code stops with an error, because a wider shortfall means that the solution is wrong. End the repair when the shortfall is below $10^{-9}$ of the floor, which is roundoff.
 - **Tensor.** If the smallest eigenvalue $\lambda$ of $P/p$, with $p=\tfrac13\mathrm{tr}P$, is below $\epsilon=10^{-3}$, replace $P$ by $(1-s)P+s\,pI$ with $s=(\epsilon-\lambda)/(1-\lambda)$. The trace is unchanged, so energy is conserved. Do this directly, without a retry.
 - **Density.** There is no repair, because moving mass would change the charge. Stop with an error after the last retry. Halving $h$ would continue the run, but it is not implemented.
 
@@ -703,7 +703,7 @@ which is reached for waves along $\mathbf b$. A scan over direction, $\chi$, and
 | Firehose growth at $4\pi\sum\Delta/B^2=1.5$ | 0.00937 per step. Theory on the grid gives 0.00938 |
 | The same with the limiter | Settles at the threshold |
 | Drift across $\mathbf B$, 50% density variation, 1,000 steps | No growth, also for $p_\parallel/p_\perp=1.5$ |
-| Eight violent random states with field reversals, 100 steps | All finish. Five moments finish 7 and ten finish 6 |
+| Eight violent random states with field reversals, 100 steps | All finish, also with five and ten moments |
 | Current sheet through $B=0$, 400 steps, no closure | Stays in balance, $\delta B/B_0=0.004$ |
 
 **Limits.**
@@ -721,7 +721,7 @@ which is reached for waves along $\mathbf b$. A scan over direction, $\chi$, and
 | Check of the FLEKS code | Result |
 |---|---|
 | Against the prototype, waves along each axis in 2D and 3D, mixed six- and ten-moment species, closure, 1 to 4 ranks | Same to 3e-12 |
-| Against the prototype, one step from 240 random states with $B=0$ cells, limiter, retries, repairs, and clipping | Same to 5e-12. Both codes stop for the same 21 states |
+| Against the prototype, one step from 240 random states with $B=0$ cells, limiter, retries, repairs, and clipping | Same to 5e-12. Both codes stop for the same 21 states. Measured before the energy repair was changed in both (Section 6) |
 | Different boxes and ranks, axes permuted, 3D code with one cell in $z$ | Same to 2e-14 |
 | Long nonlinear runs in 2D and 3D | Energy to 1e-10 or better with a solver tolerance of 1e-8. Mass and Gauss's law to roundoff |
 | Two-dimensional flow in a strong field against ten moments, no dissipation | $\Delta$ of the electrons agrees within 0.1% at $\Omega_eh=2.7$. The nongyrotropic part falls as $1/\Omega_e$ |
@@ -1099,7 +1099,7 @@ Both moment models are implemented in [MomentFluid.cpp](../../src/MomentFluid.cp
 | Ion acoustic wave | Frequency 0.6% below theory |
 | Shock tubes along an axis | Same errors as the prototype |
 | Rough and shocked flow in 2D and 3D, up to 800 steps | All finish, energy to 1e-10 |
-| Streaming instability with adaptive steps, 22 retries and 3 energy repairs in 200 steps | Energy to 1e-10 and Gauss's law to 1e-13 |
+| Streaming instability with adaptive steps, 18 retries and 2 energy repairs in 200 steps | Energy to 1e-10 and Gauss's law to 1e-13 |
 | Ion acoustic wave with 8, 16, and 32 cells | Order in space above 1.8 |
 | The wave in a drifting plasma, 0.3 cells per step, $\omega_{pe}h=2.2$, 5% amplitude | Same frequency error. Mean field energy constant within 1.5% |
 | Uniform drift across B with $\omega_{pe}h=300$, 200 steps | Electron energy constant to 1e-13 |
@@ -1124,6 +1124,9 @@ Both moment models are implemented in [MomentFluid.cpp](../../src/MomentFluid.cp
 | A later session ignored changed parameters | Old and new values mixed | Update `nPass`, `closureK0`, and `limiterRate`. Stop for other changes | none |
 | Mistyped input, cold plasma, source terms, and invalid solver settings were accepted | Wrong or undefined runs | Stop with a message | none |
 | NaN and missing plots passed the test validator | Failures could go unnoticed | Reject both | none |
+| The energy repair reached only the direct neighbors of a cell | Runs stopped although the domain held 30 to 12,000 times the missing energy: 13 of 32 variations of `stream5` | Exchange energy in a region that grows. All 32 finish | `stream5` |
+| A species used densities that others had already updated in the same pass | The neutral mass exchange carried charge within a pass, and the result depended on the order of the species, by 1e-3 in `stream5` | Replace the densities after all species have moved. Now 2e-10 | `stream5` |
+| No test reached the firehose limit | An error there would go unnoticed | New deck | `firehose6` |
 | Restart decks had 25 times more ions than electrons | Unphysical but valid comparison | Equal number densities, also in the two older PIC decks | `restart` |
 
 Four claims were checked and rejected, so do not repeat them. Plain lambdas inside a device lambda need no annotation, and CUDA forbids nested annotated ones. `std::setprecision` in `amrex::Print` does not affect later output. The tensor rotation is accurate to roundoff up to $|\mathbf b|=10^6$. A missing `#EFIELDSOLVER` command is safe, because the defaults are a tolerance of 1e-6 and 200 iterations.

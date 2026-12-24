@@ -354,22 +354,30 @@ class Fluid:
         return self.thermal[:, 0] < FLOOR * trace(self.p)[:, 0] / 2
 
     def borrow(self):
-        """Move internal energy from neighbors into cells below the floor."""
+        """Move internal energy into cells below the floor.
+
+        Cells near a shortfall exchange energy with their neighbors. The region
+        grows by one cell per iteration until no cell is short.
+        """
         floor = FLOOR * trace(self.p) / 2
         if np.sum(self.thermal) <= np.sum(floor):
             raise PositivityError
-        for _ in range(self.rho.size):
-            need = np.maximum(floor - self.thermal, 0)
-            if not np.any(need):
+        region = np.zeros(floor.shape, bool)
+        for _ in range(400):
+            excess = self.thermal - floor
+            short = excess < -1e-9 * floor
+            if not np.any(short):
                 return
-            spare = np.maximum(self.thermal - floor, 0) / 2
-            near = right(spare) + left(spare)
-            take = np.minimum(need, near)
-            part = np.divide(take, near, out=0 * near, where=near > 0)
-            # Each donor gives at most half of its excess to each side.
-            self.thermal = self.thermal + take - spare * (right(part) + left(part))
-        if np.any(self.thermal < floor * (1 - 1e-9)):
-            raise PositivityError
+            region = region | short
+            gain, grown = 0, region
+            for shift in (right, left):
+                near = shift(region)
+                gain = gain + (region | near) * (shift(excess) - excess)
+                grown = grown | near
+            # At most half of the difference to the neighbors leaves a cell.
+            self.thermal = self.thermal + gain / 4
+            region = grown
+        raise PositivityError
 
     def commit(self):
         """Restore the energy and keep the smallest pressure above a floor."""
