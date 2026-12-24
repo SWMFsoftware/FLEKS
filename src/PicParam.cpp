@@ -452,6 +452,14 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
 
         if (param.read_optional("useSingleSolve", useSingleSolveDivE))
           progress = true;
+
+        int divEIter = 0;
+        if (param.read_optional("divEIter", divEIter)) {
+          progress = true;
+          if (divEIter < 1)
+            Abort("Invalid #DIVE divEIter: must be >= 1.");
+          divESolver.set_nIter(divEIter);
+        }
       }
     }
   } else if (command == "#EFIELDSOLVER") {

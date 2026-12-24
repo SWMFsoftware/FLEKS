@@ -347,6 +347,50 @@ private:
   MultiFab m_rhs0;
 };
 
+/**
+ * @brief Linear operator and preconditioner wrapper for amrex::GMRES
+ * operating directly on cell-centered 1-component MultiFabs across all AMR
+ * levels for single-solve div(E) cleaning (#DIVE with useSingleSolve=T).
+ */
+class AmrexCompositeDivESolver {
+public:
+  using RT = Real;
+  using V = Vector<MultiFab>;
+
+  void define(Pic* pic, EPrecondType precondType = EPrecondType::Auto);
+
+  void mask_inactive_cells(V& mf) const;
+
+  void solve(V& sol, V const& rhs, Real tolRel, Real tolAbs, int maxIters,
+             int restartLen, int verbose, int& outIters, Real& outResNorm);
+
+  // Required by amrex::GMRES
+  void apply(V& Ax, V const& x);
+  void precond(V& lhs, V const& rhs);
+  V makeVecRHS();
+  V makeVecLHS();
+  void assign(V& lhs, V const& rhs);
+  RT dotProduct(V const& v1, V const& v2);
+  void increment(V& lhs, V const& rhs, RT a);
+  void linComb(V& lhs, RT a, V const& rhs_a, RT b, V const& rhs_b);
+  RT norm2(V const& v);
+  void scale(V& v, RT fac);
+  void setToZero(V& v);
+
+private:
+  Pic* m_pic = nullptr;
+  int m_nLev = 0;
+  EPrecondType m_precondType = EPrecondType::None;
+  int m_lastIters = 0;
+
+  GMRES<V, AmrexCompositeDivESolver> m_gmres;
+  bool m_gmresDefined = false;
+
+  // Precomputed scalar inverse of the folded-diagonal estimate (1 component,
+  // 0-ghost) per level for Jacobi preconditioning.
+  V m_invDiag;
+};
+
 } // namespace amrex
 
 #endif

@@ -691,4 +691,199 @@ void AmrexDivESolver::precond(V& lhs, V const& rhs) {
   }
 }
 
+//==========================================================
+// Composite (all levels) solver for single-solve div(E) cleaning
+// (#DIVE with useSingleSolve=T)
+//==========================================================
+void AmrexCompositeDivESolver::define(Pic* pic, EPrecondType precondType) {
+  m_pic = pic;
+  const int nLev = pic->n_lev();
+  const bool nLevChanged = (m_nLev != nLev);
+  m_nLev = nLev;
+
+  if (precondType == EPrecondType::Auto) {
+    // Enable Jacobi immediately on multi-level AMR where dx^-2 scaling spans
+    // orders of magnitude across levels.
+    m_precondType = (nLev > 1 || m_lastIters >= 5) ? EPrecondType::Jacobi
+                                                   : EPrecondType::None;
+  } else {
+    m_precondType = precondType;
+  }
+
+  if (m_precondType != EPrecondType::None) {
+    m_invDiag.resize(nLev);
+    for (int iLev = 0; iLev < nLev; ++iLev) {
+      const BoxArray& ba = m_pic->boxArray(iLev);
+      const DistributionMapping& dm = m_pic->DistributionMap(iLev);
+      if (m_invDiag[iLev].empty() || m_invDiag[iLev].boxArray() != ba ||
+          m_invDiag[iLev].DistributionMap() != dm) {
+        m_invDiag[iLev].define(ba, dm, 1, 0);
+      }
+
+      const iMultiFab& mask = m_pic->diveMask[iLev];
+      const MultiFab& diag = m_pic->diveDiag[iLev];
+      if constexpr (fleksUseGpu) {
+        for (MFIter mfi(m_invDiag[iLev], doTiling); mfi.isValid(); ++mfi) {
+          const Box& bx = mfi.tilebox();
+          const Array4<Real>& inv = m_invDiag[iLev][mfi].array();
+          const Array4<Real const>& d = diag[mfi].const_array();
+          const Array4<int const>& m = mask[mfi].const_array();
+          ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const Real dv = d(i, j, k, 0);
+            inv(i, j, k, 0) =
+                (m(i, j, k) && dv > Real(0.0)) ? Real(1.0) / dv : Real(0.0);
+          });
+        }
+      } else {
+        const int nFabs = m_invDiag[iLev].local_size();
+        for (int li = 0; li < nFabs; ++li) {
+          Real* AMREX_RESTRICT pInv = m_invDiag[iLev].atLocalIdx(li).dataPtr();
+          const Real* AMREX_RESTRICT pD = diag.atLocalIdx(li).dataPtr();
+          const int* AMREX_RESTRICT pM = mask.atLocalIdx(li).dataPtr();
+          const Long n = m_invDiag[iLev].atLocalIdx(li).box().numPts();
+#pragma omp simd
+          for (Long i = 0; i < n; ++i) {
+            pInv[i] =
+                (pM[i] && pD[i] > Real(0.0)) ? Real(1.0) / pD[i] : Real(0.0);
+          }
+        }
+      }
+    }
+  }
+
+  if (!m_gmresDefined || nLevChanged) {
+    m_gmres.define(*this);
+    m_gmresDefined = true;
+  }
+}
+
+void AmrexCompositeDivESolver::mask_inactive_cells(V& mf) const {
+  for (int iLev = 0; iLev < m_nLev; ++iLev) {
+    const iMultiFab& mask = m_pic->diveMask[iLev];
+    if constexpr (fleksUseGpu) {
+      for (MFIter mfi(mf[iLev], doTiling); mfi.isValid(); ++mfi) {
+        const Box& bx = mfi.tilebox();
+        const Array4<Real>& arr = mf[iLev][mfi].array();
+        const Array4<int const>& msk = mask[mfi].const_array();
+        ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+          arr(i, j, k, 0) *= static_cast<Real>(msk(i, j, k));
+        });
+      }
+    } else {
+      const int nFabs = mf[iLev].local_size();
+      for (int li = 0; li < nFabs; ++li) {
+        Real* AMREX_RESTRICT p = mf[iLev].atLocalIdx(li).dataPtr();
+        const int* AMREX_RESTRICT pM = mask.atLocalIdx(li).dataPtr();
+        const Long n = mf[iLev].atLocalIdx(li).box().numPts();
+#pragma omp simd
+        for (Long i = 0; i < n; ++i) {
+          p[i] *= static_cast<Real>(pM[i]);
+        }
+      }
+    }
+  }
+}
+
+void AmrexCompositeDivESolver::solve(V& sol, V const& rhs, Real tolRel,
+                                     Real tolAbs, int maxIters, int restartLen,
+                                     int verbose, int& outIters,
+                                     Real& outResNorm) {
+  setToZero(sol);
+  m_gmres.setRestartLength(std::min(restartLen, maxIters));
+  m_gmres.setMaxIters(maxIters);
+  m_gmres.setVerbose(verbose);
+  m_gmres.solve(sol, rhs, tolRel, tolAbs);
+  outIters = m_gmres.getNumIters();
+  outResNorm = m_gmres.getResidualNorm();
+  m_lastIters = outIters;
+}
+
+void AmrexCompositeDivESolver::apply(V& Ax, V const& x) {
+  m_pic->single_solve_divE_matvec(x, Ax);
+  mask_inactive_cells(Ax);
+}
+
+void AmrexCompositeDivESolver::precond(V& lhs, V const& rhs) {
+  if (m_precondType == EPrecondType::None) {
+    assign(lhs, rhs);
+    return;
+  }
+
+  for (int iLev = 0; iLev < m_nLev; ++iLev) {
+    if constexpr (fleksUseGpu) {
+      for (MFIter mfi(lhs[iLev], doTiling); mfi.isValid(); ++mfi) {
+        const Box& bx = mfi.tilebox();
+        const Array4<Real>& d = lhs[iLev][mfi].array();
+        const Array4<Real const>& s = rhs[iLev][mfi].const_array();
+        const Array4<Real const>& inv = m_invDiag[iLev][mfi].const_array();
+        ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+          d(i, j, k, 0) = inv(i, j, k, 0) * s(i, j, k, 0);
+        });
+      }
+    } else {
+      const int nFabs = lhs[iLev].local_size();
+      for (int li = 0; li < nFabs; ++li) {
+        Real* AMREX_RESTRICT pD = lhs[iLev].atLocalIdx(li).dataPtr();
+        const Real* AMREX_RESTRICT pS = rhs[iLev].atLocalIdx(li).dataPtr();
+        const Real* AMREX_RESTRICT pInv =
+            m_invDiag[iLev].atLocalIdx(li).dataPtr();
+        const Long n = lhs[iLev].atLocalIdx(li).size();
+#pragma omp simd
+        for (Long i = 0; i < n; ++i) {
+          pD[i] = pInv[i] * pS[i];
+        }
+      }
+    }
+  }
+}
+
+Vector<MultiFab> AmrexCompositeDivESolver::makeVecRHS() {
+  V v(m_nLev);
+  for (int iLev = 0; iLev < m_nLev; ++iLev) {
+    v[iLev].define(m_pic->boxArray(iLev), m_pic->DistributionMap(iLev), 1, 0);
+    v[iLev].setVal(0.0);
+  }
+  return v;
+}
+
+Vector<MultiFab> AmrexCompositeDivESolver::makeVecLHS() { return makeVecRHS(); }
+
+void AmrexCompositeDivESolver::assign(V& lhs, V const& rhs) {
+  for (int iLev = 0; iLev < m_nLev; ++iLev)
+    MultiFab::Copy(lhs[iLev], rhs[iLev], 0, 0, 1, 0);
+}
+
+Real AmrexCompositeDivESolver::dotProduct(V const& v1, V const& v2) {
+  Real sm = 0.0;
+  for (int iLev = 0; iLev < m_nLev; ++iLev)
+    sm += MultiFab::Dot(v1[iLev], 0, v2[iLev], 0, 1, 0, true);
+  ParallelAllReduce::Sum(sm, ParallelContext::CommunicatorSub());
+  return sm;
+}
+
+void AmrexCompositeDivESolver::increment(V& lhs, V const& rhs, RT a) {
+  for (int iLev = 0; iLev < m_nLev; ++iLev)
+    MultiFab::Saxpy(lhs[iLev], a, rhs[iLev], 0, 0, 1, 0);
+}
+
+void AmrexCompositeDivESolver::linComb(V& lhs, RT a, V const& rhs_a, RT b,
+                                       V const& rhs_b) {
+  for (int iLev = 0; iLev < m_nLev; ++iLev)
+    MultiFab::LinComb(lhs[iLev], a, rhs_a[iLev], 0, b, rhs_b[iLev], 0, 0, 1, 0);
+}
+
+Real AmrexCompositeDivESolver::norm2(V const& v) {
+  return std::sqrt(dotProduct(v, v));
+}
+
+void AmrexCompositeDivESolver::scale(V& v, RT fac) {
+  for (int iLev = 0; iLev < m_nLev; ++iLev)
+    v[iLev].mult(fac, 0, 1, 0);
+}
+
+void AmrexCompositeDivESolver::setToZero(V& v) {
+  for (int iLev = 0; iLev < m_nLev; ++iLev)
+    v[iLev].setVal(0.0);
+}
+
 } // namespace amrex
