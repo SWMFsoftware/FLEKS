@@ -2975,7 +2975,7 @@ void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
     // only, the coarse node on the opposite face is the same interface node
     // and must get the fine value too.
     MultiFab crseOfFine(
-        amrex::coarsen(nodeEmf[iLev].boxArray(), refRatio(iLev - 1)),
+        coarsen_box_array(nodeEmf[iLev].boxArray(), refRatio(iLev - 1)),
         nodeEmf[iLev].DistributionMap(), nDim3, 0);
     average_down_nodal(nodeEmf[iLev], crseOfFine, refRatio(iLev - 1));
     MultiFab fromFine(crse.boxArray(), crse.DistributionMap(), nDim3, 0);

@@ -2333,6 +2333,7 @@ void Pic::calc_mass_matrix_amr() {
       BoxArray bac = nodeB[iLev].boxArray();
       for (int i = iLev - 1; i >= 0; i--) {
         bac.coarsen(refRatio(i));
+        bac.uniqify();
         if (jhc[iLev][i].empty() || jhc[iLev][i].boxArray() != bac ||
             jhc[iLev][i].DistributionMap() != nodeB[iLev].DistributionMap() ||
             jhc[iLev][i].nGrow() != nGst || nmmc[iLev][i].empty() ||
@@ -2374,6 +2375,7 @@ void Pic::calc_mass_matrix_amr() {
       BoxArray bac = nodeB[iLev].boxArray();
       for (int i = iLev - 1; i >= 0; i--) {
         bac.coarsen(refRatio(i));
+        bac.uniqify();
         jhc[iLev][i].define(bac, nodeB[iLev].DistributionMap(), 3, nGst);
         nmmc[iLev][i].define(bac, nodeB[iLev].DistributionMap(),
                              nodeMM[iLev].nComp(), nGst);
@@ -3313,7 +3315,7 @@ void Pic::update_U0_E0() {
 
       MultiFab& crse = mf[iLev - 1];
       MultiFab crseOfFine(
-          amrex::coarsen(mf[iLev].boxArray(), refRatio(iLev - 1)),
+          coarsen_box_array(mf[iLev].boxArray(), refRatio(iLev - 1)),
           mf[iLev].DistributionMap(), nDim3, 0);
       average_down_nodal(mf[iLev], crseOfFine, refRatio(iLev - 1));
 
