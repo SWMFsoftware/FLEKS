@@ -56,7 +56,7 @@ F                       doCorrectDivE
 1.0                     charge
 
 #UNIFORMSTATE
-0.2                     rho [/cc]   Species 0: electron
+5.0                     rho [/cc]   Species 0: electron
 0.0                     ux [km/s]
 0.0                     uy [km/s]
 0.0                     uz [km/s]
