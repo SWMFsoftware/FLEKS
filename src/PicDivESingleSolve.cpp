@@ -69,9 +69,7 @@ MultiFab& ensure_coarse_scratch(Vector<MultiFab>& cache, int nLevMax, int iLev,
       cache[iLev].DistributionMap() != fineMF.DistributionMap() ||
       cache[iLev].nGrow() != nGst ||
       cache[iLev].boxArray().size() != fineMF.boxArray().size()) {
-    BoxArray bac = fineMF.boxArray();
-    bac.coarsen(ratio);
-    bac.uniqify();
+    BoxArray bac = coarsen_box_array(fineMF.boxArray(), ratio);
     cache[iLev].define(bac, fineMF.DistributionMap(), 1, nGst);
   }
   return cache[iLev];

@@ -380,8 +380,7 @@ void Pic::sum_to_center_amr(bool isBeforeCorrection, int iLev) {
     BoxArray bac = centerB[cLev].boxArray();
     bac.refine(refRatio(iLev));
     jc.define(bac, centerB[cLev].DistributionMap(), 1, 1);
-    BoxArray baf = centerB[fLev].boxArray();
-    baf.coarsen(refRatio(iLev));
+    BoxArray baf = coarsen_box_array(centerB[fLev].boxArray(), refRatio(iLev));
     baf.grow(1);
     jf.define(baf, centerB[fLev].DistributionMap(), 1, 1);
   }

@@ -72,8 +72,7 @@ AMREX_FORCE_INLINE bool is_coarse_fine_edge(const StatusArray& cellStatus,
 void Pic::composite_prolong(Vector<MultiFab>& mf, int nComp) {
   for (int iLev = 1; iLev < n_lev(); iLev++) {
     const IntVect ratio = refRatio(iLev - 1);
-    BoxArray bac = mf[iLev].boxArray();
-    bac.coarsen(ratio);
+    BoxArray bac = coarsen_box_array(mf[iLev].boxArray(), ratio);
     MultiFab ctmp(bac, mf[iLev].DistributionMap(), nComp, 0);
     ctmp.setVal(0.0);
     ctmp.ParallelCopy(mf[iLev - 1], 0, 0, nComp, IntVect(0), IntVect(0),
@@ -146,8 +145,7 @@ void Pic::composite_fold(Vector<MultiFab>& mf, int nComp,
         iWallHi[iDim] = cdom.bigEnd(iDim) + 1;
       }
     }
-    BoxArray bac = mf[iLev].boxArray();
-    bac.coarsen(ratio);
+    BoxArray bac = coarsen_box_array(mf[iLev].boxArray(), ratio);
     MultiFab ctmp(bac, mf[iLev].DistributionMap(), nComp, 0);
     ctmp.setVal(0.0);
 
