@@ -26,6 +26,7 @@ ENERGY_TOL = {
     "pair": 1e-10,
     "alfven6": 1e-10,
     "mirror6": 1e-10,
+    "firehose6": 1e-10,
     "stream5": 1e-10,
     "sheet6": 1e-7,
     "sheet10": 1e-7,
@@ -81,8 +82,20 @@ def _stdout():
         return f.read()
 
 
-def _rerun(changes, n_proc=None, must_stop=False):
+def _swap_species(deck):
+    """The same deck with the two species in the opposite order."""
+    lines = deck.splitlines()
+    for command, n_line in (("#PLASMA", 2), ("#UNIFORMSTATE", 5)):
+        i = lines.index(command) + (2 if command == "#PLASMA" else 1)
+        j, k = i + n_line, i + 2 * n_line
+        lines[i:k] = lines[j:k] + lines[i:j]
+    return "\n".join(lines) + "\n"
+
+
+def _rerun(changes, n_proc=None, must_stop=False, edit=None):
     """Run the deck again with other parameter values {name: value}.
+
+    The function edit can change the text of the deck further.
 
     Returns the output and the rows of the log. The run must finish, or stop
     with an error if must_stop is set.
@@ -99,6 +112,8 @@ def _rerun(changes, n_proc=None, must_stop=False):
         deck, n = re.subn(rf"^\S+(\s+{name}\b)", rf"{value}\1", deck, flags=re.M)
         if n != 1:
             raise ValueError(f"{name} occurs {n} times in the deck")
+    if edit:
+        deck = edit(deck)
     with open(os.path.join(path, "PARAM.in"), "w") as f:
         f.write(deck)
     cmd = [os.path.realpath(os.path.join(RUN_DIR, "FLEKS.exe"))]
@@ -159,6 +174,29 @@ def _check_stream_reruns(pic_diags, text):
     text += f", other boxes and processors {error:.0e}"
     if not error < 1e-6:
         return False, text
+
+    # The order of the species must not matter. The neutral mass exchange couples
+    # their densities.
+    _, rows = _rerun({}, edit=_swap_species)
+    if len(rows) != len(pic_diags):
+        return False, "The run with swapped species has another number of steps"
+    error = max(
+        abs(row[key] - diag[other]) / pic_diags[-1][other]
+        for row, diag in zip(rows, pic_diags)
+        for key, other in (("Epart0", "Epart1"), ("Epart1", "Epart0"))
+    )
+    text += f", swapped species {error:.0e}"
+    if not error < 1e-6:
+        return False, text
+
+    # Several adjacent cells need energy here, more than their neighbors have.
+    out, rows = _rerun({"pert": 0.03})
+    n_repair = _count(out, "energy repairs")
+    text += f", {n_repair} repairs of wide gaps"
+    if n_repair == 0 or len(rows) != len(pic_diags):
+        return False, "No repair or an early end: " + text
+    if not _energy_change(rows) < ENERGY_TOL["stream5"]:
+        return False, "The repairs change the total energy: " + text
 
     # Nothing to retry without dissipation: repair the energy or stop. With 32
     # cells the energy of step 24 can be repaired.
@@ -232,10 +270,25 @@ def _check_mirror(plots, text):
     return bool(first > 2.0 and abs(last - 1.0) < 0.01), text
 
 
+def _check_firehose(plots, text):
+    """Distance to the firehose threshold, where the ratio is 1."""
+
+    def ratio(p):
+        b2 = p["bx"] ** 2 + p["by"] ** 2 + p["bz"] ** 2
+        # B is along x up to 1%.
+        drive = sum(p["pxxs" + s] - 0.5 * (p["pyys" + s] + p["pzzs" + s]) for s in "01")
+        return drive / (b2 / (4.0 * math.pi))
+
+    first, last = ratio(plots[0]).max(), ratio(plots[-1]).max()
+    text += f", firehose drive {first:.2f} -> {last:.4f}"
+    return bool(first > 2.0 and abs(last - 1.0) < 0.01), text
+
+
 PLOT_CHECKS = {
     "stream5": _check_stream,
     "cross5": _check_cross,
     "mirror6": _check_mirror,
+    "firehose6": _check_firehose,
 }
 
 

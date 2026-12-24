@@ -34,6 +34,9 @@ description = "Sound wave in a pair plasma with a five- and a ten-moment species
 [cases.mirror6]
 description = "Mirror-unstable plasma, six-moment fluids with the anisotropy limiter."
 
+[cases.firehose6]
+description = "Firehose-unstable plasma, six-moment fluids with the anisotropy limiter."
+
 [cases.stream5]
 description = "Streaming instability with adaptive steps, retries and energy repair."
 
