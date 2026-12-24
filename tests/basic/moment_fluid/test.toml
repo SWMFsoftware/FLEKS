@@ -47,3 +47,18 @@ smoke_3d = true
 [cases.sheet10]
 description = "Double current sheet, ten-moment fluids with heat closure."
 smoke_3d = true
+
+[cases.mixed5]
+description = "Electrons as particles and ions as a five-moment fluid in the same cells."
+smoke_3d = true
+
+[cases.mixed10]
+description = "Electrons as a ten-moment fluid and ions as particles in the same cells."
+
+[cases.convert]
+description = "Species change between particles and fluids in later sessions."
+smoke_3d = true
+
+[cases.convert10]
+description = "Position and pressure tensor when a drifting plasma changes its kind."
+smoke_3d = true

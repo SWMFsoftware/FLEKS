@@ -11,6 +11,7 @@ The decks with electrons and ions start charge neutral (equal number densities):
 | Hybrid | `PARAM.in.hybrid` | `#FIELDSOLVER hybrid` (`rk4` + `#HALLTERM` + `#ELECTRONPRESSURE`) | Nodal `E`/`B`, cell-centered `B`, `nodePlasmaPrev`, smoothed moments, `centerPeState`, ion particles |
 | Moment fluid | `PARAM.in.momentfluid` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, five- and ten-moment fluid states |
 | Six-moment fluid | `PARAM.in.momentfluid6` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, mean pressure and anisotropy |
+| Mixed species | `PARAM.in.momentfluid_mixed` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, electron particles and a five-moment ion fluid |
 
 ## Validation Protocol
 

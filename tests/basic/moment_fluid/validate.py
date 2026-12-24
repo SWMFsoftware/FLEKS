@@ -32,6 +32,22 @@ ENERGY_TOL = {
     "sheet10": 1e-7,
 }
 
+# Decks with particles: number of particles after the last step of each session.
+# 10 x 10 in each of 32 x 32 cells.
+N_PART = 102400
+PARTICLES = {
+    "mixed5": {200: (N_PART, 0)},
+    "mixed10": {200: (0, N_PART)},
+    "convert": {
+        50: (N_PART, N_PART),
+        100: (0, 0),
+        150: (N_PART, N_PART),
+        200: (0, N_PART),
+        250: (N_PART, 0),
+    },
+    "convert10": {10: (N_PART, N_PART), 20: (0, 0), 30: (N_PART, N_PART), 40: (0, 0)},
+}
+
 
 class CheckError(Exception):
     """A check failed. The message is the reason."""
@@ -43,9 +59,12 @@ def _check_finite(rows, what):
         raise CheckError(f"{what} contains NaN or Inf")
 
 
-def _deck_value(name):
+def _deck_values(name):
+    """Values of a parameter in all sessions."""
     with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
-        return int(re.search(rf"^(\S+)\s+{name}\b", f.read(), flags=re.M).group(1))
+        return [
+            int(v) for v in re.findall(rf"^(\S+)\s+{name}\b", f.read(), flags=re.M)
+        ]
 
 
 def set_run_dir(run_dir):
@@ -70,7 +89,8 @@ def _read_plots():
         names = records[-n_var - 2].decode().lower().split()[n_dim:]
         fields = [np.frombuffer(r, "<f8") for r in records[-n_var:]]
         plots.append(dict(zip(names, fields)))
-    n_plot = _deck_value("MaxIter") // _deck_value("dn") + 1
+        plots[-1]["x"] = np.frombuffer(records[-n_var - 1], "<f8")[: fields[0].size]
+    n_plot = max(_deck_values("MaxIter")) // max(_deck_values("dn")) + 1
     if len(plots) != n_plot:
         raise CheckError(f"{len(plots)} plots instead of {n_plot}")
     _check_finite(plots, "A plot")
@@ -214,6 +234,35 @@ def _check_stream_reruns(pic_diags, text):
     return bool(change < ENERGY_TOL["stream5"]), text + " and a stop"
 
 
+def _check_drift_reruns(pic_diags, text):
+    """The comoving frame of the particles does not affect the fluid, and the
+    warnings about the passes and about Gauss's law appear only when needed."""
+    passes, gauss = "the passes did not converge", "div(E) and the net charge"
+    if passes in _stdout() or gauss in _stdout():
+        return False, "Unexpected warning"
+
+    comoving = "#COMOVING\nT\t\tsolveFieldInCoMov\n5\t\tnSmoothBackGroundU\n\n#STOP"
+    _, rows = _rerun({}, edit=lambda deck: deck.replace("#STOP", comoving))
+    keys = ("time", "Etot", "Ee", "Eb", "Epart0", "Epart1")
+    if [[r[k] for k in keys] for r in rows] != [[d[k] for k in keys] for d in pic_diags]:
+        return False, "The comoving frame changes the result"
+
+    out, _ = _rerun({"nPass": 1, "MaxIter": 10, "dnReport": 5})
+    if passes not in out:
+        return False, "No warning about a single pass"
+
+    def add_charge(deck):
+        """1% more mass and charge of the first species."""
+        return re.sub(
+            r"(#UNIFORMSTATE\n)(\S+)", lambda m: f"{m[1]}{1.01 * float(m[2])}", deck
+        )
+
+    out, _ = _rerun({"MaxIter": 2}, edit=add_charge)
+    if gauss not in out:
+        return False, "No warning about a charged initial state"
+    return True, text + ", comoving frame without effect, both warnings"
+
+
 def _check_convergence(pic_diags, omega, text):
     """Second order of the frequency in the cell size."""
 
@@ -284,6 +333,96 @@ def _check_firehose(plots, text):
     return bool(first > 2.0 and abs(last - 1.0) < 0.01), text
 
 
+def _check_changes(out, n_change):
+    """Exact totals and charge when species change between particles and fluid."""
+    number = r"([-+0-9.e]+)"
+    pattern = f"change of mass {number}, momentum {number}, energy {number}"
+    changes = re.findall(pattern, out)
+    errors = re.findall(f"density after the change: {number}", out)
+    if len(changes) != n_change or not errors:
+        raise CheckError(f"{len(changes)} species changed instead of {n_change}")
+    change = max(abs(float(x)) for row in changes for x in row)
+    error = max(float(x) for x in errors)
+    # The negated comparison also catches NaN.
+    if not (change < 1e-11 and error < 1e-9):
+        raise CheckError(f"A change of species is not exact: {change:.0e}, {error:.0e}")
+    return max(change, error)
+
+
+def _check_convert10(plots, text):
+    """Position and pressure tensor of the species when they change."""
+    # The particles start at time 0 with the positions of the first half step, so
+    # the plasma is half a step behind. Only the fluid shows this, because its
+    # density is at the time of the plot.
+    u, dt, k = 0.5, 0.25, 2.0 * math.pi / 16.0
+    half = 0.5 * k * u * dt
+
+    def wave(p, s, time):
+        # The last nodes repeat the first ones.
+        inside = p["x"] < 8.0 - 1e-6
+        wave = np.exp(-1j * k * (p["x"] - u * time))
+        return (p[f"rhos{s}"] * wave)[inside].sum()
+
+    def shape(p, s):
+        """Parallel pressure and norm of the tensor. Gyration changes neither."""
+        xx, yy, zz, xy, xz, yz = (
+            p[f"p{c}s{s}"].mean() for c in ("xx", "yy", "zz", "xy", "xz", "yz")
+        )
+        trace = xx + yy + zz
+        norm = xx**2 + yy**2 + zz**2 + 2.0 * (xy**2 + xz**2 + yz**2)
+        return np.array([1.5 * (xx + yy + 2.0 * xy) / trace, 3.0 * norm / trace**2])
+
+    shift = tensor = 0.0
+    for i, p in enumerate(plots):
+        is_fluid = i in (2, 4)
+        for s in (0, 1):
+            phase = np.angle(wave(p, s, 10 * i * dt) / wave(plots[0], s, 0.0))
+            shift = max(shift, abs(phase - (half if is_fluid else 0.0)) / half)
+            change = np.abs(shape(p, s) / shape(plots[0], s) - 1.0)
+            # Six moments keep only the parallel pressure.
+            tensor = max(tensor, change[0] if s == 1 else change.max())
+    text += f", position error {shift:.2f} half steps, change of pressure {tensor:.3f}"
+    return bool(shift < 0.5 and tensor < 0.03), text
+
+
+def _check_particles(case, rows, text):
+    """Runs with particles: energy, Gauss's law and changes of species."""
+    # Relative to the thermal energy, because the magnetic energy is much larger.
+    thermal = rows[0]["Epart0"] + rows[0]["Epart1"]
+    change = max(abs(r["Etot"] - rows[0]["Etot"]) for r in rows) / thermal
+    text += f", {change:.1e} of the thermal energy"
+    if not change < 1e-9:
+        return False, text
+    counts = {r["cycle"]: (r["nPart0"], r["nPart1"]) for r in rows}
+    for step, expected in PARTICLES[case].items():
+        # No particles of a fluid. FLEKS splits particles in a cell that has lost
+        # more than 20% of them, so their number can grow a little.
+        found = counts.get(step, (-1, -1))
+        if any(not n <= m <= 1.01 * n for m, n in zip(found, expected)):
+            return False, f"{found} particles at step {step}"
+    # The correction of the particle positions reduces the error of Gauss's law
+    # every step, but not to zero. Without the charge of the fluid it would be
+    # one.
+    charge = rows[0]["Mpart1"] / 16.0**2
+    error = max(
+        np.abs(p["divec"] / (4.0 * math.pi) - p["qc"]).max() for p in _read_plots()[1:]
+    )
+    text += f", Gauss error {error / charge:.0e}"
+    if not error < 0.01 * charge:
+        return False, text
+    if case == "convert":
+        exact = _check_changes(_stdout(), 7)
+        # A fluid without a time step between two changes.
+        out, _ = _rerun(
+            {}, edit=lambda deck: re.sub(r"(?m)^100( +MaxIter)", r"50\1", deck)
+        )
+        text += f", changes exact to {max(exact, _check_changes(out, 7)):.0e}"
+    if case == "convert10":
+        text += f", changes exact to {_check_changes(_stdout(), 6):.0e}"
+        return _check_convert10(_read_plots(), text)
+    return True, text
+
+
 PLOT_CHECKS = {
     "stream5": _check_stream,
     "cross5": _check_cross,
@@ -349,21 +488,23 @@ def _validate(pic_diags, test_name):
     if not pic_diags or len(pic_diags) < 3:
         return False, "No PIC log"
     case = (test_name or "").lower().rsplit("_", 1)[-1]
-    if case not in ENERGY_TOL:
+    if case not in ENERGY_TOL and case not in PARTICLES:
         case = "full"
     first, last = pic_diags[0], pic_diags[-1]
 
     _check_finite(pic_diags, "The log")
 
     change = _energy_change(pic_diags)
-    if not change < ENERGY_TOL[case]:
+    if not change < ENERGY_TOL.get(case, 1e-10):
         return False, f"Total energy changes by {change:.1e}"
     for key in ("Mpart0", "Mpart1"):
         if key in first and not abs(last[key] / first[key] - 1.0) < 1e-12:
             return False, f"{key} is not conserved"
+    text = f"energy change {change:.1e}"
+    if case in PARTICLES:
+        return _check_particles(case, pic_diags, text)
     if last.get("nParticles", 0) != 0:
         return False, "Particles were created"
-    text = f"energy change {change:.1e}"
 
     if case in ("full", "stiff5"):
         # No numerical heating of the electrons.
@@ -395,6 +536,8 @@ def _validate(pic_diags, test_name):
                 means.append(sum(window) / len(window))
             text += f", mean field energy ratio {means[1] / means[0]:.3f}"
             is_good = abs(means[1] / means[0] - 1.0) < 0.03
+            if is_good:
+                is_good, text = _check_drift_reruns(pic_diags, text)
         if not is_good:
             return False, text
     elif case == "alfven6":
