@@ -1822,7 +1822,7 @@ void MomentFluid::force_dissipation(int nLayer) {
 }
 
 //==========================================================
-bool MomentFluid::borrow_energy() {
+bool MomentFluid::borrow_energy(std::string& reason) {
   ++nBorrow;
   const GpuArray<bool, nDim3> active = isActive;
   int nSide = 0;
@@ -1845,75 +1845,76 @@ bool MomentFluid::borrow_energy() {
             });
   }
   ParallelDescriptor::ReduceLongSum(nBad);
-  if (nBad > 0 || nSide == 0)
+  if (nBad > 0 || nSide == 0) {
+    reason = (nBad > 0)
+                 ? "the density is not positive or the state is not finite"
+                 : "the internal energy is too small";
     return false;
+  }
 
   for (int s = 0; s < n_species(); ++s) {
     const int nP = species[s].nP;
-    const BoxArray& ba = newState[s].boxArray();
-    const DistributionMapping& dm = newState[s].DistributionMap();
-    // Components: 0 spare energy offered to each neighbor, 1 the fraction of
-    // the offers that a cell takes.
-    MultiFab offer(ba, dm, 2, 1);
+    // Components: 0 energy above the floor, 1 is 1 in the cells that exchange
+    // energy with all their neighbors, 2 the same for the next iteration.
+    MultiFab excess(newState[s].boxArray(), newState[s].DistributionMap(), 3,
+                    1);
+    excess.setVal(0.0);
+    // At most half of the difference to the neighbors leaves a cell.
+    const Real rate = 0.5 / nSide;
     bool isDone = false;
-    for (int iter = 0; iter < 200 && !isDone; ++iter) {
-      for (MFIter mfi(offer); mfi.isValid(); ++mfi) {
-        const Array4<Real const> a = state[s][0][mfi].const_array();
-        const Array4<Real const> n = newState[s][mfi].const_array();
-        const Array4<Real> o = offer[mfi].array();
-        parallel_for_omp(
-            mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-              const Real p0 = (nP < 6) ? mean_pressure<1>(a, i, j, k, iP_)
-                                       : mean_pressure<6>(a, i, j, k, iP_);
-              const Real low = floorRatio * 1.5 * p0;
-              const Real extra = n(i, j, k, iP_) - low;
-              o(i, j, k, 0) = amrex::max(extra, Real(0.0)) / nSide;
-              // The need, replaced by the fraction below. Roundoff is no need.
-              o(i, j, k, 1) = (extra < -1e-9 * low) ? -extra : 0.0;
-            });
-      }
-      isDone = offer.max(1) <= 0.0;
+    // The limit is on purpose: this moves energy by about 10 cells. If that is
+    // not enough, the solution is wrong in a wide region.
+    for (int iter = 0; iter < 400; ++iter) {
+      auto const& mo = state[s][0].const_arrays();
+      auto const& mn = newState[s].const_arrays();
+      auto const& mx = excess.arrays();
+      Long nShort = ParReduce(
+          TypeList<ReduceOpSum>{}, TypeList<Long>{}, excess, IntVect(0),
+          [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+              noexcept -> GpuTuple<Long> {
+                Array4<Real> const& x = mx[nb];
+                const Real p0 = (nP < 6)
+                                    ? mean_pressure<1>(mo[nb], i, j, k, iP_)
+                                    : mean_pressure<6>(mo[nb], i, j, k, iP_);
+                const Real low = floorRatio * 1.5 * p0;
+                x(i, j, k, 0) = mn[nb](i, j, k, iP_) - low;
+                // A shortfall of the size of roundoff needs no repair.
+                const bool isShort = x(i, j, k, 0) < -1e-9 * low;
+                x(i, j, k, 1) = isShort ? Real(1.0) : x(i, j, k, 2);
+                return isShort ? 1 : 0;
+              });
+      ParallelDescriptor::ReduceLongSum(nShort);
+      isDone = nShort == 0;
       if (isDone)
         break;
-      offer.FillBoundary(0, 1, IntVect(1), geom.periodicity());
-      for (MFIter mfi(offer); mfi.isValid(); ++mfi) {
+      excess.FillBoundary(0, 2, IntVect(1), geom.periodicity());
+      for (MFIter mfi(excess); mfi.isValid(); ++mfi) {
         const Array4<Real> n = newState[s][mfi].array();
-        const Array4<Real> o = offer[mfi].array();
-        parallel_for_omp(mfi.validbox(),
-                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                           amrex::ignore_unused(k);
-                           const IntVect c{ AMREX_D_DECL(i, j, k) };
-                           Real near = 0.0;
-                           for (int d = 0; d < nDim; ++d) {
-                             const IntVect e = IntVect::TheDimensionVector(d);
-                             if (active[d])
-                               near += o(c - e, 0) + o(c + e, 0);
-                           }
-                           const Real take = amrex::min(o(c, 1), near);
-                           n(c, iP_) += take;
-                           o(c, 1) = (near > 0.0) ? take / near : 0.0;
-                         });
-      }
-      offer.FillBoundary(1, 1, IntVect(1), geom.periodicity());
-      for (MFIter mfi(offer); mfi.isValid(); ++mfi) {
-        const Array4<Real> n = newState[s][mfi].array();
-        const Array4<Real const> o = offer[mfi].const_array();
-        parallel_for_omp(mfi.validbox(),
-                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                           amrex::ignore_unused(k);
-                           const IntVect c{ AMREX_D_DECL(i, j, k) };
-                           Real part = 0.0;
-                           for (int d = 0; d < nDim; ++d) {
-                             const IntVect e = IntVect::TheDimensionVector(d);
-                             if (active[d])
-                               part += o(c - e, 1) + o(c + e, 1);
-                           }
-                           n(c, iP_) -= o(c, 0) * part;
-                         });
+        const Array4<Real> x = excess[mfi].array();
+        parallel_for_omp(
+            mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+              amrex::ignore_unused(k);
+              const IntVect c{ AMREX_D_DECL(i, j, k) };
+              Real gain = 0.0, region = x(c, 1);
+              for (int d = 0; d < nDim; ++d) {
+                if (!active[d])
+                  continue;
+                for (int side = -1; side <= 1; side += 2) {
+                  const IntVect c2 = c + side * IntVect::TheDimensionVector(d);
+                  if (x(c, 1) + x(c2, 1) > 0.0)
+                    gain += x(c2, 0) - x(c, 0);
+                  region = amrex::max(region, x(c2, 1));
+                }
+              }
+              n(c, iP_) += rate * gain;
+              x(c, 2) = region;
+            });
       }
     }
-    if (!isDone)
+    if (!isDone) {
+      reason = "the internal energy near a cell is too small";
       return false;
+    }
   }
   return true;
 }

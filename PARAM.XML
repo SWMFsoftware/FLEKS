@@ -1241,8 +1241,9 @@ The useDissipation parameter adds numerical diffusion at jumps that the grid
 does not resolve. It is zero in smooth flow. The diffusion also widens current
 sheets that have fewer than about 4 cells per half width. Shocks need it. A step
 that would give a negative density or pressure is repeated with more diffusion.
-With useDissipation=F it is not repeated, and the code stops if moving internal
-energy between neighboring cells does not help.
+With useDissipation=F it is not repeated. If a pressure is still too low, internal
+energy is moved from the surrounding cells. The code stops if this does not help or
+if a density is not positive.
 
 The total energy is conserved up to the tolerance of #EFIELDSOLVER. The code stops
 if the residual of the last field solve exceeds 100 times this tolerance. Mass and

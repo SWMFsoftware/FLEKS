@@ -93,8 +93,9 @@ public:
   amrex::Long make_candidate(const amrex::MultiFab& nodeE);
   // Switch the dissipation on in nLayer cells around the bad cells.
   void force_dissipation(int nLayer);
-  // Move internal energy into the bad cells. Returns false if that fails.
-  bool borrow_energy();
+  // Move internal energy into the bad cells from a region around them, which
+  // grows until it holds enough. Returns false and the reason if that fails.
+  bool borrow_energy(std::string& reason);
   // Store the candidate as the new state.
   void accept();
   // Six moments: remove the anisotropy that the firehose and mirror

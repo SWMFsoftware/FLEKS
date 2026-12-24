@@ -100,6 +100,7 @@ void Pic::update_moment_fluid() {
   const bool useRetry = momentFluidParam.useDissipation;
   const int nTryMax = useRetry ? 4 : 1;
   Real tolerance = 0.0;
+  std::string reason;
   for (int iTry = 0; iTry < nTryMax; ++iTry) {
     fluid.prepare();
     tolerance = solve_moment_fluid_passes(rhsMF, iLev);
@@ -107,8 +108,8 @@ void Pic::update_moment_fluid() {
       break;
     if (iTry + 1 < nTryMax) {
       fluid.force_dissipation(2 + iTry);
-    } else if (!fluid.borrow_energy()) {
-      Abort(printPrefix + " #MOMENTFLUID: density or pressure is not positive" +
+    } else if (!fluid.borrow_energy(reason)) {
+      Abort(printPrefix + " #MOMENTFLUID: " + reason +
             (useRetry ? " after three retries. Reduce"
                       : ". Set useDissipation to T, reduce") +
             " the time step or refine the grid.");
