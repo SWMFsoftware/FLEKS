@@ -840,7 +840,8 @@ private:
     }
     return true;
   }
-  // Mass and macroparticle count of each species at the first log line.
+  // Mass and macroparticle count of each species at the first log line. The
+  // count is negative if the next line has to set it again.
   amrex::Vector<amrex::Real> logMass0_, logCount0_;
   void check_particle_conservation(const amrex::Real *mass,
                                    const amrex::Real *count);
@@ -1317,6 +1318,7 @@ public:
   bool use_divE_correction() const {
     return doCorrectDivE && has_particle_species();
   }
+  void check_particle_charge() const;
   amrex::Real max_transport_number() const;
   // Stop if a restart would not use all the files of its species.
   void check_restart_species() const;

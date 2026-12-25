@@ -1166,6 +1166,8 @@ void Pic::check_particle_conservation(const Real* mass, const Real* count) {
   // Round-off of the sums: the particles change processes and order.
   const Real massTolerance = 1e-10;
   for (int i = 0; i < nSpecies; ++i) {
+    if (logCount0_[i] < 0)
+      logCount0_[i] = count[i];
     std::stringstream ss;
     if (logMass0_[i] > 0 &&
         std::abs(mass[i] / logMass0_[i] - 1) > massTolerance) {

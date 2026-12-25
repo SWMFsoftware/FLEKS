@@ -100,11 +100,8 @@ void Pic::init_moment_fluid() {
     isSame = isSame && nOld == nNew;
     hasParticles = hasParticles || nNew == 0 || (particlesInitialized && !nOld);
   }
-  // The charge of a particle is its number weight.
   if (hasParticles)
-    for (int i = 0; i < nSpecies; ++i)
-      reject(std::abs(fi->get_species_charge(i)) != 1.0,
-             "particles together with species whose charge is not 1 or -1");
+    check_particle_charge();
 
   if (isSame) {
     momentFluid->update_param(momentFluidParam);
@@ -139,6 +136,15 @@ void Pic::check_restart_species() const {
   if (savedRegion_ != has_pic_region())
     Abort("#PICREGION" + text + "they were written " +
           (savedRegion_ ? "with" : "without") + " a PIC region.");
+}
+
+//==========================================================
+// The charge of a particle is its number weight.
+void Pic::check_particle_charge() const {
+  for (int i = 0; i < nSpecies; ++i)
+    if (std::abs(fi->get_species_charge(i)) != 1.0)
+      Abort("#MOMENTFLUID does not support particles together with species "
+            "whose charge is not 1 or -1.");
 }
 
 //==========================================================
@@ -220,6 +226,8 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
   timing_func("Pic::convert_species");
   if (n_lev() > 1)
     Abort("#MOMENTFLUID does not support mesh refinement.");
+  if (!newFluid)
+    check_particle_charge();
   const int iLev = 0;
   const BoxArray& ba = boxArray(iLev);
   const DistributionMapping& dm = DistributionMap(iLev);
@@ -313,6 +321,12 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
     for (int i : toParticles)
       parts[i]->drift(halfNew);
   }
+
+  // The number of particles changes, but not the mass.
+  for (const auto& list : { toFluid, toParticles })
+    for (int i : list)
+      if (!logCount0_.empty())
+        logCount0_[i] = -1.0;
 
   if (newFluid)
     newFluid->set_initialized();

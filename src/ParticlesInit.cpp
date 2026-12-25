@@ -1044,27 +1044,30 @@ void Particles<NStructReal, NStructInt>::sample_fluid_state(
       rngVel.set_seed(seed + 1 + 104729L * (speciesID + 1));
 
       // Normal deviates in pairs +xi, -xi: no mean velocity and no heat flux.
-      // Then scale them to a covariance of exactly one.
-      Real cov[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-      for (int n = 0; n < nPair; ++n) {
-        Real g[4];
-        for (int c = 0; c < 4; c += 2) {
-          const Real r =
-              std::sqrt(-2.0 * std::log(1.0 - .999999999 * rngVel()));
-          const Real angle = 2.0 * M_PI * rngVel();
-          g[c] = r * std::cos(angle);
-          g[c + 1] = r * std::sin(angle);
-        }
-        xi[n] = { g[0], g[1], g[2] };
-        cov[0] += g[0] * g[0] / nPair;
-        cov[1] += g[1] * g[1] / nPair;
-        cov[2] += g[2] * g[2] / nPair;
-        cov[3] += g[0] * g[1] / nPair;
-        cov[4] += g[0] * g[2] / nPair;
-        cov[5] += g[1] * g[2] / nPair;
-      }
+      // Then scale them to a covariance of exactly one. Few pairs can lie in a
+      // plane by chance: draw them again.
       Real s[3][3], t[3][3], pressure[6];
-      cholesky(cov, s);
+      do {
+        Real cov[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+        for (int n = 0; n < nPair; ++n) {
+          Real g[4];
+          for (int c = 0; c < 4; c += 2) {
+            const Real r =
+                std::sqrt(-2.0 * std::log(1.0 - .999999999 * rngVel()));
+            const Real angle = 2.0 * M_PI * rngVel();
+            g[c] = r * std::cos(angle);
+            g[c + 1] = r * std::sin(angle);
+          }
+          xi[n] = { g[0], g[1], g[2] };
+          cov[0] += g[0] * g[0] / nPair;
+          cov[1] += g[1] * g[1] / nPair;
+          cov[2] += g[2] * g[2] / nPair;
+          cov[3] += g[0] * g[1] / nPair;
+          cov[4] += g[0] * g[2] / nPair;
+          cov[5] += g[1] * g[2] / nPair;
+        }
+        cholesky(cov, s);
+      } while (s[0][0] == 0.0 || s[1][1] == 0.0 || s[2][2] == 0.0);
       for (int c = 0; c < 6; ++c)
         pressure[c] = state(ijk, 4 + c) / rho;
       cholesky(pressure, t);
