@@ -36,6 +36,8 @@ void Pic::init_moment_fluid() {
   };
   if (!usePIC || !solveEM || fieldSolverMode != PicSolverMode::Implicit)
     Abort("#MOMENTFLUID needs the implicit field solver (#SOLVEEM T).");
+  // The exchange of particles with the fluid runs on the host.
+  reject(fleksUseGpu && useRegion, "#PICREGION on GPUs");
   reject(n_lev_max() > 1 && has_refinement_regions(), "mesh refinement");
   reject(use_body(), "#BODY");
   reject(intrinsicB_ && intrinsicB_->is_active(),
@@ -226,6 +228,9 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
   timing_func("Pic::convert_species");
   if (n_lev() > 1)
     Abort("#MOMENTFLUID does not support mesh refinement.");
+  if (fleksUseGpu)
+    Abort("#MOMENTFLUID cannot change a species between particles and a fluid "
+          "on GPUs.");
   if (!newFluid)
     check_particle_charge();
   const int iLev = 0;
