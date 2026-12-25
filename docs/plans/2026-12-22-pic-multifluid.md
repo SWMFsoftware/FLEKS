@@ -30,7 +30,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | 0C, profile | Done on a laptop for GEM decks, with the study of reduced particles per cell (Section 3.5). The target hardware is open |
 | 1, full-domain fluid | Implemented and tested on CPUs |
 | Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
-| 2, mixed response, charge correction, conversion | Done for whole species in all cells in FLEKS, and for fixed regions in a 2D prototype without particle exchange (Section 6) |
+| 2, mixed response, charge correction, conversion | Done for whole species in all cells in FLEKS (Section 6). Fixed regions are in phase 3 |
 | 3, particle exchange across fixed interfaces | Fixed regions run in FLEKS in 2D and 3D (Section 6). GEM runs with 21.9% PIC in a taller box stopped, because particle noise pushed the electrons away from the edge of the region. This is fixed, and the runs are being repeated |
 
 **Where it is documented.**
@@ -414,7 +414,7 @@ At rest the coupling conserves energy to roundoff and adds no heating. In fast d
 
 **Conversion between models.** FLEKS already deposits density, momentum, and all six pressure components, so the PIC moments define a ten-moment state directly and a five-moment state through the trace. Bin particles at $\mathbf x^{n+1/2}-\tfrac h2\mathbf v^n$ so that positions and velocities are both at $t^n$. Compute this position for the conversion only and leave the stored one unchanged. In the other direction, draw velocities from a Gaussian with mean $\mathbf u$ and covariance $P/\rho$, that is $\mathbf v=\mathbf u+L\boldsymbol\xi$ with $LL^T=P/\rho$, and then advance positions by $\tfrac h2\mathbf v$. Section 5 gives the constraints on both. Ten to five moments keeps the trace, and five to ten starts from $P=pI$.
 
-**Tested.** The conversion rules and particles together with fluids in the same cells are implemented in FLEKS and tested in Phase 2 of Section 6. FLEKS moves the particles themselves to $t^n$, corrects their charge there, and then takes the moments. **Untested.** A spatial PIC–fluid interface in FLEKS and the exchange of particles.
+**Tested.** The conversion rules and particles together with fluids in the same cells are implemented in FLEKS and tested in Phase 2 of Section 6. FLEKS moves the particles themselves to $t^n$, corrects their charge there, and then takes the moments. The exchange of particles across a fixed interface is in Phase 3 of Section 6.
 
 ### 2.9 Dissipation and positivity
 
@@ -684,7 +684,7 @@ $$
 
 which is reached for waves along $\mathbf b$. A scan over direction, $\chi$, and $p_\parallel/p_\perp$ from 0.01 to 100 confirmed the bound and found only real wave speeds. Use $c$ in the sensor, the diffusivities, and $\Lambda$.
 
-**Exchange with other models.** From PIC or ten moments, $p_\parallel=\mathbf b\cdot P\cdot\mathbf b$ and $p_\perp=\tfrac12(\mathrm{tr}P-p_\parallel)$. This drops the nongyrotropic part and keeps the energy. In the other direction, start ten moments from $P=pI+\Delta S$ and draw particles from a bi-Maxwellian along $\mathbf b$. All of these are untested.
+**Exchange with other models.** From PIC or ten moments, $p_\parallel=\mathbf b\cdot P\cdot\mathbf b$ and $p_\perp=\tfrac12(\mathrm{tr}P-p_\parallel)$. This drops the nongyrotropic part and keeps the energy. In the other direction, start ten moments from $P=pI+\Delta S$ and draw particles from a bi-Maxwellian along $\mathbf b$. FLEKS does this when a species changes between particles and six moments, and the test `convert10` covers it. A fluid cannot change its number of moments, so the exchange with ten moments does not exist in FLEKS.
 
 **Prototype tests.** [The six-moment prototype](check_six_moments.py) runs in about half a minute. The linear scan is part of [the magnetized drift test](check_magnetized_drift.py).
 

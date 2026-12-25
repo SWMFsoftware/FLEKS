@@ -136,9 +136,11 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
 
 ### Moment fluids (`#MOMENTFLUID`, with `#FIELDSOLVER implicit`)
 
-- Replaces the particles of **all** species by five-, six- (p_par, p_perp) or
-  ten-moment fluids, chosen per species. Running fluid and particles in different
-  regions is planned but not implemented.
+- Replaces the particles of some or all species by five-, six- (p_par, p_perp) or
+  ten-moment fluids, chosen per species. A species can change between particles and
+  a fluid in a later session.
+- `#PICREGION` keeps particles in a fixed region with the fluids outside. The two
+  exchange mass, momentum and energy across the edge.
 - Shares the implicit Maxwell operator. `Pic::update_moment_fluid` alternates
   explicit transport and GMRES solves `nPass` times. The fluid response is a 3x3
   matrix per cell, applied in `update_E_M_dot_E`.
@@ -149,7 +151,8 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
 - **Constraint:** the fluid adapts to PIC. Do not change the mover, the deposits,
   the time levels or the Gauss's law correction for it. Without the command,
   results must stay identical.
-- Key files: `src/MomentFluid.cpp`, `src/PicMomentFluid.cpp`; algorithm in
+- Key files: `src/MomentFluid.cpp`, `src/PicMomentFluid.cpp`,
+  `src/ParticlesInterface.cpp`; algorithm in
   `doc/Algorithm.tex`; design and results in
   `docs/plans/2026-12-22-pic-multifluid.md`; tests in
   `tests/basic/moment_fluid/`.
