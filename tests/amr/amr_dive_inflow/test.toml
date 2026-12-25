@@ -15,5 +15,11 @@ rtol = 1e-2
 count_rtol = 1e-2
 col_atol = { Ee = 1e-4, qBodyAbsorb = 5e-2 }
 
+[cases.comoving_b0_implicit1]
+description = "Non-periodic 3D implicit1 AMR inflow, single-solve div(E) with #BODY, and wake-interface stabilization"
+rtol = 1e-2
+count_rtol = 1e-2
+col_atol = { Ee = 1e-4, qBodyAbsorb = 5e-2 }
+
 [cases.full]
 description = "Non-periodic semi-implicit PIC AMR inflow + div(E) boundary regression test."

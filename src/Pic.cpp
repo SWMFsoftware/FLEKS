@@ -212,6 +212,8 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
   amrexESolver.clear();
   amrexDivESolver.clear();
   clear_single_solve_divE_cache();
+  uUpwindE.clear();
+  aVacUpwindB.clear();
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (usePIC && reportParticleQuality) {

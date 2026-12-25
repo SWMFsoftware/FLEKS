@@ -362,6 +362,8 @@ private:
 
   // Background velocity and electric field.
   amrex::Vector<amrex::MultiFab> uBg;
+  amrex::Vector<amrex::MultiFab> uUpwindE;
+  amrex::Vector<amrex::MultiFab> aVacUpwindB;
   amrex::Vector<amrex::MultiFab> eBg;
 
   // Mach number: u/v_th
@@ -1436,7 +1438,11 @@ public:
   void measure_covered_B_drift(int iLev);
   // Relax the covered coarse B on iLev toward the restriction of the fine B
   // with a discrete-curl correction, so the coarse div(B) is preserved.
-  void relax_covered_B_to_fine(int iLev);
+  // When vacRelaxWeight is in [0, relaxWeight) in semi-implicit full-PIC,
+  // smoothly attenuate covered-B relaxation from relaxWeight (dense plasma)
+  // down to vacRelaxWeight (evacuated wake, chi_p << 1).
+  void relax_covered_B_to_fine(int iLev, amrex::Real relaxWeight = 1.0,
+                               amrex::Real vacRelaxWeight = -1.0);
   void save_current_moments_to_prev();
   void seed_first_hybrid_step();
 
@@ -1520,7 +1526,10 @@ public:
 
   void update_B();
 
+  void prepare_upwind_E_speed();
+  void prepare_curl_upwind_vac_speed();
   void add_curl_upwind_E(amrex::MultiFab &nodeEmf, int iLev);
+  void add_ghost_curl_upwind_E(amrex::MultiFab &nodeEmf, int iLev);
 
   void correct_B(int iLev);
 
