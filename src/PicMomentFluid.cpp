@@ -119,6 +119,19 @@ void Pic::init_moment_fluid() {
 }
 
 //==========================================================
+// Largest number of cells that the flow plus sound speed may cross per step.
+//
+// A pass multiplies a wave by M = -i C sin(k dx) / 2 where C is this number, so
+// the passes converge for C < 2. The step then multiplies the wave by
+// 2 (1 + M + ... + M^(nPass + 1)) - 1. For 2, 6, 10... passes this is at most 1
+// up to C = 2, also with diffusion. For 3, 7, 11... passes that is true without
+// diffusion only, and other numbers of passes amplify waves with C > 1. If the
+// currents of the species cancel, the field equation does not show this.
+Real Pic::max_transport_number() const {
+  return momentFluidParam.nPass % 4 == 2 ? 2.0 : 1.0;
+}
+
+//==========================================================
 Real Pic::fit_particle_charge(const std::vector<int>& iSpecies,
                               const MultiFab& target) {
   const int iLev = 0;
@@ -335,20 +348,29 @@ void Pic::update_moment_fluid() {
   if (hasRegion)
     fill_pic_cells();
 
-  // The passes converge fast if this number is at most 1. It uses the extremes
-  // over the neighbors of a cell and is often twice the actual flow plus sound
-  // speed, for example in noise next to a PIC region. So a larger number is
-  // allowed as long as the passes converge.
-  const Real courant = dt * fluid.max_transport_rate();
+  // The passes converge fast if the bound is at most 1. It uses the extremes
+  // over the neighbors of a cell and is often twice the actual number, for
+  // example in noise next to a PIC region. So a larger bound is allowed as long
+  // as the passes converge and the actual number keeps all waves stable.
+  const auto rate = fluid.max_transport_rate();
+  const Real actual = dt * rate.actual, courant = dt * rate.bound;
+  const Real maxActual = max_transport_number();
+  if (!(actual <= maxActual))
+    Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
+          "(flow + sound speed) / dx = " + std::to_string(actual) +
+          " must not exceed " + std::to_string(static_cast<int>(maxActual)) +
+          " with nPass = " + std::to_string(momentFluidParam.nPass) + ".");
   constexpr Real maxCourant = 3.0;
   if (!(courant <= maxCourant))
     Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
-          "(flow + sound speed) / dx = " + std::to_string(courant) +
-          " must not exceed 3.");
+          "(flow + sound speed) / dx with the extreme values of neighbor " +
+          "cells = " + std::to_string(courant) + " must not exceed 3.");
   if (courant > 1.0 && doReport)
     Print() << printPrefix
-            << " #MOMENTFLUID: dt * (flow + sound speed) / dx = " << courant
-            << " is above 1. The passes may converge slowly.\n";
+            << " #MOMENTFLUID: dt * (flow + sound speed) / dx = " << actual
+            << ", and " << courant
+            << " with the extreme values of neighbor cells, is above 1. The "
+               "passes may converge slowly.\n";
 
   nodeB[iLev].FillBoundary(period);
   nodeE[iLev].FillBoundary(period);
@@ -606,6 +628,7 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
   // of two species can cancel in the first pass and not in the later ones.
   Real maxNorm = 0.0;
   Real tolerance = 0.0;
+  constexpr Real eps = std::numeric_limits<Real>::epsilon();
   for (int iPass = 0; iPass < momentFluidParam.nPass; ++iPass) {
     jHat[iLev].setVal(0.0);
     momentFluid->transport(nodeEmid, jHat[iLev]);
@@ -619,7 +642,6 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
 
     // Solve to an absolute error relative to the largest residual so far, but
     // not below roundoff. The relative tolerance is never less than tol.
-    constexpr Real eps = std::numeric_limits<Real>::epsilon();
     tolerance = std::max(tol * maxNorm, 100.0 * eps * maxTerm);
     if (norm > tolerance) {
       eSolver.set_tol(tolerance / norm);
@@ -639,9 +661,13 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
       nodeEmid.FillBoundary(period);
     }
     momentFluid->add_field_kick(nodeEmid);
+    if (iPass + 1 < momentFluidParam.nPass)
+      continue;
     // Change of the equation since the last pass: an estimate of its error.
-    // Changes below the solver tolerance do not count.
-    lastESolverMaxRelErr = norm > tolerance ? norm / maxNorm : 0.0;
+    // Changes below the solver tolerance or the roundoff do not count.
+    const Real roundoff = 100.0 * eps * jCoef * momentFluid->current_norm();
+    lastESolverMaxRelErr =
+        norm > std::max(tolerance, roundoff) ? norm / maxNorm : 0.0;
   }
   return tolerance;
 }

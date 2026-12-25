@@ -101,9 +101,16 @@ public:
   }
   void set_initialized() { isInitialized = true; }
 
-  // Largest rate at which transport crosses a cell. dt * rate <= 1 is needed
-  // for the passes to converge.
-  amrex::Real max_transport_rate();
+  // Largest rate at which transport crosses a cell.
+  struct TransportRate {
+    // Flow plus sound speed of a cell. Waves without charge are unstable if
+    // dt * actual is too large, see Pic::max_transport_number().
+    amrex::Real actual = 0.0;
+    // The same with the extreme values of the neighbors. dt * bound <= 1 is
+    // sufficient for the passes to converge.
+    amrex::Real bound = 0.0;
+  };
+  TransportRate max_transport_rate();
 
   // Step 1: known quantities at the start of the step.
   void begin_step(const amrex::MultiFab& nodeB, amrex::Real dtIn);
@@ -116,6 +123,9 @@ public:
   // out = coef * (current caused by the electric field nodeE).
   void apply_response(const amrex::MultiFab& nodeE, amrex::MultiFab& out,
                       amrex::Real coef) const;
+  // Norm of the currents of the last pass without their cancellation between
+  // the species. It sets the roundoff of the total current.
+  amrex::Real current_norm() const;
   // End of a pass: add the velocity caused by the solved field.
   void add_field_kick(const amrex::MultiFab& nodeE);
 

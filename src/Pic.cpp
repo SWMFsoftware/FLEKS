@@ -2716,7 +2716,7 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
 
     if (momentFluid && tc->get_cfl() > 0) {
       // The fluid transport is explicit.
-      const Real rate = momentFluid->max_transport_rate();
+      const Real rate = momentFluid->max_transport_rate().bound;
       const Real dtFluid =
           rate > 0.0 ? 0.8 / rate : std::numeric_limits<Real>::max();
       if (tc->get_next_dt() > dtFluid) {

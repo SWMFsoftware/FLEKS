@@ -1308,6 +1308,7 @@ public:
   bool use_divE_correction() const {
     return doCorrectDivE && has_particle_species();
   }
+  amrex::Real max_transport_number() const;
   // Replace the particles of some species by fluids or the reverse.
   void convert_species(std::unique_ptr<MomentFluid> newFluid);
   // Shift the particles of the given species until their charge density at the
