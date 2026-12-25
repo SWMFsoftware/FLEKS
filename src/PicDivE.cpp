@@ -113,8 +113,9 @@ void Pic::divE_correct_particle_position() {
   timing_func(nameFunc);
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
     for (int i = 0; i < nSpecies; ++i) {
-      parts[i]->divE_correct_position(centerPhi, iLev, nullptr, nullptr,
-                                      fluid_cells());
+      if (has_particles(i))
+        parts[i]->divE_correct_position(centerPhi, iLev, nullptr, nullptr,
+                                        fluid_cells());
     }
   }
 }
@@ -325,8 +326,9 @@ void Pic::sum_to_center(bool isBeforeCorrection) {
     }
 
     for (int i = 0; i < nSpecies; ++i) {
-      parts[i]->sum_to_center(centerNetChargeNew[iLev], centerMM[iLev],
-                              doNetChargeOnly, iLev);
+      if (has_particles(i))
+        parts[i]->sum_to_center(centerNetChargeNew[iLev], centerMM[iLev],
+                                doNetChargeOnly, iLev);
     }
     if (!doNetChargeOnly) {
       centerMM[iLev].SumBoundary(Geom(iLev).periodicity());

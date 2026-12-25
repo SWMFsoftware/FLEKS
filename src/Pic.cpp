@@ -1928,6 +1928,8 @@ void Pic::re_sampling() {
         pInfo.doPreSplitting || (pInfo.isPPVconstant && !is_fake_2d());
     bool splitInVelocity = false;
     for (int i = 0; i < nSpecies; ++i) {
+      if (!has_particles(i))
+        continue;
       if (splitType == 'F') {
         splitInVelocity = parts[i]->is_neutral();
       } else if (splitType == 'V') {
@@ -2252,6 +2254,8 @@ void Pic::calc_mass_matrix() {
         (use_intrinsic_B() && !nodeB0[iLev].empty()) ? &nodeB0[iLev] : nullptr;
 
     for (int i = 0; i < nSpecies; ++i) {
+      if (!has_particles(i))
+        continue;
       if (useExplicitPIC) {
         parts[i]->calc_jhat(jHat[iLev], nodeB[iLev], nodeB0Lev, tc->get_dt());
       } else {
