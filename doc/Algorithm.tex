@@ -897,7 +897,13 @@ The transport is explicit in the passes and limits the time step to
 \begin{equation}
 h\left[\sum_d\frac{|u_d|}{\Delta x_d} + c_s\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\right] \le 1,
 \end{equation}
-with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step. The extreme values often double the actual number, so a fixed step may exceed the limit up to a factor of 3 as long as the passes converge. The code stops if the limit is exceeded and the last pass still changes the field equation by more than 1\%. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
+with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step. The extreme values often double the actual number, so a fixed step may exceed the limit up to a factor of 3 as long as the passes converge. The code stops if the limit is exceeded and the last pass still changes the field equation by more than 1\%.
+
+The field equation does not show a divergence of the passes if the currents of the species cancel. So the number without the extreme values,
+\begin{equation}
+C = h\max_i\left(\sum_d\frac{|u_d|}{\Delta x_d} + \frac{c_s}{\min_d\Delta x_d}\right),
+\end{equation}
+has its own limit. A pass multiplies a wave by $M = -\frac{i}{2}C\sin k\Delta x$, and a step with $n$ passes multiplies it by $2\sum_{m=0}^{n+1}M^m - 1$. For $n = 2, 6, 10, \dots$ the modulus is at most 1 up to $C = 2$, also with diffusion if its coefficient is multiplied by $q^{-3}$ where the waves cross $q > 1$ cells per step. The code does this and stops for $C > 2$. For other $n$ it stops for $C > 1$. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
 
 \subsection{Fluids together with particles}
 

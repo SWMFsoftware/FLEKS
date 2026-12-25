@@ -289,7 +289,7 @@ The new internal energy is $e^{n+1}=\mathcal E^{n+1}-|\mathbf m^{n+1}|^2/(2\rho^
 | Pressure force from an explicit half step | < 1e-11 | 3e-4 |
 | $\theta=0.51$ | 7e-5 | 7e-5 |
 
-Six passes leave a growth of at most 9e-6 per step, or 1% in 1,000 steps. Use eight for much longer runs. Test the count again whenever the largest flow or thermal Courant number rises. The explicit half-step pressure of an earlier draft works only for five moments. Taking the drift current from half-step density also fails, with growth up to 0.04.
+Six passes leave a growth of at most 9e-6 per step, or 1% in 1,000 steps. Use eight for much longer runs, with the lower limit of the time step in Section 2.9. Test the count again whenever the largest flow or thermal Courant number rises. The explicit half-step pressure of an earlier draft works only for five moments. Taking the drift current from half-step density also fails, with growth up to 0.04.
 
 ### 2.7 Pressure equations
 
@@ -442,6 +442,8 @@ $$
 \kappa_{s,d}=\phi\,\tfrac{\Delta x_d}2(|u_{s,d}|+c_s).
 $$
 
+Let $q=h(|u_d|+c)/\Delta x_d$ be the number of cells that this speed crosses per step. For $q>1$ multiply $\kappa$ by $1/q^3$. Otherwise the passes amplify the diffusion itself, see "Time step" below.
+
 The first is for mass and **must be the same for electrons and ions**. The second is for the momentum and pressure of species $s$. With separate mass diffusivities the linear drift test grows by up to 5e-3 per step. With a common one it does not grow, because a neutral density gradient then carries no current.
 
 **Which cells exchange.** The dissipation works node by node. Along direction $d$, half of the $2^D$ cells around a node lie on each side of it. A cell $i$ exchanges with the mean of the cells on the **opposite** side:
@@ -511,7 +513,19 @@ with the extremes over cell $i$ and its neighbors. $C$ is $\rho c^2$ of the fast
 | 1.5 | 43 | 47 |
 | 2.0 | 63 | 62 |
 
-With an adaptive step the code limits $h$ to 0.8 of $1/\max\Lambda$. With a fixed step it first stopped above 1. In the GEM runs of Phase 3 this limit was too strict: $\Lambda$ reached 2 while the flow and sound speed crossed about half a cell per step, and 6 and 12 passes differed by at most 0.5% in the reconnected flux. The code now stops above 3, or above 1 if the last pass still changes the field equation by more than 1%. Aim for 0.5 or less where accuracy matters. If the time step chosen for PIC is larger, reduce the step for the whole domain or keep the region in PIC. Conservation holds for any number of passes, but accuracy and stability do not.
+With an adaptive step the code limits $h$ to 0.8 of $1/\max\Lambda$. With a fixed step it first stopped above 1. In the GEM runs of Phase 3 this limit was too strict: $\Lambda$ reached 2 while the flow and sound speed crossed about half a cell per step, and 6 and 12 passes differed by at most 0.5% in the reconnected flux. The code now uses two numbers, $\Lambda$ and the same number without the extremes, $C=h\max_i(\sum_d|u_d|/\Delta x_d+c/\min_d\Delta x_d)$. It stops if $C$ exceeds the limit below, if $\Lambda$ exceeds 3, or if $\Lambda$ exceeds 1 and the last pass still changes the field equation by more than 1%. In three GEM runs with the narrow and the wide region of Section 6, $\Lambda$ reached 1.62 and $C$ at most 0.94. Aim for 0.5 or less where accuracy matters. If the time step chosen for PIC is larger, reduce the step for the whole domain or keep the region in PIC. Conservation holds for any number of passes, but accuracy and stability do not.
+
+**Limit for waves without a current.** The field equation only contains the total current. If the currents of the species cancel, as in a sound wave of a pair plasma, it does not show that the passes diverge. For a wave with wavenumber $k$, a pass multiplies the last change by $M=-\tfrac i2C\sin k\Delta x-\phi q\sin^2\tfrac{k\Delta x}2$, and the conservative update after $n$ passes multiplies the wave by $2\sum_{m=0}^{n+1}M^m-1$. The largest modulus for any $k$ is:
+
+| Passes | $C=0.5$ | 0.7 | 1.0 | 1.5 | 2.0 | 2.5 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.008 | 1.030 | 1.118 | 1.51 | 2.24 | 3.28 |
+| 2, 3 | 1 | 1 | 1 | 1 | 1 | 2.5, 3.1 |
+| 4 | 1.0005 | 1.003 | 1.025 | 1.24 | 2.24 | 5.4 |
+| 5 | 1.0000 | 1.0004 | 1.006 | 1.14 | 2.24 | 6.8 |
+| 6, 7 | 1 | 1 | 1 | 1 | 1 | 6.9, 8.6 |
+
+Full diffusion, $\phi=1$ and $q=C$, is stable up to $C=1$ only. At $C=1.5$ and six passes it gives 21 per step. With the factor $1/q^3$ the modulus is 1 up to $C=2$ for every $\phi$ and 2, 6, or 10 passes. With 3 or 7 passes it exceeds 1 above $C\approx1.5$. So the limit is $C\le2$ for 2, 6, 10, ... passes and $C\le1$ for other numbers. Runs of a pair plasma agree: a short wave grows from $C=2.05$ on and does not grow at 1.97, and a steep wave at $C=1.5$ decays with the factor and fails within five steps without it. In 2D and 3D the averages over the corners damp oblique waves, so the sound speed counts once, with the smallest cell size.
 
 **Unconverged field solves.** Mass, charge, and Gauss's law do not depend on the solver tolerance, but the energy error of a step is proportional to the residual of the last pass. Later passes correct the residuals of earlier ones. Before it accepts a step, the code computes the residual of the final $\bar E$ directly, not from the GMRES estimate. It warns above the tolerance and stops above 100 times the tolerance. The estimate and the direct value agreed to 0.02% in all test decks, except where both are far below the tolerance. In tests with a fixed step and 1 to 8 GMRES iterations, runs that continued regardless changed the total energy by factors up to 7,000. With the stop, the energy error of every accepted step stayed below 1e-10.
 
@@ -1211,11 +1225,11 @@ A change does not start plasma oscillations beyond the noise of random particles
 
 **Problems found.** Copies of the same node in two boxes differed by roundoff in a mixed run, and the fluid mass drifted exponentially. The new $E$ is now made equal on shared nodes. The drift was visible after 30 steps at 1e-10.
 
-**Limits.** Particles require species with a charge of 1 or −1. New particles need an even number of at least 6 per cell. A fluid cannot change its number of moments. Heat flux and all higher moments are lost.
+**Limits.** Particles require species with a charge of 1 or −1. The change is not available on GPUs. New particles need an even number of at least 6 per cell. A fluid cannot change its number of moments. Heat flux and all higher moments are lost.
 
 ### Phase 3 — Particle exchange across fixed interfaces
 
-**State.** Step 1, the prototype [check_crossing.py](check_crossing.py), is done. Step 2, a fixed PIC region in FLEKS, is implemented and tested on CPUs with the limits below. Step 3, the GEM comparison, passes in two boxes with 43.8% and 21.9% PIC. It first found a loss of electrons at the edge of the region, which is fixed.
+**State.** Step 1, the prototype [check_crossing.py](check_crossing.py), is done. Step 2, a fixed PIC region in FLEKS, is implemented and tested on CPUs with the limits below. The code refuses it on GPUs. Step 3, the GEM comparison, passes in two boxes with 43.8% and 21.9% PIC. It first found a loss of electrons at the edge of the region, which is fixed.
 
 **Step 1, prototype.** It has one dimension, three velocity components, two interfaces in a periodic domain, and 100 particles per cell and species. It takes about 3 minutes.
 

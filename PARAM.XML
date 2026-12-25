@@ -1228,7 +1228,8 @@ are read only if useMomentFluid is T.
 
 The nPass parameter is the number of alternating fluid transport and field
 solves per step. Each pass costs one GMRES solve that starts from the last pass.
-Fewer than 4 passes let short waves grow slowly. 6 is recommended. The code warns
+Fewer than 4 passes let short waves grow slowly. 6 is recommended. With 2, 6 or 10
+passes the time step can be twice as large as with other numbers. The code warns
 if the last pass still changes the field equation by more than 0.1\% of the largest
 change in the step.
 
@@ -1257,12 +1258,15 @@ is used. #UPWINDB removes magnetic energy and does not heat the plasma. The code
 if the residual of the last field solve exceeds 100 times this tolerance. Mass and
 Gauss's law are conserved to roundoff. The transport is explicit, so the flow
 plus the fastest thermal wave (the electrons in most cases) should not cross more
-than one cell per step. The code compares every cell with its neighbors, so the number it
-prints is often twice the actual one. With useFixedDt=F in #TIMESTEPPING the code limits
-the step to 80\% of this value. With a fixed step the number can reach 3 as long as the
-passes converge. The code reports numbers above 1. It stops if the number exceeds 3, or if it
-exceeds 1 and the last pass still changes the field equation by more than 1\%. Species
-with particles keep their usual limits in addition. The plasma frequency, the gyrofrequency and the light speed do not limit the step.
+than one cell per step. The code calculates this number for every cell, and an upper bound
+with the extreme values of the neighbor cells, which is often twice as large. With
+useFixedDt=F in #TIMESTEPPING the code limits the step to 80\% of the value where the
+bound is 1. With a fixed step the code reports bounds above 1. It stops if the actual
+number exceeds 2 (or 1 if nPass is not 2, 6 or 10), because waves then grow in every
+step. It also stops if the bound exceeds 3, or if the bound exceeds 1 and the last pass
+still changes the field equation by more than 1\%. Species with particles keep their
+usual limits in addition. The plasma frequency, the gyrofrequency and the light speed do
+not limit the step.
 
 This command needs #SOLVEEM T, periodic boundaries and a single level. EFieldTol
 in #EFIELDSOLVER must be between 0 and 1, and EFieldIter at least 1.
@@ -1281,12 +1285,37 @@ particles start with a normal distribution, so higher moments are lost. The chan
 conserves the mass, momentum and energy of each species to roundoff. Small shifts of
 the particle positions keep Gauss's law. New particles use #PARTICLES, which must give
 an even number of at least 6 particles per cell. The code prints how exact the change is.
+A species cannot change on GPUs.
 
 A restart file holds particles or a fluid for each species. The first session after a
 restart must use the nMoment of the run that wrote the file. A later session can
-change it.
+change it. The code stops if the input does not agree with #SAVEDFLUID in the restart
+header.
 
 Default is useMomentFluid=F.
+</command>
+
+<command name="SAVEDFLUID"
+         alias="SAVEDFLUID_FLEKS0,SAVEDFLUID_FLEKS1,SAVEDFLUID_FLEKS2"
+         multiple="T">
+  <parameter name="nSpecies" type="integer" min="0" max="15" default="0"/>
+  <for from="1" to="$nSpecies">
+    <parameter name="nMoment" type="integer"/>
+  </for>
+  <parameter name="hasPicRegion" type="logical"/>
+
+#SAVEDFLUID
+2                           nSpecies
+0                           nMoment
+10                          nMoment
+F                           hasPicRegion
+
+How the restart files hold each species: nMoment is 0 for particles and the number of
+moments for a fluid of #MOMENTFLUID. hasPicRegion is T for a run with #PICREGION. The
+code stops if the input of the restart does not agree.
+
+This command should only exist in the restart file FLEKSX_restart.H. Files without it
+hold particles, or come from a version that did not write it.
 </command>
 
 <command name="PICREGION" alias="PICREGION_FLEKS0,PICREGION_FLEKS1,PICREGION_FLEKS2"
@@ -1317,7 +1346,8 @@ conserves the mass, momentum and energy at the edge and the charge in Gauss's la
 output variables contain the particles and the fluids.
 
 This command needs #MOMENTFLUID with useDissipation=T and an nMoment that is not 0 for
-every species, and #DIVE with the correction switched on. #COMOVING is refused. The
+every species, and #DIVE with the correction switched on. #COMOVING is refused, and so
+are GPUs. The
 region and the species cannot change in a later session. A restart needs the same region.
 
 The time step times the largest gyrofrequency should stay below 5. Above this limit the
