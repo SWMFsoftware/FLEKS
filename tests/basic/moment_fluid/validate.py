@@ -118,13 +118,14 @@ def _swap_species(deck):
     return "\n".join(lines) + "\n"
 
 
-def _rerun(changes, n_proc=None, must_stop=False, edit=None):
+def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None):
     """Run the deck again with other parameter values {name: value}.
 
     The function edit can change the text of the deck further.
 
     Returns the output and the rows of the log. The run must finish, or stop
-    with an error if must_stop is set.
+    with an error if must_stop is set. read(folder) can read the plots before the
+    folder is deleted.
     """
     if n_proc is None:
         n_proc = _n_proc()
@@ -159,6 +160,8 @@ def _rerun(changes, n_proc=None, must_stop=False, edit=None):
         if not rows:
             raise CheckError(f"The run with {changes} has no log")
         _check_finite(rows, f"The log of the run with {changes}")
+        if read:
+            read(os.path.join(path, "PC", "plots"))
         return run.stdout + run.stderr, rows
     finally:
         shutil.rmtree(path, ignore_errors=True)
@@ -195,13 +198,53 @@ def _check_large_step(text):
     if not (len(rows) == 11 and change < 1e-7):
         return False, f"Total energy changes by {change:.1e} with a large time step"
     for changes, message in (
-        ({"dt": 0.12, "nPass": 1}, "passes do not converge"),
-        ({"dt": 0.3}, "must not exceed 3"),
+        ({"dt": 0.12, "nPass": 2}, "passes do not converge"),
+        ({"dt": 0.3}, "must not exceed"),
     ):
         out, _ = _rerun(changes, must_stop=True)
         if message not in out:
             return False, f"The run with {changes} did not stop for its time step"
     return True, text + ", stops only if a large step does not converge"
+
+
+def _check_neutral_waves(text):
+    """Waves without a current: the field equation does not show if they grow."""
+    # Number of cells that the sound wave crosses per step.
+    number = math.sqrt(5.0 / 3.0 * 5e-4) / 0.5
+    short = {"nCellY": 1, "maxBlockSizeY": 1, "waveMode": 8}
+
+    def edit(deck):
+        """Five moments for both species, so their currents cancel."""
+        return re.sub(r"(?m)^10( +nMoment)", r"5\1", deck)
+
+    steep = {**short, "waveMode": 7, "pert": 0.3, "dt": 1.5 / number, "MaxIter": 10}
+    # The passes amplify the short wave above 2. In the steep wave the diffusion
+    # would grow if it did not decrease with the time step.
+    for changes in ({**short, "dt": 1.95 / number, "MaxIter": 200}, steep):
+        _, rows = _rerun(changes, edit=edit)
+        if rows[-1]["nStep"] != changes["MaxIter"]:
+            return False, f"The run with {changes} ended early"
+    for changes, limit in (
+        ({**short, "dt": 2.05 / number}, 2),
+        ({**short, "dt": 1.05 / number, "nPass": 4}, 1),
+    ):
+        out, _ = _rerun(changes, must_stop=True, edit=edit)
+        if f"must not exceed {limit} with nPass" not in out:
+            return False, f"The run with {changes} did not stop for its time step"
+    return True, text + ", neutral waves limit the time step"
+
+
+def _check_charge_two(text):
+    """Fluids can have any charge, but particles cannot take it over."""
+
+    def edit(deck):
+        deck = re.sub(r"(?m)^(-?)1\.0( +charge)", r"\g<1>2.0\2", deck)
+        return deck + "\n#RUN\n\n#MOMENTFLUID\nF\t\tuseMomentFluid\n\n#STOP\n9\t\tMaxIter\n-1\t\tTimeMax\n"
+
+    out, rows = _rerun({"MaxIter": 5}, must_stop=True, edit=edit)
+    if "whose charge is not 1 or -1" not in out or rows[-1]["nStep"] != 5:
+        return False, "Fluids with charge 2 changed to particles"
+    return True, text + ", no particles with charge 2"
 
 
 def _check_stream_reruns(pic_diags, text):
@@ -436,10 +479,14 @@ def _check_particles(case, rows, text):
         return False, text
     if case == "convert":
         exact = _check_changes(_stdout(), 7)
-        # A fluid without a time step between two changes.
-        out, _ = _rerun(
-            {}, edit=lambda deck: re.sub(r"(?m)^100( +MaxIter)", r"50\1", deck)
-        )
+
+        def edit(deck):
+            """A fluid without a time step between two changes. Without resampling
+            the code checks the number of particles."""
+            deck = re.sub(r"(?m)^100( +MaxIter)", r"50\1", deck)
+            return deck.replace("#STOP\n", "#RESAMPLING\nF\t\tdoReSampling\n\n#STOP\n", 1)
+
+        out, _ = _rerun({}, edit=edit)
         text += f", changes exact to {max(exact, _check_changes(out, 7)):.0e}"
     if case == "convert10":
         text += f", changes exact to {_check_changes(_stdout(), 6):.0e}"
@@ -536,6 +583,43 @@ def _check_region(rows, text):
         if not (len(rows) == len(again) and change < 1e-10):
             return False, text
     return True, text
+
+
+def _check_region_six(text):
+    """Six moments with p_perp = 4 p_par and B along x keep this ratio in the output
+    next to the region. It fell where the cells of the region had no velocity."""
+
+    def edit(deck):
+        deck = re.sub(r"(?m)^(5|10)( +nMoment)", r"6\2", deck)
+        deck = re.sub(r"(?m)^\S+( +limiterRate)", r"0.0\1", deck)
+        deck = re.sub(r"(?ms)^#SAVEPLOT\n.*?(?=^#)", "", deck)
+        wave = "#TESTCASE\nConvectionWave\n0.0\t\tfrac\n4.0\t\tanisoTPerpOverTPar\n\n"
+        plot = "#SAVEPLOT\n1\t\tnPlot\nz=0 var real8 pic\t\tplotString\n1\t\tdn\n-1\t\tdt\n1\t\tdx\n"
+        return deck.replace(
+            "#STOP\n", wave + plot + "pXXS1 pYYS1 pZZS1\t\tvarName\n\n#STOP\n"
+        )
+
+    error = []
+
+    def read(folder):
+        # One record per node: dx, position, variables.
+        kind = [("n", "<i4"), ("v", "<f8", 7), ("m", "<i4")]
+        files = glob.glob(os.path.join(folder, "z=0*_n00000000_pe*.idl"))
+        nodes = np.concatenate([np.fromfile(f, dtype=kind)["v"] for f in files])
+        with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
+            deck = f.read()
+        # The nodes on the edges get a part of their pressure from the particles.
+        near = [
+            _in_region(deck, nodes[:, 1] + i, nodes[:, 2] + j, 0.0 * nodes[:, 1])
+            for i in (-0.1, 0.1)
+            for j in (-0.1, 0.1)
+        ]
+        out = nodes[~np.any(near, axis=0)]
+        error.append(np.abs((out[:, 5] + out[:, 6]) / (8.0 * out[:, 4]) - 1.0).max())
+
+    _rerun({"MaxIter": 1}, edit=edit, read=read)
+    text += f", six-moment pressure at the edge {error[0]:.0e}"
+    return bool(error[0] < 1e-6), text
 
 
 def _check_region_edge(plots, text):
@@ -642,7 +726,10 @@ def _validate(pic_diags, test_name):
     if case in PARTICLES:
         return _check_particles(case, pic_diags, text)
     if case in REGIONS:
-        return _check_region(pic_diags, text)
+        is_good, text = _check_region(pic_diags, text)
+        if is_good and case == "region":
+            is_good, text = _check_region_six(text)
+        return is_good, text
     if case != "region_edge" and last.get("nParticles", 0) != 0:
         return False, "Particles were created"
 
@@ -701,6 +788,9 @@ def _validate(pic_diags, test_name):
             omega,
         )
         is_good, text = _check_error(fit / omega - 1.0, text)
+        for check in (_check_neutral_waves, _check_charge_two):
+            if is_good:
+                is_good, text = check(text)
         if not is_good:
             return False, text
     elif case in PLOT_CHECKS:

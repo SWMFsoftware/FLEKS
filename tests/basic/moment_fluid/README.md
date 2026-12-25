@@ -15,7 +15,7 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.drift5` | The five-moment wave in a plasma that drifts by 0.3 cells per step | Same frequency, and the mean field energy stays within 3%. A rerun with `#COMOVING` gives the same log. Reruns with a single pass and with 1% net charge print their warnings |
 | `PARAM.in.cross5` | A wave of 2.3 cells in a plasma that drifts across B, `wpe*dt = 10`, `Omega_e*dt = 2` | The largest fluctuation of Ey in the second half of 61 plots is below 0.95 times that in the first half. The code gives 0.83, and a growth of 0.02% per step fails. It would grow by 0.35% per step if the magnetic force used B without the average |
 | `PARAM.in.stiff5` | The drift of `PARAM.in` with `wpe*dt = 300`, 200 steps | The solver accepts a residual at the roundoff of the current, which is much larger than the right-hand side. The electron energy changes by less than 1e-9 |
-| `PARAM.in.pair` | Standing sound wave in a pair plasma, one species with five and one with ten moments, no field at the start | The first residual of the first step is exactly zero, and the solver must still converge. Frequency within 2% of `k sqrt(((5/3) p1 + 3 p2)/(rho1 + rho2))` |
+| `PARAM.in.pair` | Standing sound wave in a pair plasma, one species with five and one with ten moments, no field at the start | The first residual of the first step is exactly zero, and the solver must still converge. Frequency within 2% of `k sqrt(((5/3) p1 + 3 p2)/(rho1 + rho2))`. Reruns with five moments for both species, whose currents cancel: a short wave that crosses 1.95 cells per step and a steep wave with 1.5 cells must finish, and 2.05 cells, or 1.05 cells with 4 passes, must stop. A change to particles must stop for charges of 2 and -2 |
 | `PARAM.in.mirror6` | The Alfven wave state with `p_perp = 4 p_par`, limiter on | The anisotropy ends within 1% of the mirror threshold |
 | `PARAM.in.firehose6` | The state of `mirror6` with `p_par = 5 p_perp` in a weaker field, limiter on | The anisotropy ends within 1% of the firehose threshold |
 | `PARAM.in.stream5` | Electrons stream through ions, five moments, adaptive time step | Some steps are retried, the fluid transport limits some steps, and Gauss's law holds in every cell to 1e-10 in 11 plots. A rerun with other boxes and processors, and one with the species in the opposite order, agree to 1e-6. A rerun with `pert = 0.03`, where several adjacent cells need energy, must finish. Reruns with `useDissipation = F`: with 32 cells a step is repaired and the run continues, with 64 cells the run must stop. Neither may retry |
@@ -23,7 +23,7 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.sheet10` | Periodic double current sheet, ten moments, heat closure, active dissipation | The sheets release magnetic energy, `0.8 < Eb/Eb(0) < 1`. A larger time step runs if the passes converge and stops if they do not |
 | `PARAM.in.mixed5` | Electrons as particles and ions as a five-moment fluid in the same cells | The energy changes by less than 1e-9 of the thermal energy, and Gauss's law holds to 1% of the charge of a species. Without the charge of the fluid the error would be one |
 | `PARAM.in.mixed10` | Electrons as a ten-moment fluid and ions as particles | The same |
-| `PARAM.in.convert` | Five sessions: particles, ten moments, particles, only the electrons as a fluid, only the ions as a fluid | The same, and every change keeps mass, momentum and energy to 1e-11 and the charge density to 1e-9. The same in a rerun where a fluid takes no time step |
+| `PARAM.in.convert` | Five sessions: particles, ten moments, particles, only the electrons as a fluid, only the ions as a fluid | The same, and every change keeps mass, momentum and energy to 1e-11 and the charge density to 1e-9. The same in a rerun without `#RESAMPLING` where a fluid takes no time step |
 | `PARAM.in.convert10` | Particles, ten- and six-moment fluids, particles, fluids in a drifting plasma with `p_perp = 4 p_par` | The phase of a density wave shows the positions to half of a half step. The parallel pressure and, for ten moments, the norm of the pressure tensor stay within 3% |
 | `PARAM.in.region` | Flow along B through a fixed PIC region (`#PICREGION`) with a reentrant corner, five-moment electrons and ten-moment ions outside | See below |
 | `PARAM.in.region_cross` | Drift across B through a PIC region at the periodic boundaries, ten-moment electrons and six-moment ions outside | See below |
@@ -36,7 +36,8 @@ within -2% and +10%. Gauss's law must hold to 1% of the charge of a species wher
 particles reach, and to 1e-9 in the fluid beyond. The density and velocity of the uniform
 plasma must stay within 5% and the pressure within 10%, inside and outside the region. Two
 reruns must give the same energies to 1e-10: one with another number of processes, and one
-with two processes that balances the load in every step.
+with two processes that balances the load in every step. A rerun of `region` with six
+moments and `p_perp = 4 p_par` must give this ratio in the output up to the edge.
 
 Every case checks that total energy and the mass of each species are conserved
 and, without a PIC region, that a fluid species has no particles. NaN in a log or plot, a missing plot and a

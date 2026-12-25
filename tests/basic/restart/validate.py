@@ -299,17 +299,19 @@ def _build_restart_param(orig_param_text):
     return "\n\n".join(parts) + "\n"
 
 
-def _check_needs_region(restart_param, restart_out):
-    """A restart without the #PICREGION of the run must stop. None if it does."""
+def _check_needs_commands(restart_param, restart_out, commands):
+    """A restart without these commands of the run must stop. None if it does."""
     path = os.path.join(RUN_DIR, "no_region")
     shutil.rmtree(path, ignore_errors=True)
     try:
         for folder in ("plots", "restartOUT"):
             os.makedirs(os.path.join(path, "PC", folder))
         shutil.copytree(restart_out, os.path.join(path, "PC", "restartIN"))
-        param, n = re.subn(r"(?m)^#PICREGION\n.*\n", "", restart_param)
-        if n != 1:
-            return "The deck has no #PICREGION"
+        param = restart_param
+        for command in commands:
+            param, n = re.subn(rf"(?m)^{command}\n(?:(?!#).*\n)*", "", param)
+            if n != 1:
+                return f"The deck has no {command}"
         with open(os.path.join(path, "PARAM.in"), "w") as f:
             f.write(param)
         res = subprocess.run(
@@ -320,8 +322,8 @@ def _check_needs_region(restart_param, restart_out):
             timeout=120,
         )
         out = res.stdout + res.stderr
-        if res.returncode == 0 or "#PICREGION does not match" not in out:
-            return "A restart without the PIC region did not stop as expected"
+        if res.returncode == 0 or f"{commands[-1]} does not match" not in out:
+            return f"A restart without {commands} did not stop as expected"
         return None
     finally:
         shutil.rmtree(path, ignore_errors=True)
@@ -427,9 +429,11 @@ def validate_log(pic_diags=None, test_name=None):
             )
 
         if test_name and "region" in test_name.lower():
-            err = _check_needs_region(restart_param, restart_out)
-            if err is not None:
-                return False, err
+            # Without both commands the run would be full PIC and lose the fluid.
+            for commands in (("#PICREGION",), ("#PICREGION", "#MOMENTFLUID")):
+                err = _check_needs_commands(restart_param, restart_out, commands)
+                if err is not None:
+                    return False, err
 
         max_log_err = 0.0
         for rrow in rst_rows:
