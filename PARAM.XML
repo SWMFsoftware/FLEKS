@@ -1228,7 +1228,7 @@ are read only if useMomentFluid is T.
 
 The nPass parameter is the number of alternating fluid transport and field
 solves per step. Each pass costs one GMRES solve that starts from the last pass.
-Fewer than 4 passes let short waves grow slowly. 6 is recommended. With 2, 6 or 10
+6 is recommended. With 1, 4, 5, 8 or 9 passes short waves grow slowly. With 2 or 6
 passes the time step can be twice as large as with other numbers. The code warns
 if the last pass still changes the field equation by more than 0.1\% of the largest
 change in the step.
@@ -1262,7 +1262,7 @@ than one cell per step. The code calculates this number for every cell, and an u
 with the extreme values of the neighbor cells, which is often twice as large. With
 useFixedDt=F in #TIMESTEPPING the code limits the step to 80\% of the value where the
 bound is 1. With a fixed step the code reports bounds above 1. It stops if the actual
-number exceeds 2 (or 1 if nPass is not 2, 6 or 10), because waves then grow in every
+number exceeds 2 (or 1 if nPass is not 2 or 6), because waves then grow in every
 step. It also stops if the bound exceeds 3, or if the bound exceeds 1 and the last pass
 still changes the field equation by more than 1\%. Species with particles keep their
 usual limits in addition. The plasma frequency, the gyrofrequency and the light speed do
@@ -1314,8 +1314,10 @@ How the restart files hold each species: nMoment is 0 for particles and the numb
 moments for a fluid of #MOMENTFLUID. hasPicRegion is T for a run with #PICREGION. The
 code stops if the input of the restart does not agree.
 
-This command should only exist in the restart file FLEKSX_restart.H. Files without it
-hold particles, or come from a version that did not write it.
+This command should only exist in the restart file FLEKSX_restart.H. A run that has had
+a fluid keeps writing it after all species have become particles, because old fluid
+files can remain in the restart directory. Files without it hold particles, or come
+from a version that did not write it.
 </command>
 
 <command name="PICREGION" alias="PICREGION_FLEKS0,PICREGION_FLEKS1,PICREGION_FLEKS2"
@@ -2199,7 +2201,8 @@ E-field / B-field / sinusoidal-density-perturbation seeding; oblique + dir +
 waveLength give an oblique plane wave (wavelength in cells), otherwise the wave
 is x-aligned with kx = 2*pi*waveMode/Lx; guideField adds the uniform Bx0 guide
 field under the B perturbation (B1 = frac*Bx0); velKick adds the matching Alfven
-ion velocity kick; pert is the density perturbation amplitude.
+ion velocity kick; pert is the density perturbation amplitude (along dir if
+oblique).
 
 The presets carry no solver dependence: nothing keys off solveEM/useHybridPIC.
 Any of them can be used in a full-PIC deck as well.

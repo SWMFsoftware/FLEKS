@@ -238,7 +238,7 @@ together with the pressure equation of Section 2.7. As in the existing PIC solve
 2. **Field solve.** Solve for $\bar E$ with GMRES. The matrix holds the field terms, `nodeMM`, and the local fluid response $\delta J=\tfrac h2a^2W^\dagger[\tilde\rho\,\alpha_bW\bar E]$. The response is a stored $3\times3$ matrix per cell, summed over species, so a product needs no transport and no extra ghost exchange.
 3. **Kick.** Set $\bar{\mathbf u}=\mathbf u^*+\tfrac h2a\,\alpha_bW\bar E$.
 
-Each solve starts from the last $\bar E$. All passes are solved to the same absolute error, so later passes need fewer iterations. This error is the solver tolerance times the largest residual so far, normally the first, but at least 100 times the machine precision times the larger of the right-hand side and the current term. The first residual alone is not a safe scale. In a pair plasma at rest whose species have different closures, the currents cancel exactly in the first pass but not in later ones. The right-hand side alone is too small for the roundoff at large $\omega_{pe}h$, where the current and the fluid response to $\bar E$ nearly cancel. The error of the passes shrinks by a factor of roughly $\tfrac h2(|\mathbf u|+c_{\rm fast})\|\mathbf G\|$, with $\|\mathbf G\|\le(\sum_d\Delta x_d^{-2})^{1/2}$.
+Each solve starts from the last $\bar E$. All passes are solved to the same absolute error, so later passes need fewer iterations. This error is the solver tolerance times the largest residual so far, normally the first, but at least 100 times the machine precision times the largest of the right-hand side, the current term, and the current that the species would carry at their flow plus sound speed, without cancellation. The first residual alone is not a safe scale. In a pair plasma at rest whose species have different closures, the currents cancel exactly in the first pass but not in later ones. The right-hand side alone is too small for the roundoff at large $\omega_{pe}h$, where the current and the fluid response to $\bar E$ nearly cancel. The third scale matters where the currents of the species cancel, as in a sound wave of a pair plasma. Without it GMRES spent all its iterations on roundoff, and the code could stop because the passes seemed not to converge. The error of the passes shrinks by a factor of roughly $\tfrac h2(|\mathbf u|+c_{\rm fast})\|\mathbf G\|$, with $\|\mathbf G\|\le(\sum_d\Delta x_d^{-2})^{1/2}$.
 
 An earlier draft put a fixed number of transport sweeps inside every matrix–vector product. Both forms converge to the same step. The passes are simpler and move the ghost exchanges out of GMRES, at the price of several cheaper solves. The tables call the older form *joint sweeps*.
 
@@ -442,7 +442,13 @@ $$
 \kappa_{s,d}=\phi\,\tfrac{\Delta x_d}2(|u_{s,d}|+c_s).
 $$
 
-Let $q=h(|u_d|+c)/\Delta x_d$ be the number of cells that this speed crosses per step. For $q>1$ multiply $\kappa$ by $1/q^3$. Otherwise the passes amplify the diffusion itself, see "Time step" below.
+The passes amplify a diffusion that is too strong. So limit the diffusivities of every node together. Let
+
+$$
+b=h\Big(\sum_d\frac{\kappa_d}{\Delta x_d^2}+\max_d\frac{\kappa_d}{\Delta x_d^2}\Big)
+$$
+
+and let $C$ be the largest number of cells that the flow plus sound speed crosses per step, over all species and the cells around the node. If $b>\min(1,C^{-2})$, multiply all $\kappa_d$ of the node by $\min(1,C^{-2})/b$. Do this for $\kappa$ and for every $\kappa_s$, after a retry and next to a PIC region too. "Time step" below gives the reason. At $\phi=1$ and at rest the limit acts above $C=1$ in 1D, $2/3$ in 2D and $1/2$ in 3D.
 
 The first is for mass and **must be the same for electrons and ions**. The second is for the momentum and pressure of species $s$. With separate mass diffusivities the linear drift test grows by up to 5e-3 per step. With a common one it does not grow, because a neutral density gradient then carries no current.
 
@@ -525,7 +531,35 @@ With an adaptive step the code limits $h$ to 0.8 of $1/\max\Lambda$. With a fixe
 | 5 | 1.0000 | 1.0004 | 1.006 | 1.14 | 2.24 | 6.8 |
 | 6, 7 | 1 | 1 | 1 | 1 | 1 | 6.9, 8.6 |
 
-Full diffusion, $\phi=1$ and $q=C$, is stable up to $C=1$ only. At $C=1.5$ and six passes it gives 21 per step. With the factor $1/q^3$ the modulus is 1 up to $C=2$ for every $\phi$ and 2, 6, or 10 passes. With 3 or 7 passes it exceeds 1 above $C\approx1.5$. So the limit is $C\le2$ for 2, 6, 10, ... passes and $C\le1$ for other numbers. Runs of a pair plasma agree: a short wave grows from $C=2.05$ on and does not grow at 1.97, and a steep wave at $C=1.5$ decays with the factor and fails within five steps without it. In 2D and 3D the averages over the corners damp oblique waves, so the sound speed counts once, with the smallest cell size.
+This table is for one dimension without diffusion. In 2D and 3D the averages over the corners damp oblique waves, so the sound speed counts once, with the smallest cell size.
+
+**Limit on the diffusion.** With diffusion $M=-ia-b$, where $a$ is the transport part above and the symbol of Step B gives
+
+$$
+b=\sum_d\frac{h\kappa_d}{\Delta x_d^2}\Big[1-\cos\xi_d\prod_{t\ne d}\cos^2\frac{\xi_t}2\Big].
+$$
+
+The bracket is linear in every $\cos^2(\xi_t/2)$, so $b$ is largest where each of them is 0 or 1. The worst wave alternates from cell to cell along the direction with the largest $\kappa_d/\Delta x_d^2$ and is uniform along the others. It gives the $b$ of Step B. **The directions add up in this wave**, although the transport does not see it at all. With $\phi=1$ and $C=1$ it gives $b=1$, 1.5, and 2 in 1D, 2D, and 3D. A step is stable only for $b\le1$: six passes amplify the wave by 4 in 2D and by 33 in 3D at $C=0.8$. For variable $\kappa$ the bound holds if it holds at every node, because every node exchanges among its own cells only.
+
+The first version limited each direction for itself, by $1/q^3$ for $q>1$. That is enough in 1D only. FLEKS showed the growth: in 3D at $C=0.75$ an alternating density wave of 11% grew to 67% in two steps, 2.47 per step as predicted, and the density became negative in the third. With the limit of Step B it decays.
+
+[The stability scan](check_pass_stability.py) samples random waves, flows, grid ratios, and switches in 1D to 3D, in a few seconds:
+
+    python3 docs/plans/check_pass_stability.py
+
+| Passes, with the limit | Largest growth per step in 1D–3D |
+|---|---|
+| 2, 6 | None up to $C=2$ |
+| 10 | None up to $C=1.8$, 0.5% at $C=2$ |
+| 14, 18 | None up to $C=1.5$, 4% at $C=1.8$, 49% and 91% at $C=2$ |
+| 3, 7, 11 | None up to $C=1$, 7% with 3 passes at $C=1.5$, 26% to 33% at $C=1.8$ |
+| 1, 4, 5, 8, 9 | At $C=1$ 12%, 2.5%, 0.6%, 0.15%, and 0.04% |
+
+So the code allows $C\le2$ for 2 and 6 passes and $C\le1$ for all other numbers. An earlier version also allowed 2 for 10, 14, ... passes, which is wrong with diffusion. With 1, 4, 5, 8, or 9 passes waves still grow slowly below $C=1$, so use 6.
+
+Runs of a pair plasma agree. A short wave grows from $C=2.05$ on and does not grow at 1.95. Steep waves decay in 1D at $C=1.5$, in 2D at 0.9 and 1.9, and in 3D at 0.75 and 1.
+
+The scan assumes a uniform density. The viscosity of a node uses the mean density of its cells, so a light cell next to a dense one gets a larger $b$. In FLEKS a sharp density step at uniform pressure with small random velocities stayed quiet for ratios up to 10 between neighboring cells, in 1D and 2D and up to $C=0.98$. At a ratio of 100 the velocities grew in the first step and decayed afterwards, and in 2D at $C=0.98$ the code stopped because of a negative density.
 
 **Unconverged field solves.** Mass, charge, and Gauss's law do not depend on the solver tolerance, but the energy error of a step is proportional to the residual of the last pass. Later passes correct the residuals of earlier ones. Before it accepts a step, the code computes the residual of the final $\bar E$ directly, not from the GMRES estimate. It warns above the tolerance and stops above 100 times the tolerance. The estimate and the direct value agreed to 0.02% in all test decks, except where both are far below the tolerance. In tests with a fixed step and 1 to 8 GMRES iterations, runs that continued regardless changed the total energy by factors up to 7,000. With the stop, the energy error of every accepted step stayed below 1e-10.
 

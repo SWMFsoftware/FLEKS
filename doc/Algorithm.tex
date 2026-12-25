@@ -871,10 +871,10 @@ The coupled equations are solved by \texttt{nPass} alternating passes (6 by defa
 \end{enumerate}
 All passes are solved to the same absolute residual
 \begin{equation}
-\epsilon = \max\left(\texttt{EFieldTol}\cdot\max_{\text{passes}}\|\mathbf{r}\|,\; 100\,\epsilon_{\text{mach}}\max(\|\mathbf{R}\|, \|4\pi\theta h\hat{\mathbf{J}}\|)\right),
+\epsilon = \max\left(\texttt{EFieldTol}\cdot\max_{\text{passes}}\|\mathbf{r}\|,\; 100\,\epsilon_{\text{mach}}\max(\|\mathbf{R}\|, 4\pi\theta h\|\hat{\mathbf{J}}\|, 4\pi\theta hJ_{\text{th}})\right),
 \label{eq:fluid_tolerance}
 \end{equation}
-where $\mathbf{r}$ is the residual before the solve of each pass, $\mathbf{R}$ the right-hand side without the current, and $\hat{\mathbf{J}}$ the current for $\bar{\mathbf{E}} = 0$. The largest residual is used because the first one can vanish, for example in a pair plasma at rest. The second term is needed at large $\omega_{pe}h$, where the current and the plasma response nearly cancel.
+where $\mathbf{r}$ is the residual before the solve of each pass, $\mathbf{R}$ the right-hand side without the current, and $\hat{\mathbf{J}}$ the current for $\bar{\mathbf{E}} = 0$. The largest residual is used because the first one can vanish, for example in a pair plasma at rest. The second term is needed at large $\omega_{pe}h$, where the current and the plasma response nearly cancel. $J_{\text{th}}^2$ is the sum over species and cells of $[a_s\rho_s(|\mathbf{u}_s| + c_s)]^2$ with the sound speed $c_s$. It sets the roundoff where the currents of the species cancel, for example in a sound wave of a pair plasma.
 
 \subsection{Accepting the step}
 
@@ -903,7 +903,13 @@ The field equation does not show a divergence of the passes if the currents of t
 \begin{equation}
 C = h\max_i\left(\sum_d\frac{|u_d|}{\Delta x_d} + \frac{c_s}{\min_d\Delta x_d}\right),
 \end{equation}
-has its own limit. A pass multiplies a wave by $M = -\frac{i}{2}C\sin k\Delta x$, and a step with $n$ passes multiplies it by $2\sum_{m=0}^{n+1}M^m - 1$. For $n = 2, 6, 10, \dots$ the modulus is at most 1 up to $C = 2$, also with diffusion if its coefficient is multiplied by $q^{-3}$ where the waves cross $q > 1$ cells per step. The code does this and stops for $C > 2$. For other $n$ it stops for $C > 1$. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
+has its own limit. A pass multiplies a wave by $M = -\frac{i}{2}C\sin k\Delta x$, and a step with $n$ passes multiplies it by $2\sum_{m=0}^{n+1}M^m - 1$. For $n = 2$ and 6 the modulus is at most 1 up to $C = 2$, and the code stops for $C > 2$. For other $n$ it stops for $C > 1$.
+
+Diffusion adds a real part to $M$. It is largest for a wave that alternates from cell to cell along one direction and is uniform along the others, and there the diffusivities $\kappa_d$ of all directions add up. The code therefore reduces them together at every node until
+\begin{equation}
+h\left(\sum_d\frac{\kappa_d}{\Delta x_d^2} + \max_d\frac{\kappa_d}{\Delta x_d^2}\right) \le \min(1, C^{-2}),
+\end{equation}
+with $C$ from the cells around the node. This keeps the modulus at most 1 for $n = 2$ and 6. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
 
 \subsection{Fluids together with particles}
 
