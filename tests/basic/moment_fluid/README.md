@@ -34,9 +34,9 @@ The decks `region`, `region_cross` and `region3d` check that the energy changes 
 than 1e-9 of the plasma energy, and that the number of particles matches the region at the start and stays
 within -2% and +10%. Gauss's law must hold to 1% of the charge of a species where the
 particles reach, and to 1e-9 in the fluid beyond. The density and velocity of the uniform
-plasma must stay within 5% and the pressure within 10%, inside and outside the region. A
-rerun with another number of processes and with load balancing must give the same energies
-to 1e-10.
+plasma must stay within 5% and the pressure within 10%, inside and outside the region. Two
+reruns must give the same energies to 1e-10: one with another number of processes, and one
+with two processes that balances the load in every step.
 
 Every case checks that total energy and the mass of each species are conserved
 and, without a PIC region, that a fluid species has no particles. NaN in a log or plot, a missing plot and a
