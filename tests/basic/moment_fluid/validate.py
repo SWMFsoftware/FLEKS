@@ -30,6 +30,7 @@ ENERGY_TOL = {
     "stream5": 1e-10,
     "sheet6": 1e-7,
     "sheet10": 1e-7,
+    "region_edge": 1e-10,
 }
 
 # Decks with particles: number of particles after the last step of each session.
@@ -529,7 +530,28 @@ def _check_region(rows, text):
     return len(rows) == len(again) and change < 1e-10, text
 
 
+def _check_region_edge(plots, text):
+    """The noise of the particles must not empty the cells at the edges."""
+    with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
+        deck = f.read()
+    edges = [float(v) for v in re.findall(r"^(\S+)\s+yM(?:in|ax)", deck, re.M)][2:]
+    y = plots[0]["y"]
+    dx = np.min(np.diff(np.unique(y)))
+    distance = np.min([np.abs(y - e) for e in edges], axis=0)
+    at_edge, near = distance < 0.5 * dx, np.abs(distance - 3 * dx) < 0.5 * dx
+    late = plots[-5:]
+    for name in ("rhos0", "rhos1"):
+        ratio = np.mean([p[name][at_edge].mean() / p[name][near].mean() for p in late])
+        text += f", {name} at the edges {ratio:.3f}"
+        # 0.927 +- 0.006 for the electrons in six runs. Without the thermal speed
+        # in the diffusion of mass it is 0.839 +- 0.008.
+        if not abs(ratio - 1.0) < 0.11:
+            return False, text
+    return True, text
+
+
 PLOT_CHECKS = {
+    "region_edge": _check_region_edge,
     "stream5": _check_stream,
     "cross5": _check_cross,
     "mirror6": _check_mirror,
@@ -611,7 +633,7 @@ def _validate(pic_diags, test_name):
         return _check_particles(case, pic_diags, text)
     if case in REGIONS:
         return _check_region(pic_diags, text)
-    if last.get("nParticles", 0) != 0:
+    if case != "region_edge" and last.get("nParticles", 0) != 0:
         return False, "Particles were created"
 
     if case in ("full", "stiff5"):

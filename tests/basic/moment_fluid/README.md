@@ -27,6 +27,7 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.convert10` | Particles, ten- and six-moment fluids, particles, fluids in a drifting plasma with `p_perp = 4 p_par` | The phase of a density wave shows the positions to half of a half step. The parallel pressure and, for ten moments, the norm of the pressure tensor stay within 3% |
 | `PARAM.in.region` | Flow along B through a fixed PIC region (`#PICREGION`) with a reentrant corner, five-moment electrons and ten-moment ions outside | See below |
 | `PARAM.in.region_cross` | Drift across B through a PIC region at the periodic boundaries, ten-moment electrons and six-moment ions outside | See below |
+| `PARAM.in.region_edge` | Magnetized plasma at rest along the straight edges of two PIC regions, 25 particles per cell, Debye length of one cell, ten moments | The density of each species at the edges stays within 11% of the density three cells away, so the noise of the particles does not empty the cells there |
 | `PARAM.in.region3d` | Flow along B through a box in 12 x 12 x 12 cells, only in 3D | See below |
 
 The decks with a PIC region check that the energy changes by less than 1e-9 of the

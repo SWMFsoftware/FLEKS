@@ -70,6 +70,9 @@ smoke_3d = true
 [cases.region_cross]
 description = "Drift across B through a fixed PIC region at the periodic boundaries."
 
+[cases.region_edge]
+description = "Noise at the edges of PIC regions in a plasma at rest, ten-moment fluids."
+
 [cases.region3d]
 description = "Flow through a fixed PIC region in three dimensions."
 dim = "3d"

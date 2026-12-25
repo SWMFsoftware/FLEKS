@@ -1,0 +1,147 @@
+#DESCRIPTION
+Magnetized plasma at rest along the straight edges of two PIC regions, ten-moment fluids
+outside. The Debye length of the electrons is one cell and there are only 25 particles per
+cell and species, so the noise at the edges is strong. Each region holds a current sheet
+without a perturbation, only to keep the field balanced.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-0.4513513               xMin
+ 0.4513513               xMax
+-1.80541                yMin
+ 1.80541                yMax
+-0.5                    zMin
+ 0.5                    zMax
+
+#NCELL
+16                      nCellX
+64                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: ions
+1.0                     charge
+0.04                    mass        Species 1: electrons (mi/me = 25)
+-1.0                    charge
+
+#UNIFORMSTATE
+13.03188                rho [/cc]   Species 0: ions (nb = 0.20 code units = 0.20 * 65.15939)
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+40168.0                 T [K]       ions (Ti_code = 5/(48*pi) ~ 0.03316 code units, Ti/Te = 5)
+13.031875               rho [/cc]   Species 1: electrons (rho_e = rho_i * me/mi = 13.03188 * 0.04)
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+8033.6                  T [K]       electrons (Te_code = 1/(48*pi) ~ 0.00663 code units, Ti/Te = 5)
+0.0                     bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+1.0                     closureK0
+T                       useDissipation
+10                      nMoment
+1.0                     limiterRate
+
+#REGION
+low                     regionName
+box                     shape
+-9.0                    xMin
+9.0                     xMax
+-1.466894               yMin
+-0.338516               yMax
+-9.0                    zMin
+9.0                     zMax
+
+#REGION
+high                    regionName
+box                     shape
+-9.0                    xMin
+9.0                     xMax
+0.338516                yMin
+1.466894                yMax
+-9.0                    zMin
+9.0                     zMax
+
+#PICREGION
++low +high              regionStr
+
+#TESTCASE
+gem
+
+#GEMIC
+1.0                     b0       [asymptotic magnetic field B0 = 1.0]
+0.0397887               tp       [tp = Ti_code + Te_code = 1/(8*pi) yields delta_n = 1.0, so n(0) = nb + n0 = 1.2]
+0.14105                 lambda0  [current sheet half-width = 0.5 d_i = 0.5 / sqrt(4*pi) code units]
+0.0                  apert
+T                       useDoubleCurrentSheet
+1.8                     gaussX
+0.45                    gaussY
+0.2                     nb       [background density ratio nb = 0.2]
+0.2                     teOverTi [Te / Ti = 0.2]
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI  [m; lNorm = 100 km]
+1.0e5                   uNormSI  [m/s; uNorm = 100 km/s]
+
+#MONITOR
+50                      dnReport
+
+#SAVELOG
+10                      dnSavePic
+10                      dnSavePT
+
+#EFIELDSOLVER
+1e-8                    EFieldTol
+400                     EFieldIter
+
+#PARTICLES
+5                       nParticle per cell in X
+5                       nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#RESAMPLING
+F                       doReSampling
+
+#SAVEPLOT
+1                       nPlot
+z=0 var real8 pic       plotString
+25                      dn
+-1.0                    dt
+1                       dx
+rhoS0 rhoS1 pS1         varName
+
+#STOP
+300                     MaxIter
+-1.0                    TimeMax
