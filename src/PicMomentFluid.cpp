@@ -687,7 +687,10 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
     maxNorm = std::max(maxNorm, norm);
 
     // Solve to an absolute error relative to the largest residual so far, but
-    // not below roundoff. The relative tolerance is never less than tol.
+    // not below roundoff. The relative tolerance is never less than tol. If the
+    // currents of the species cancel, the total current is only roundoff.
+    if (iPass == 0)
+      maxTerm = std::max(maxTerm, jCoef * momentFluid->current_scale());
     tolerance = std::max(tol * maxNorm, 100.0 * eps * maxTerm);
     if (norm > tolerance) {
       eSolver.set_tol(tolerance / norm);
@@ -710,10 +713,8 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
     if (iPass + 1 < momentFluidParam.nPass)
       continue;
     // Change of the equation since the last pass: an estimate of its error.
-    // Changes below the solver tolerance or the roundoff do not count.
-    const Real roundoff = 100.0 * eps * jCoef * momentFluid->current_norm();
-    lastESolverMaxRelErr =
-        norm > std::max(tolerance, roundoff) ? norm / maxNorm : 0.0;
+    // Changes below the solver tolerance do not count.
+    lastESolverMaxRelErr = norm > tolerance ? norm / maxNorm : 0.0;
   }
   return tolerance;
 }

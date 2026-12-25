@@ -1338,10 +1338,14 @@ void MomentFluid::transport(const MultiFab& nodeE, MultiFab& nodeJ) {
 }
 
 //==========================================================
-Real MomentFluid::current_norm() const {
+// The pressure forces and the mass diffusion are differences of large numbers,
+// so the roundoff follows the flow plus sound speed, also without a flow.
+Real MomentFluid::current_scale() const {
   Real sum = 0.0;
   for (int s = 0; s < n_species(); ++s) {
     const Real qom = species[s].qom;
+    const int nP = species[s].nP;
+    auto const& ma = state[s][0].const_arrays();
     auto const& my = midState[s].const_arrays();
     auto const& mr = rhoStar[s].const_arrays();
     const bool useMask = hasRegion;
@@ -1355,8 +1359,12 @@ Real MomentFluid::current_norm() const {
               Real u2 = 0.0;
               for (int c = 0; c < 3; ++c)
                 u2 += my[nb](i, j, k, iU_ + c) * my[nb](i, j, k, iU_ + c);
-              const Real q = qom * mr[nb](i, j, k);
-              return q * q * u2;
+              const IntVect cell{ AMREX_D_DECL(i, j, k) };
+              const Real sound2 =
+                  max_stiffness(ma[nb], cell, nP) / ma[nb](i, j, k, iR_);
+              const Real speed = std::sqrt(u2) + std::sqrt(sound2);
+              const Real flux = qom * mr[nb](i, j, k) * speed;
+              return flux * flux;
             });
   }
   ParallelDescriptor::ReduceRealSum(sum);

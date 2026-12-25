@@ -123,9 +123,9 @@ public:
   // out = coef * (current caused by the electric field nodeE).
   void apply_response(const amrex::MultiFab& nodeE, amrex::MultiFab& out,
                       amrex::Real coef) const;
-  // Norm of the currents of the last pass without their cancellation between
-  // the species. It sets the roundoff of the total current.
-  amrex::Real current_norm() const;
+  // Norm of the currents that the species carry at their flow plus sound speed,
+  // without their cancellation. It sets the roundoff of the total current.
+  amrex::Real current_scale() const;
   // End of a pass: add the velocity caused by the solved field.
   void add_field_kick(const amrex::MultiFab& nodeE);
 
