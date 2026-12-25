@@ -29,16 +29,6 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr int sym(int i, int j) {
   return (i == j) ? i : i + j + 2;
 }
 
-// Upwind diffusivity of a wave with the given speed. The passes only converge
-// if the diffusion crosses less than a cell per step. If q, the number of cells
-// that the wave crosses, is above 1, the factor 1/q^3 keeps every wave stable
-// up to q = 2 for 2, 6 and 10 passes. See Section 2.9 of the plan.
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real diffusivity(Real speed,
-                                                          Real invDx, Real dt) {
-  const Real q = dt * speed * invDx;
-  return 0.5 * speed / invDx * (q > 1.0 ? 1.0 / (q * q * q) : 1.0);
-}
-
 // Mean of the 2^nDim corner values around a point. shift = -1 goes from cells
 // to a node, shift = 0 from nodes to a cell.
 template <int shift>
@@ -243,6 +233,48 @@ stiffness(Array4<Real const> const& s, IntVect const& c, int nP, int d) {
     return 3.0 * s(c, iP + d);
   const Real skew = s(c, iP + 1);
   return 3.0 * (s(c, iP) + amrex::max(2.0 * skew, -skew) / 3.0);
+}
+
+// rho c^2 of the fastest wave in any direction.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+max_stiffness(Array4<Real const> const& s, IntVect const& c, int nP) {
+  if (nP < 6)
+    return stiffness(s, c, nP, 0);
+  Real p[6];
+  for (int n = 0; n < 6; ++n)
+    p[n] = s(c, 4 + n);
+  return 3.0 * extreme_eigenvalue<true>(p);
+}
+
+// Number of cells per time that the flow plus sound speed crosses, for a cell
+// with the given max_stiffness(). The averages over the corners damp oblique
+// waves, so the sound speed counts once.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+transport_rate(Array4<Real const> const& s, IntVect const& c, Real stiff,
+               InvDx const& invDx, GpuArray<bool, nDim3> const& active) {
+  Real inv = 0.0;
+  for (int d = 0; d < nDim; ++d)
+    if (active[d])
+      inv = amrex::max(inv, invDx[d]);
+  Real rate = inv * std::sqrt(stiff / s(c, 0));
+  for (int d = 0; d < nDim; ++d)
+    if (active[d])
+      rate += std::abs(s(c, 1 + d)) * invDx[d];
+  return rate;
+}
+
+// Largest factor by which a pass multiplies a wave due to the nodal
+// diffusivities, see MomentFluid::limit_diffusion().
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+diffusion_number(Array4<Real const> const& diff, int i, int j, int k,
+                 InvDx const& invDx, Real dt) {
+  Real sum = 0.0, top = 0.0;
+  for (int d = 0; d < nDim; ++d) {
+    const Real rate = diff(i, j, k, d) * invDx[d] * invDx[d];
+    sum += rate;
+    top = amrex::max(top, rate);
+  }
+  return dt * (sum + top);
 }
 
 // Pressure tensor of a six-moment state y (ghost cells of the box included)
@@ -632,12 +664,10 @@ void MomentFluid::init_state(const FluidInterface& fi,
 
 //==========================================================
 MomentFluid::TransportRate MomentFluid::max_transport_rate() {
-  Real norm2 = 0.0, invMin = 0.0;
+  Real norm2 = 0.0;
   for (int d = 0; d < nDim; ++d)
-    if (isActive[d]) {
+    if (isActive[d])
       norm2 += invDx[d] * invDx[d];
-      invMin = std::max(invMin, invDx[d]);
-    }
   const Real invLength = std::sqrt(norm2);
   const InvDx inv = invDx;
   const GpuArray<bool, nDim3> active = isActive;
@@ -670,16 +700,7 @@ MomentFluid::TransportRate MomentFluid::max_transport_rate() {
                             continue;
                           const Real rho = a(i2, j2, k2, 0);
                           const IntVect c{ AMREX_D_DECL(i2, j2, k2) };
-                          // rho c^2 of the fastest wave in any direction.
-                          Real p = 0.0;
-                          if (nP == 6) {
-                            Real q[6];
-                            for (int n = 0; n < 6; ++n)
-                              q[n] = a(c, 4 + n);
-                            p = 3.0 * extreme_eigenvalue<true>(q);
-                          } else {
-                            p = stiffness(a, c, nP, 0);
-                          }
+                          const Real p = max_stiffness(a, c, nP);
                           if (ii == 0 && jj == 0 && kk == 0)
                             pOwn = p;
                           pMax = amrex::max(pMax, p);
@@ -688,15 +709,12 @@ MomentFluid::TransportRate MomentFluid::max_transport_rate() {
                             flux[d] = amrex::max(
                                 flux[d], std::abs(rho * a(i2, j2, k2, 1 + d)));
                         }
-                    // The averages over the corners damp oblique waves.
-                    Real own = invMin * std::sqrt(pOwn / a(i, j, k, 0));
                     Real sum = invLength * std::sqrt(pMax / rhoMin);
                     for (int d = 0; d < nDim; ++d)
-                      if (active[d]) {
-                        own += std::abs(a(i, j, k, 1 + d)) * inv[d];
+                      if (active[d])
                         sum += flux[d] / a(i, j, k, 0) * inv[d];
-                      }
-                    return { own, sum };
+                    const IntVect cell{ AMREX_D_DECL(i, j, k) };
+                    return { transport_rate(a, cell, pOwn, inv, active), sum };
                   });
     rate[0] = std::max(rate[0], amrex::get<0>(local));
     rate[1] = std::max(rate[1], amrex::get<1>(local));
@@ -739,7 +757,6 @@ void MomentFluid::calc_sensor() {
 
   const GpuArray<bool, nDim3> active = isActive;
   const InvDx inv = invDx;
-  const Real h = dt;
   forced.FillBoundary(geom.periodicity());
 
   for (int s = 0; s < n_species(); ++s) {
@@ -838,7 +855,7 @@ void MomentFluid::calc_sensor() {
               speed = amrex::max(speed, std::abs(a(c, iU_ + d)) +
                                             std::sqrt(c2 / a(c, iR_)));
             }
-            diff(i, j, k, d) = phiMax * diffusivity(speed, inv[d], h);
+            diff(i, j, k, d) = phiMax * 0.5 * speed / inv[d];
           });
     }
   }
@@ -871,32 +888,92 @@ void MomentFluid::calc_sensor() {
     }
     const Array4<Real const> phi = faceSwitch[mfi].const_array();
     const Array4<Real> diff = nodeMassDiff[mfi].array();
-    parallel_for_omp(
-        mfi.validbox(), 3,
-        [=] AMREX_GPU_DEVICE(int i, int j, int k, int d) noexcept {
-          diff(i, j, k, d) = 0.0;
-          if (!active[d])
-            return;
-          Real phiMax = 0.0, speed = 0.0;
-          const int km = nDim > 2 ? 1 : 0;
-          for (int kk = -km; kk <= 0; ++kk)
-            for (int jj = -1; jj <= 0; ++jj)
-              for (int ii = -1; ii <= 0; ++ii) {
-                const int i2 = i + ii, j2 = j + jj, k2 = k + kk;
-                // Faces that touch the node lie on its high side
-                // cells.
-                if ((d == 0 && ii == 0) || (d == 1 && jj == 0) ||
-                    (d == 2 && kk == 0))
-                  phiMax = amrex::max(phiMax, phi(i2, j2, k2, d));
-                speed = amrex::max(speed, w(i2, j2, k2, d) +
-                                              std::sqrt(w(i2, j2, k2, 4 + d) /
-                                                        w(i2, j2, k2, 3)));
-              }
-          diff(i, j, k, d) = phiMax * diffusivity(speed, inv[d], h);
-        });
+    parallel_for_omp(mfi.validbox(), 3,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int d) noexcept {
+                       diff(i, j, k, d) = 0.0;
+                       if (!active[d])
+                         return;
+                       Real phiMax = 0.0, speed = 0.0;
+                       const int km = nDim > 2 ? 1 : 0;
+                       for (int kk = -km; kk <= 0; ++kk)
+                         for (int jj = -1; jj <= 0; ++jj)
+                           for (int ii = -1; ii <= 0; ++ii) {
+                             const int i2 = i + ii, j2 = j + jj, k2 = k + kk;
+                             // Faces that touch the node lie on its high side
+                             // cells.
+                             if ((d == 0 && ii == 0) || (d == 1 && jj == 0) ||
+                                 (d == 2 && kk == 0))
+                               phiMax = amrex::max(phiMax, phi(i2, j2, k2, d));
+                             speed = amrex::max(
+                                 speed, w(i2, j2, k2, d) +
+                                            std::sqrt(w(i2, j2, k2, 4 + d) /
+                                                      w(i2, j2, k2, 3)));
+                           }
+                       diff(i, j, k, d) = phiMax * 0.5 * speed / inv[d];
+                     });
   }
   if (hasRegion)
     add_interface_diffusion();
+  limit_diffusion();
+}
+
+//==========================================================
+// Keep the diffusion within the stability limit of the passes.
+//
+// A pass multiplies a wave by M = -i a - b. The transport gives |a| <= C / 2
+// with the transport number C. The diffusion gives b >= 0, which is largest for
+// a wave with the shortest wavelength along one axis and no variation along the
+// others. The directions add up in this wave:
+//   b <= dt * (sum of kappa_d / dx_d^2 + the largest of them).
+// The step is stable up to C = 1 if b <= 1, and with 2 or 6 passes up to C = 2
+// if b <= 1 / C^2. The bound holds for any diffusivities if it holds at every
+// node, because every node exchanges among its own cells only. See Section 2.9
+// of the plan.
+void MomentFluid::limit_diffusion() {
+  const Real h = dt;
+  const InvDx inv = invDx;
+  const GpuArray<bool, nDim3> active = isActive;
+  for (MFIter mfi(nodeMassDiff); mfi.isValid(); ++mfi) {
+    if (!isBoxDiffusive[mfi])
+      continue;
+    const Box nodeBox = mfi.validbox();
+    // Largest transport number of all species in the cells around a node.
+    FArrayBox numberFab(nodeBox, 1, The_Async_Arena());
+    numberFab.setVal<RunOn::Device>(0.0);
+    const Array4<Real> number = numberFab.array();
+    const Array4<Real const> massDiff = nodeMassDiff[mfi].const_array();
+    for (int s = 0; s < n_species(); ++s) {
+      const int nP = species[s].nP;
+      const Array4<Real const> a = state[s][0][mfi].const_array();
+      const Array4<Real const> diff = ownDiff[s][mfi].const_array();
+      parallel_for_omp(
+          nodeBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            if (diffusion_number(massDiff, i, j, k, inv, h) == 0.0 &&
+                diffusion_number(diff, i, j, k, inv, h) == 0.0)
+              return;
+            const IntVect node{ AMREX_D_DECL(i, j, k) };
+            for (int corner = 0; corner < nCorner; ++corner) {
+              const IntVect c = corner_node(node - 1, corner);
+              const Real rate =
+                  transport_rate(a, c, max_stiffness(a, c, nP), inv, active);
+              number(i, j, k) = amrex::max(number(i, j, k), h * rate);
+            }
+          });
+    }
+    // The mass diffusion first, then the one of every species.
+    for (int s = -1; s < n_species(); ++s) {
+      FArrayBox& diffFab = s < 0 ? nodeMassDiff[mfi] : ownDiff[s][mfi];
+      const Array4<Real> diff = diffFab.array();
+      parallel_for_omp(nodeBox,
+                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                         const Real b = diffusion_number(diff, i, j, k, inv, h);
+                         const Real c = amrex::max(number(i, j, k), Real(1.0));
+                         if (b * c * c > 1.0)
+                           for (int d = 0; d < 3; ++d)
+                             diff(i, j, k, d) /= b * c * c;
+                       });
+    }
+  }
 }
 
 //==========================================================

@@ -152,14 +152,17 @@ void Pic::check_particle_charge() const {
 //==========================================================
 // Largest number of cells that the flow plus sound speed may cross per step.
 //
-// A pass multiplies a wave by M = -i C sin(k dx) / 2 where C is this number, so
-// the passes converge for C < 2. The step then multiplies the wave by
-// 2 (1 + M + ... + M^(nPass + 1)) - 1. For 2, 6, 10... passes this is at most 1
-// up to C = 2, also with diffusion. For 3, 7, 11... passes that is true without
-// diffusion only, and other numbers of passes amplify waves with C > 1. If the
-// currents of the species cancel, the field equation does not show this.
+// A pass multiplies a wave by M. Without diffusion |M| <= C / 2 where C is this
+// number, so the passes converge for C < 2. The step then multiplies the wave
+// by 2 (1 + M + ... + M^(nPass + 1)) - 1. For 2 and 6 passes this is at most 1
+// up to C = 2, also with the diffusion of MomentFluid::limit_diffusion(). For
+// 10 or more passes diffusion makes some waves grow near C = 2, and for 4, 5,
+// 8, 9... passes waves grow with C also without it. If the currents of the
+// species cancel, the field equation does not show this. See Section 2.9 of the
+// plan.
 Real Pic::max_transport_number() const {
-  return momentFluidParam.nPass % 4 == 2 ? 2.0 : 1.0;
+  const int nPass = momentFluidParam.nPass;
+  return nPass == 2 || nPass == 6 ? 2.0 : 1.0;
 }
 
 //==========================================================

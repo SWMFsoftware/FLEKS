@@ -229,6 +229,7 @@ public:
   void add_interface_diffusion();
   void average_B(const amrex::MultiFab& nodeB);
   void calc_sensor();
+  void limit_diffusion();
   void calc_gyration(int iSpecies);
   void add_transport_diffusion(int iSpecies, const amrex::MFIter& mfi,
                                amrex::FArrayBox& diffFab) const;
