@@ -125,6 +125,9 @@ qc divEc rhoS0 rhoS1 uxS0 uxS1 pS0 pS1 varName
 10                      nParticle per cell in Y
 1                       nParticle per cell in Z
 
+#RESAMPLING
+F                       doReSampling
+
 #STOP
 200                     MaxIter
 -1.0                    TimeMax

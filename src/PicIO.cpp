@@ -1162,9 +1162,11 @@ void Pic::check_particle_conservation(const Real* mass, const Real* count) {
       ss << "the mass of species " << i << " changed by the factor "
          << std::setprecision(15) << mass[i] / logMass0_[i]
          << " although nothing creates or removes particles.";
-    } else if (!doReSampling && count[i] != logCount0_[i]) {
+    } else if (!doReSampling && !has_pic_region() &&
+               count[i] != logCount0_[i]) {
       // The counts are integers and their sums are exact. Splitting and
-      // merging change the count, not the mass.
+      // merging change the count, not the mass. So does the exchange of
+      // particles with the fluids around a PIC region.
       ss << "the number of macroparticles of species " << i << " changed from "
          << static_cast<Long>(logCount0_[i]) << " to "
          << static_cast<Long>(count[i]) << " without resampling.";
