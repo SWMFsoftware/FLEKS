@@ -169,8 +169,8 @@ public:
   void fill_particle_cells(int iSpecies, const amrex::MultiFab& nodeB,
                            const amrex::MultiFab& momentMF);
   void clear_particle_cells();
-  // Stop if a fluid cell has no density, for example after a restart with
-  // another region.
+  // Stop if a fluid cell has no density or a PIC cell has one, for example
+  // after a restart with another region or without it.
   void check_region() const;
   // Mass flux of the particles on the nodes at the midpoint. The mass flux of
   // the species next to the PIC cells is then the one in Ampere's law.

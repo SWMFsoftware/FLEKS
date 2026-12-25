@@ -2478,24 +2478,23 @@ void MomentFluid::clear_particle_cells() {
 
 //==========================================================
 void MomentFluid::check_region() const {
-  if (!hasRegion)
-    return;
   Long nBad = 0;
   for (int s = 0; s < n_species(); ++s) {
     auto const& ma = state[s][0].const_arrays();
-    auto const& mm = mask.const_arrays();
+    const bool useMask = hasRegion;
+    auto const& mm = (useMask ? mask : state[s][0]).const_arrays();
     nBad += ParReduce(
         TypeList<ReduceOpSum>{}, TypeList<Long>{}, state[s][0], IntVect(0),
         [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
             noexcept -> GpuTuple<Long> {
-              const bool isFluid = mm[nb](i, j, k) > 0.0;
+              const bool isFluid = !useMask || mm[nb](i, j, k) > 0.0;
               return (isFluid == (ma[nb](i, j, k, iR_) > 0.0)) ? 0 : 1;
             });
   }
   ParallelDescriptor::ReduceLongSum(nBad);
   if (nBad > 0)
     Abort("#PICREGION does not match the state of the fluids in the restart "
-          "files.");
+          "files. A restart needs the same region.");
 }
 
 //==========================================================
@@ -2697,9 +2696,8 @@ void MomentFluid::get_interface_state(int s, MultiFab& stateMF) {
 // d, plus an exchange with the other cells on the side of L. Three changes:
 //   * The mass flux contains the flux of the particles instead of the one of
 //     the PIC cells as a fluid, like Ampere's law.
-//   * Nothing goes through the faces between fluid and PIC cells, and nothing
-//   is
-//     exchanged with a PIC cell on the same side.
+//   * Nothing goes through the faces between fluid and PIC cells, and a cell
+//     exchanges nothing with a PIC cell on the same side.
 //   * The particles that cross bring their momentum and energy instead.
 // With useNewVelocity only the kinetic energy flux of the new velocity.
 template <int nP>
