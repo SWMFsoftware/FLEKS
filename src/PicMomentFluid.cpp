@@ -454,7 +454,8 @@ void Pic::update_moment_fluid() {
       break;
     if (iTry + 1 < nTryMax) {
       fluid.force_dissipation(2 + iTry);
-    } else if (!fluid.borrow_energy(reason)) {
+    } else if (!hasRegion && !fluid.borrow_energy(reason)) {
+      // With a region the final step below repairs the energy.
       Abort(printPrefix + " #MOMENTFLUID: " + reason +
             (useRetry ? " after three retries. Reduce"
                       : ". Set useDissipation to T, reduce") +

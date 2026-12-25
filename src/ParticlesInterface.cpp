@@ -262,6 +262,11 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
       if (fluid(cell) != 0.0)
         continue;
       std::vector<ParticleType> added;
+      // Mass, momentum and energy of the particles in the cell, and the mass
+      // that they take from all faces. A common factor for the weights changes
+      // the three by the same factor, so the order of the faces has no effect.
+      Real own[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 }, taken = 0.0;
+      bool hasOwn = false;
       for (int face = 0; face < nFace; ++face) {
         const int d = face / 2, up = face % 2;
         const int sign = up ? -1 : 1; // direction into the region
@@ -298,8 +303,11 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
           u[c] = state(outside, 1 + c);
         for (int c = 0; c < 6; ++c)
           t[c] = state(outside, 4 + c) / rho;
+        // The pressure at the end of the step is extrapolated and can be
+        // negative. The particles still have to follow the flow.
         const Real trace = std::max(t[0] + t[1] + t[2], Real(0.0));
-        const Real th = std::sqrt(std::max(t[d], 1e-12 * trace));
+        const Real th =
+            std::sqrt(std::max({ t[d], 1e-12 * trace, 1e-8 * u[d] * u[d] }));
         const Real s = th > 0.0 ? sign * u[d] / th : 0.0;
 
         // Against a flow far above the thermal speed nearly nothing enters, and
@@ -320,24 +328,26 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
 
         Real impulse[3] = { 0.0, 0.0, 0.0 }, energy = 0.0;
         if (rest != 0.0) {
-          Real total = 0.0;
-          auto& near = get_particle_tile(iLev, mfi, cell).GetArrayOfStructs();
-          for (const auto& p : near)
-            total += coef * p.rdata(iqp_);
-          const Real change = total > 0.0 ? rest / total : -1.0;
-          if (!(change > -0.9 && change < 10.0))
-            Abort("#PICREGION: too few particles of species " +
-                  std::to_string(speciesID) +
-                  " in a cell at the edge of the region. Use more particles "
-                  "per cell or a smaller time step.");
-          for (auto& p : near) {
-            const Real m = change * coef * p.rdata(iqp_);
-            for (int c = 0; c < 3; ++c) {
-              const Real v = p.rdata(iup_ + c);
-              impulse[c] += m * v;
-              energy += 0.5 * m * v * v;
+          if (!hasOwn) {
+            hasOwn = true;
+            for (const auto& p :
+                 get_particle_tile(iLev, mfi, cell).GetArrayOfStructs()) {
+              if (p.id() < 0)
+                continue;
+              const Real m = coef * p.rdata(iqp_);
+              own[0] += m;
+              for (int c = 0; c < 3; ++c) {
+                const Real v = p.rdata(iup_ + c);
+                own[1 + c] += m * v;
+                own[4] += 0.5 * m * v * v;
+              }
             }
-            p.rdata(iqp_) *= 1.0 + change;
+          }
+          taken += rest;
+          if (own[0] > 0.0) {
+            for (int c = 0; c < 3; ++c)
+              impulse[c] = rest / own[0] * own[1 + c];
+            energy = rest / own[0] * own[4];
           }
         }
 
@@ -402,6 +412,16 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
         for (int c = 0; c < 3; ++c)
           gain(outside, c) -= impulse[c] * invVol[iLev];
         gain(outside, 3) -= energy * invVol[iLev];
+      }
+      if (taken != 0.0) {
+        const Real change = own[0] > 0.0 ? taken / own[0] : -1.0;
+        if (!(change > -0.9 && change < 10.0))
+          Abort("#PICREGION: too few particles of species " +
+                std::to_string(speciesID) +
+                " in a cell at the edge of the region. Use more particles "
+                "per cell or a smaller time step.");
+        for (auto& p : get_particle_tile(iLev, mfi, cell).GetArrayOfStructs())
+          p.rdata(iqp_) *= 1.0 + change;
       }
       if (added.empty())
         continue;

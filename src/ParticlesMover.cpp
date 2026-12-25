@@ -827,7 +827,8 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
 
         if (fluid) {
           // The shift must not move a particle into a fluid cell. It stops at
-          // the face of its cell instead.
+          // the face of its cell instead. An earlier shift can have moved it
+          // out of item.cell.
           IntVect cell;
           for (int iDim = 0; iDim < nDim; iDim++)
             cell[iDim] =
@@ -835,7 +836,10 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
           if (fluid(cell) != 0.0) {
             constexpr Real eps = 1e-8;
             for (int iDim = 0; iDim < nDim; iDim++) {
-              const Real x0 = ploLoc[iDim] + item.cell[iDim] * dx[iLev][iDim];
+              const Real old = p.pos(iDim) - eps_D[iDim];
+              const int oldCell =
+                  fastfloor((old - ploLoc[iDim]) * invDxLoc[iDim]);
+              const Real x0 = ploLoc[iDim] + oldCell * dx[iLev][iDim];
               p.pos(iDim) =
                   std::clamp<Real>(p.pos(iDim), x0 + eps * dx[iLev][iDim],
                                    x0 + (1.0 - eps) * dx[iLev][iDim]);

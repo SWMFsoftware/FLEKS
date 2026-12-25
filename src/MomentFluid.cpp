@@ -760,9 +760,14 @@ void MomentFluid::calc_sensor() {
             const IntVect e = IntVect::TheDimensionVector(d);
             const IntVect c1{ AMREX_D_DECL(i, j, k) };
             const IntVect c0 = c1 - e;
-            // The noise of the particles is no steep gradient.
-            if (on && on(c0 - e) * on(c0) * on(c1) * on(c1 + e) == 0.0)
+            if (on && on(c0) * on(c1) == 0.0)
               return;
+            Real sw = amrex::max(flag(c0), flag(c1));
+            // The noise of the particles is no steep gradient.
+            if (on && on(c0 - e) * on(c1 + e) == 0.0) {
+              phi(i, j, k, d) = amrex::max(phi(i, j, k, d), sw);
+              return;
+            }
             auto mean_p = [&](IntVect const& c) {
               return (nP < 6) ? mean_pressure<1>(a, c) : mean_pressure<6>(a, c);
             };
@@ -779,8 +784,7 @@ void MomentFluid::calc_sensor() {
             const Real level = (amrex::max(bend(c0), bend(c1)) - 0.02) / 0.08;
             const Real speed = std::sqrt(amrex::min(sound2(c0), sound2(c1)));
             const Real squeeze = (a(c0, iU_ + d) - a(c1, iU_ + d)) / speed;
-            Real sw = amrex::max(level, squeeze - 1.0);
-            sw = amrex::max(sw, flag(c0), flag(c1));
+            sw = amrex::max(sw, level, squeeze - 1.0);
             phi(i, j, k, d) =
                 amrex::max(phi(i, j, k, d), amrex::min(sw, Real(1.0)));
           });
@@ -2513,6 +2517,8 @@ void MomentFluid::define_region(const BoxArray& ba,
 }
 
 //==========================================================
+// The velocity stays. It has no effect without a density, but the gyration of
+// six moments next to the region needs the gradient of the velocity.
 void MomentFluid::clear_particle_cells() {
   if (!hasRegion)
     return;
@@ -2523,7 +2529,7 @@ void MomentFluid::clear_particle_cells() {
       parallel_for_omp(mfi.fabbox(), state[s][0].nComp(),
                        [=] AMREX_GPU_DEVICE(int i, int j, int k, int c)
                            noexcept {
-                             if (on(i, j, k) == 0.0)
+                             if (on(i, j, k) == 0.0 && (c < iU_ || c >= iP_))
                                a(i, j, k, c) = 0.0;
                            });
     }
