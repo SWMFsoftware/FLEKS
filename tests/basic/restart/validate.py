@@ -225,12 +225,19 @@ def _check_restart_out(restart_out_dir, test_name):
             return f"Missing MultiFab header matching {prefix}*_H in {restart_out_dir}"
 
     if test_name and "momentfluid" in test_name.lower():
-        # The fluid state replaces the particles of a species.
+        # The fluid state replaces the particles of a species. With a PIC region
+        # there are both, and the balance of the exchange between them.
         is_mixed = "mixed" in test_name.lower()
-        for prefix in ("FLEKS1_fluid1",) if is_mixed else ("FLEKS1_fluid0", "FLEKS1_fluid1"):
+        is_region = "region" in test_name.lower()
+        prefixes = ["FLEKS1_fluid1"]
+        if not is_mixed:
+            prefixes.append("FLEKS1_fluid0")
+        if is_region:
+            prefixes.extend(["FLEKS1_exchange0", "FLEKS1_exchange1"])
+        for prefix in prefixes:
             if not glob.glob(os.path.join(restart_out_dir, f"{prefix}*_H")):
                 return f"Missing {prefix}*_H in {restart_out_dir}"
-        if not is_mixed:
+        if not (is_mixed or is_region):
             return None
 
     part_hdr = os.path.join(restart_out_dir, "FLEKS1_particles0", "Header")
@@ -290,6 +297,34 @@ def _build_restart_param(orig_param_text):
         "#STOP\n10                      MaxIter\n-1.0                    TimeMax",
     ]
     return "\n\n".join(parts) + "\n"
+
+
+def _check_needs_region(restart_param, restart_out):
+    """A restart without the #PICREGION of the run must stop. None if it does."""
+    path = os.path.join(RUN_DIR, "no_region")
+    shutil.rmtree(path, ignore_errors=True)
+    try:
+        for folder in ("plots", "restartOUT"):
+            os.makedirs(os.path.join(path, "PC", folder))
+        shutil.copytree(restart_out, os.path.join(path, "PC", "restartIN"))
+        param, n = re.subn(r"(?m)^#PICREGION\n.*\n", "", restart_param)
+        if n != 1:
+            return "The deck has no #PICREGION"
+        with open(os.path.join(path, "PARAM.in"), "w") as f:
+            f.write(param)
+        res = subprocess.run(
+            [os.path.realpath(os.path.join(RUN_DIR, "FLEKS.exe"))],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        out = res.stdout + res.stderr
+        if res.returncode == 0 or "#PICREGION does not match" not in out:
+            return "A restart without the PIC region did not stop as expected"
+        return None
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def validate_log(pic_diags=None, test_name=None):
@@ -390,6 +425,11 @@ def validate_log(pic_diags=None, test_name=None):
                 False,
                 f"Expected restarted log cycles {expected_cycles}, got {overlap_cycles}",
             )
+
+        if test_name and "region" in test_name.lower():
+            err = _check_needs_region(restart_param, restart_out)
+            if err is not None:
+                return False, err
 
         max_log_err = 0.0
         for rrow in rst_rows:

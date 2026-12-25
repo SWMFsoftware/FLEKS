@@ -616,8 +616,10 @@ def _validate(pic_diags, test_name):
     if not pic_diags or len(pic_diags) < 3:
         return False, "No PIC log"
     case = (test_name or "").lower().split("moment_fluid_")[-1]
-    if case not in ENERGY_TOL and case not in PARTICLES and case not in REGIONS:
+    if case == "moment_fluid":  # PARAM.in has no suffix.
         case = "full"
+    if case not in ENERGY_TOL and case not in PARTICLES and case not in REGIONS:
+        return False, f"validate.py has no checks for the case {case}"
     first, last = pic_diags[0], pic_diags[-1]
 
     _check_finite(pic_diags, "The log")

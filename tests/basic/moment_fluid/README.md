@@ -30,8 +30,8 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.region_edge` | Magnetized plasma at rest along the straight edges of two PIC regions, 25 particles per cell, Debye length of one cell, ten moments | The density of each species at the edges stays within 11% of the density three cells away, so the noise of the particles does not empty the cells there |
 | `PARAM.in.region3d` | Flow along B through a box in 12 x 12 x 12 cells, only in 3D | See below |
 
-The decks with a PIC region check that the energy changes by less than 1e-9 of the
-plasma energy, and that the number of particles matches the region at the start and stays
+The decks `region`, `region_cross` and `region3d` check that the energy changes by less
+than 1e-9 of the plasma energy, and that the number of particles matches the region at the start and stays
 within -2% and +10%. Gauss's law must hold to 1% of the charge of a species where the
 particles reach, and to 1e-9 in the fluid beyond. The density and velocity of the uniform
 plasma must stay within 5% and the pressure within 10%, inside and outside the region. A

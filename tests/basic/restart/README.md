@@ -12,7 +12,7 @@ The decks with electrons and ions start charge neutral (equal number densities):
 | Moment fluid | `PARAM.in.momentfluid` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, five- and ten-moment fluid states |
 | Six-moment fluid | `PARAM.in.momentfluid6` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, mean pressure and anisotropy |
 | Mixed species | `PARAM.in.momentfluid_mixed` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, electron particles and a five-moment ion fluid |
-| PIC region | `PARAM.in.momentfluid_region` | `#FIELDSOLVER implicit` + `#PICREGION` | Nodal `E`/`B`, cell-centered `B`, fluids outside and particles inside the region, balance of the exchange |
+| PIC region | `PARAM.in.momentfluid_region` | `#FIELDSOLVER implicit` + `#PICREGION` | Nodal `E`/`B`, cell-centered `B`, fluids outside and particles inside the region, balance of the exchange. A restart without `#PICREGION` must stop |
 
 ## Validation Protocol
 
