@@ -1986,6 +1986,8 @@ void Pic::particle_mover(int pushStage) {
   reset_body_net_charge_inc();
 
   for (int i : kineticSpecies_) {
+    if (!has_particles(i))
+      continue;
     const bool isCharged = (parts[i]->get_charge() != 0.0);
     parts[i]->mover(nodeEpush, nodeB, nodeB0, eBg, uBg,
                     (isCharged ? dtVel : dt), (isCharged ? dtNextVel : dtnext),
@@ -1993,7 +1995,8 @@ void Pic::particle_mover(int pushStage) {
   }
 
   for (int i : kineticSpecies_) {
-    parts[i]->redistribute_particles();
+    if (has_particles(i))
+      parts[i]->redistribute_particles();
   }
 
   accumulate_body_net_charge();

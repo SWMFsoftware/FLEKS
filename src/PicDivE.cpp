@@ -54,6 +54,8 @@ void Pic::divE_correction() {
     if (iIter == 0) {
       for (int iLev = 0; iLev < n_lev(); ++iLev) {
         for (int i = 0; i < nSpecies; ++i) {
+          if (!has_particles(i))
+            continue;
           parts[i]->divE_correct_position(centerPhi, iLev, &clampCounts[0],
                                           &clampCounts[1], fluid_cells());
         }
@@ -95,7 +97,8 @@ void Pic::divE_correction() {
     // inside divE_correct_particle_position(). redistribute_particles()
     // deletes these particles. In order to get correct moments, re-inject
     // particles in the ghost cells.
-    parts[i]->redistribute_particles();
+    if (has_particles(i))
+      parts[i]->redistribute_particles();
   }
 
   inject_particles_for_boundary_cells();
