@@ -43,7 +43,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | Problems found in review and their fixes | Phase 1 in Section 6 |
 | Regression tests | [moment_fluid](../../tests/basic/moment_fluid/README.md) and [restart](../../tests/basic/restart/README.md) |
 
-**Baseline and next step.** Production PIC runs start with about 100 particles per cell and species everywhere, so this is the baseline for the speedup. PIC with fewer particles upstream is not an alternative in practice. The target is a problem where PIC covers 20% of the cells. The costs of Section 3.5 gave an estimate of 4.1× (five moments) or 3.7× (ten) for such a run. **The first measurement in FLEKS gives 2.5× and 2.3×** on one core with 20.5% PIC, and 40% less memory (Phase 3 in Section 6). **A GEM run with 21.9% PIC and ten moments is 2.3× faster than full PIC at the start and 1.9× at the end** on one core, 2.2× on four, with 45% less memory on one core. Its reconnection rate agrees within 1% (step 3 of Phase 3). This is above the 1.3× threshold. The next step is to find where the rest of the estimated speedup is lost.
+**Baseline and next step.** Production PIC runs start with about 100 particles per cell and species everywhere, so this is the baseline for the speedup. PIC with fewer particles upstream is not an alternative in practice. The target is a problem where PIC covers 20% of the cells. The costs of Section 3.5 gave an estimate of 4.1× (five moments) or 3.7× (ten) for such a run. **The first measurement in FLEKS gives 2.5× and 2.3×** on one core with 20.5% PIC, and 40% less memory (Phase 3 in Section 6). **A GEM run with 21.9% PIC and ten moments is 2.3× faster than full PIC at the start and 1.9× at the end** on one core, 2.2× on four, with 45% less memory on one core. Its reconnection rate agrees within 1% (step 3 of Phase 3). This is above the 1.3× threshold. The profile after step 3 shows where the rest of the estimated speedup is lost.
 
 **The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It also works next to a PIC region in the prototype and in FLEKS (Phase 3).
 
@@ -1290,7 +1290,7 @@ In the runs with flow, full PIC itself heats, so the difference in temperature i
 | 20.5% PIC, ten moments | 6.1 | 2.3 | 434 |
 | Five moments everywhere | 0.55 | 25 | 287 |
 
-The sum of its parts, 20.5% of full PIC plus the fluid run, would be 3.4 s, a speedup of 4.1. In the five-moment run, `RedistributeCPU` takes 0.6 s more than its share of the cells. The six field solves per step act on all cells and need more iterations with particles present (818 products with the matrix in place of 260). The rest has not been broken down, and none of this has been optimized. With 32×32 cells, 25% PIC, and 100 steps the speedup is 2.0. With MPI the region must be spread evenly over the ranks, which has not been measured.
+The sum of its parts, 20.5% of full PIC plus the fluid run, would be 3.4 s, a speedup of 4.1. In the five-moment run, `RedistributeCPU` takes 0.6 s more than its share of the cells. The six field solves per step act on all cells and need more iterations with particles present (818 products with the matrix in place of 260). None of this has been optimized. The profile after step 3 below breaks down a GEM run. With 32×32 cells, 25% PIC, and 100 steps the speedup is 2.0. With MPI the region must be spread evenly over the ranks, which has not been measured.
 
 **Limit in strong fields.** At rest, the electric field at the edge of the region grows slowly if $\Omega_e h$ is too large. Over 4,000 steps, 6 is nearly stable, and 8 and 10 grow. FLEKS prints a warning above 5. The cause is not known.
 
@@ -1346,9 +1346,29 @@ The test `region_edge` covers this with 25 particles per cell. The results of st
 | Ten moments everywhere | 103 ms | – | 27 ms | 358 MB / – | 123 MB |
 | **Speedup of the region** | **2.3** | **1.9** | **2.2** | | |
 
-- The speedup falls during the run because the region gains particles. Resampling has not been tried in these runs.
-- 21.9% of full PIC plus the fluid run would be 396 ms at the start, a speedup of 3.4. The rest has not been broken down.
+- The speedup falls during the run because the region gains particles. These runs do not use resampling.
+- 21.9% of full PIC plus the fluid run would be 396 ms at the start, a speedup of 3.4. The profile below breaks down the other 180 ms.
 - Balancing the load every 2 steps costs both runs about the same factor (425 ms and 190 ms, speedup 2.2). It is not needed here: without it the run with a region is 3.6 times faster on 4 ranks than on one, and full PIC 3.8 times.
+
+**Profile of the taller box.** One core at the start of the run, ms per step. The expected time is 21.9% of full PIC plus the fluid run.
+
+| Task | Full PIC | 21.9% PIC | Fluid only | Expected | Excess |
+|---|---:|---:|---:|---:|---:|
+| Moving particles to their new cells (AMReX) | 427 | 162 | 0 | 93 | 69 |
+| Exchange at the edges of the region | 0 | 27 | 0 | 0 | 27 |
+| Fluid step | 0 | 86 | 69 | 69 | 17 |
+| Electric field solve | 9 | 27 | 12 | 15 | 13 |
+| Correction of the positions for Gauss's law | 255 | 69 | 0 | 56 | 13 |
+| Potential for Gauss's law | 16 | 17 | 2 | 5 | 12 |
+| Charge on the cells | 221 | 58 | 0 | 48 | 9 |
+| Ghost cells | 8 | 19 | 11 | 13 | 6 |
+| Mass matrix and current | 253 | 60 | 0 | 55 | 5 |
+| Mover, moments, and the rest | 153 | 51 | 8 | 41 | 10 |
+| **Sum** | **1,342** | **576** | **102** | **396** | **180** |
+
+- The largest excess is in `RedistributeCPU` of AMReX. FLEKS keeps the particles of each cell in a separate list, and every call creates and deletes buffers for all cells, also for those without particles. A fit to runs with 4, 25, and 100 particles per cell gives about 3 µs per cell and step, or 100 of the 162 ms. A change of this routine was tried and not adopted, because AMReX stays unmodified.
+- The other items are small, and none of them stands out.
+- At $\Omega_i t$ = 40 the additional particles cost another 160 ms per step.
 
 **Problems found with load balancing.** When the boxes move to other ranks, `distribute_FabArray` also copies ghost cells of the old net charge that were never filled over valid cells. The correction of Gauss's law then starts from a wrong charge. Runs with mixed species failed Gauss's law after a load balance. Full PIC had the same flaw with a smaller effect. It is fixed in `master` by pull request 277, which copies the valid cells last, so they always win. This branch uses that fix.
 
