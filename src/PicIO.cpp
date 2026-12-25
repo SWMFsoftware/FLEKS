@@ -908,12 +908,22 @@ void Pic::save_restart_header(std::ofstream& headerFile) {
                  << "\t\t\tsupID\n";
     }
     headerFile << "\n";
+
+    if (momentFluid) {
+      headerFile << "#SAVEDFLUID" + command_suffix;
+      headerFile << nSpecies << "\t\t\tnSpecies\n";
+      for (int i = 0; i < nSpecies; ++i)
+        headerFile << n_fluid_moment(i) << "\t\t\tnMoment\n";
+      headerFile << (has_pic_region() ? "T" : "F") << "\t\t\thasPicRegion\n";
+      headerFile << "\n";
+    }
   }
 }
 
 //==========================================================
 void Pic::read_restart() {
   Print() << "Pic::read_restart() start....." << std::endl;
+  check_restart_species();
 
   const std::string restartDir = component + "/restartIN/";
   const std::string prefix = restartDir + gridName;

@@ -584,6 +584,13 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
         Abort("Invalid #MOMENTFLUID: expected one or more lines named nMoment "
               "followed by a line named limiterRate.");
     }
+  } else if (command == "#SAVEDFLUID") {
+    int n = 0;
+    param.read_var("nSpecies", n);
+    savedMoment_.resize(n);
+    for (int& nMoment : savedMoment_)
+      param.read_var("nMoment", nMoment);
+    param.read_var("hasPicRegion", savedRegion_);
   } else if (command == "#PICREGION") {
     param.read_var("regionStr", momentFluidParam.picRegion);
     if (Regions({}, momentFluidParam.picRegion).empty())

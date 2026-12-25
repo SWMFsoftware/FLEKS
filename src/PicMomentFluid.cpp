@@ -92,8 +92,7 @@ void Pic::init_moment_fluid() {
   bool isSame = bool(momentFluid);
   bool hasParticles = useRegion;
   for (int i = 0; i < nSpecies; ++i) {
-    const int iOld = fluid_index(i);
-    const int nOld = iOld < 0 ? 0 : momentFluid->n_moment(iOld);
+    const int nOld = n_fluid_moment(i);
     const int nNew = momentFluidParam.n_moment(i);
     if (particlesInitialized && nOld != nNew && nOld != 0 && nNew != 0)
       Abort("#MOMENTFLUID: nMoment of a fluid species can only change to 0 in "
@@ -116,6 +115,30 @@ void Pic::init_moment_fluid() {
     convert_species(std::move(newFluid));
   else
     momentFluid = std::move(newFluid);
+}
+
+//==========================================================
+// The particle files of a run with a PIC region hold the region only. Without
+// this check a restart as full PIC would lose the fluid outside.
+void Pic::check_restart_species() const {
+  if (savedMoment_.empty())
+    return;
+  const std::string text = " does not match the restart files: ";
+  if (static_cast<int>(savedMoment_.size()) != nSpecies)
+    Abort("#MOMENTFLUID" + text + "they have " +
+          std::to_string(savedMoment_.size()) + " species.");
+  auto name = [](int nMoment) {
+    return nMoment > 0 ? "a fluid with " + std::to_string(nMoment) + " moments"
+                       : std::string("particles");
+  };
+  for (int i = 0; i < nSpecies; ++i)
+    if (savedMoment_[i] != n_fluid_moment(i))
+      Abort("#MOMENTFLUID" + text + "species " + std::to_string(i) + " is " +
+            name(savedMoment_[i]) + " there and " + name(n_fluid_moment(i)) +
+            " in the input. A later session can change it.");
+  if (savedRegion_ != has_pic_region())
+    Abort("#PICREGION" + text + "they were written " +
+          (savedRegion_ ? "with" : "without") + " a PIC region.");
 }
 
 //==========================================================

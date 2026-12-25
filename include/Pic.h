@@ -534,6 +534,10 @@ private:
   std::unique_ptr<MomentFluid> momentFluid;
   // Input that #MOMENTFLUID replaces, for a later session without fluids.
   amrex::Real thetaInput_ = 0.51, coefDiffInput_ = 0.1;
+  // Moments of every species in the restart files, 0 for particles, and if
+  // there was a PIC region. Empty if the files do not tell.
+  std::vector<int> savedMoment_;
+  bool savedRegion_ = false;
   // Step used in the second half of the last particle push, < 0 before the
   // first one. Particles are ahead of their velocity by half of it.
   amrex::Real dtNextPush_ = -1.0;
@@ -1288,6 +1292,11 @@ public:
   int fluid_index(int iSpecies) const {
     return momentFluid ? momentFluid->index_of(iSpecies) : -1;
   }
+  // Number of moments of a species, 0 if it has only particles.
+  int n_fluid_moment(int iSpecies) const {
+    const int iFluid = fluid_index(iSpecies);
+    return iFluid < 0 ? 0 : momentFluid->n_moment(iFluid);
+  }
   // True if the fluid species are particles in a part of the domain.
   bool has_pic_region() const {
     return momentFluid && momentFluid->has_region();
@@ -1309,6 +1318,8 @@ public:
     return doCorrectDivE && has_particle_species();
   }
   amrex::Real max_transport_number() const;
+  // Stop if a restart would not use all the files of its species.
+  void check_restart_species() const;
   // Replace the particles of some species by fluids or the reverse.
   void convert_species(std::unique_ptr<MomentFluid> newFluid);
   // Shift the particles of the given species until their charge density at the
