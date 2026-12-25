@@ -299,19 +299,19 @@ def _build_restart_param(orig_param_text):
     return "\n\n".join(parts) + "\n"
 
 
-def _check_needs_commands(restart_param, restart_out, commands):
-    """A restart without these commands of the run must stop. None if it does."""
-    path = os.path.join(RUN_DIR, "no_region")
+def _run_extra(param, restart_in=None):
+    """Run a deck in a folder of its own.
+
+    Returns the exit code, the output and the path of a copy of the restart files.
+    """
+    path = os.path.join(RUN_DIR, "extra")
     shutil.rmtree(path, ignore_errors=True)
+    saved = os.path.join(RUN_DIR, "extra_restart")
     try:
         for folder in ("plots", "restartOUT"):
             os.makedirs(os.path.join(path, "PC", folder))
-        shutil.copytree(restart_out, os.path.join(path, "PC", "restartIN"))
-        param = restart_param
-        for command in commands:
-            param, n = re.subn(rf"(?m)^{command}\n(?:(?!#).*\n)*", "", param)
-            if n != 1:
-                return f"The deck has no {command}"
+        if restart_in:
+            shutil.copytree(restart_in, os.path.join(path, "PC", "restartIN"))
         with open(os.path.join(path, "PARAM.in"), "w") as f:
             f.write(param)
         res = subprocess.run(
@@ -321,12 +321,54 @@ def _check_needs_commands(restart_param, restart_out, commands):
             text=True,
             timeout=120,
         )
-        out = res.stdout + res.stderr
-        if res.returncode == 0 or f"{commands[-1]} does not match" not in out:
-            return f"A restart without {commands} did not stop as expected"
-        return None
+        shutil.rmtree(saved, ignore_errors=True)
+        shutil.move(os.path.join(path, "PC", "restartOUT"), saved)
+        return res.returncode, res.stdout + res.stderr, saved
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def _check_needs_commands(restart_param, restart_out, commands):
+    """A restart without these commands of the run must stop. None if it does."""
+    param = restart_param
+    for command in commands:
+        param, n = re.subn(rf"(?m)^{command}\n(?:(?!#).*\n)*", "", param)
+        if n != 1:
+            return f"The deck has no {command}"
+    code, out, saved = _run_extra(param, restart_out)
+    shutil.rmtree(saved)
+    if code == 0 or f"{commands[-1]} does not match" not in out:
+        return f"A restart without {commands} did not stop as expected"
+    return None
+
+
+def _check_former_fluid(orig_param, restart_param):
+    """Fluids that became particles leave old files in the restart folder. A
+    restart with fluids must not use them. None if it stops."""
+    # The second session also writes restart files, now without fluids.
+    param, n = re.subn(
+        r"(?ms)^#RUN\n.*?^#STOP",
+        "#RUN\n\n#MOMENTFLUID\nF\t\tuseMomentFluid\n\n#STOP",
+        orig_param,
+    )
+    if n != 1:
+        return "The deck needs one later session"
+    code, out, saved = _run_extra(param)
+    try:
+        if code != 0:
+            return "The change from fluids to particles failed"
+        if not glob.glob(os.path.join(saved, "*_fluid0_*")):
+            return "The restart folder has no old fluid files"
+        restart_in = saved + "_in"
+        shutil.rmtree(restart_in, ignore_errors=True)
+        os.rename(saved, restart_in)
+        code, out, saved = _run_extra(restart_param, restart_in)
+        shutil.rmtree(restart_in)
+        if code == 0 or "#MOMENTFLUID does not match" not in out:
+            return "A restart used the old files of fluids that became particles"
+        return None
+    finally:
+        shutil.rmtree(saved, ignore_errors=True)
 
 
 def validate_log(pic_diags=None, test_name=None):
@@ -434,6 +476,11 @@ def validate_log(pic_diags=None, test_name=None):
                 err = _check_needs_commands(restart_param, restart_out, commands)
                 if err is not None:
                     return False, err
+
+        if test_name and test_name.lower().endswith("momentfluid"):
+            err = _check_former_fluid(orig_param, restart_param)
+            if err is not None:
+                return False, err
 
         max_log_err = 0.0
         for rrow in rst_rows:

@@ -207,27 +207,99 @@ def _check_large_step(text):
     return True, text + ", stops only if a large step does not converge"
 
 
+def _read_fluid(folder, species):
+    """Cell values (rho, u, pressure) of a fluid in the restart files.
+
+    The plots are on the nodes, where a wave that alternates from cell to cell
+    does not appear.
+    """
+    cells = []
+    for path in glob.glob(os.path.join(folder, f"*_fluid{species}_lev_0_D_*")):
+        with open(path, "rb") as f:
+            while head := f.readline().decode():
+                # FAB (format)((low) (high) (type)) number of components
+                low, high = re.search(r"\(\((\S+)\) \((\S+)\) \(\S+\)\) \d+$", head).groups()
+                low, high = (np.array(v.split(","), dtype=int) for v in (low, high))
+                n_var = int(head.split()[-1])
+                n_cell = int(np.prod(high - low + 1))
+                values = np.frombuffer(f.read(8 * n_var * n_cell), "<f8")
+                cells.append(values.reshape(n_var, n_cell))
+    if not cells:
+        raise CheckError(f"No restart file of fluid {species}")
+    return np.concatenate(cells, axis=1)
+
+
 def _check_neutral_waves(text):
     """Waves without a current: the field equation does not show if they grow."""
-    # Number of cells that the sound wave crosses per step.
-    number = math.sqrt(5.0 / 3.0 * 5e-4) / 0.5
-    short = {"nCellY": 1, "maxBlockSizeY": 1, "waveMode": 8}
+    g, p0, dx = 5.0 / 3.0, 5e-4, 0.5
+    # Cells per unit time that the sound wave crosses.
+    rate = math.sqrt(g * p0) / dx
+    line = {"nCellY": 1, "maxBlockSizeY": 1, "waveMode": 8}
+    square = {"nCellX": 16, "xMin": -4.0, "xMax": 4.0, "maxBlockSizeX": 8}
+    square.update({"nCellY": 16, "yMin": -4.0, "yMax": 4.0, "maxBlockSizeY": 8})
+    # In a 2D program the third direction has no effect.
+    cube = {**square, "nCellX": 8, "xMin": -2.0, "xMax": 2.0}
+    cube.update({"nCellY": 8, "yMin": -2.0, "yMax": 2.0})
+    cube.update({"nCellZ": 8, "zMin": -2.0, "zMax": 2.0, "maxBlockSizeZ": 8})
+
+    def amplitude(number, n_step, pert, changes, phase=None):
+        """Pressure and velocity of the wave at the end relative to the start.
+
+        number is the cells that the sound crosses per step, and phase the change
+        of the phase from cell to cell for a wave that is not along x.
+        """
+
+        def edit(deck):
+            # Five moments for both species, so their currents cancel.
+            deck = re.sub(r"(?m)^10( +nMoment)", r"5\1", deck)
+            if phase:
+                k = np.array(phase) / dx
+                size = np.linalg.norm(k)
+                wave = "T\t\toblique\n"
+                wave += "".join(f"{v:.17g}\t\tdir\n" for v in k / size)
+                wave += f"{2.0 * math.pi / size:.17g}\t\twaveLength\n"
+                deck = re.sub(r"(?m)^(\S+ +waveMode.*\n)", r"\1" + wave, deck)
+            save = f"#SAVERESTART\nT\t\tdoSave\n{n_step}\t\tdn\n-1\t\tdt\n\n"
+            return deck.replace("#STOP", save + "#STOP")
+
+        found = []
+
+        def read(folder):
+            path = os.path.join(os.path.dirname(folder), "restartOUT")
+            for species in (0, 1):
+                rho, *u, p = _read_fluid(path, species)
+                sound2 = g * p.mean() / rho.mean()
+                wave = ((p / p.mean() - 1.0) / g) ** 2 + sum(v * v for v in u) / sound2
+                found.append(math.sqrt(wave.mean()) / (pert / g))
+
+        changes = {**changes, "pert": pert, "dt": number / rate, "MaxIter": n_step}
+        _, rows = _rerun(changes, edit=edit, read=read)
+        if rows[-1]["nStep"] != n_step:
+            raise CheckError(f"The run with {changes} ended early")
+        return max(found)
+
+    pi = math.pi
+    # The passes damp these waves, and the dissipation the steep ones. The short
+    # wave grows above two cells per step. In the steep waves the diffusion would
+    # grow without its limit: in one direction above one cell per step, and in more
+    # directions already below, because their diffusion adds up.
+    for name, *run in (
+        ("short 1D", 1.95, 200, 0.005, line),
+        ("steep 1D", 1.5, 40, 0.3, {**line, "waveMode": 7}),
+        ("steep 2D", 0.9, 40, 0.3, square, (pi, pi / 2, 0.0)),
+        ("fast 2D", 1.9, 40, 0.1, square, (pi, pi / 2, 0.0)),
+        ("steep 3D", 0.75, 20, 0.11, cube, (pi, pi, pi)),
+    ):
+        left = amplitude(*run)
+        text += f", {name} wave {left:.3f}"
+        if not left < 0.5:
+            return False, text
 
     def edit(deck):
-        """Five moments for both species, so their currents cancel."""
         return re.sub(r"(?m)^10( +nMoment)", r"5\1", deck)
 
-    steep = {**short, "waveMode": 7, "pert": 0.3, "dt": 1.5 / number, "MaxIter": 10}
-    # The passes amplify the short wave above 2. In the steep wave the diffusion
-    # would grow if it did not decrease with the time step.
-    for changes in ({**short, "dt": 1.95 / number, "MaxIter": 200}, steep):
-        _, rows = _rerun(changes, edit=edit)
-        if rows[-1]["nStep"] != changes["MaxIter"]:
-            return False, f"The run with {changes} ended early"
-    for changes, limit in (
-        ({**short, "dt": 2.05 / number}, 2),
-        ({**short, "dt": 1.05 / number, "nPass": 4}, 1),
-    ):
+    for number, n_pass, limit in ((2.05, 6, 2), (1.05, 4, 1), (1.05, 10, 1)):
+        changes = {**line, "dt": number / rate, "nPass": n_pass}
         out, _ = _rerun(changes, must_stop=True, edit=edit)
         if f"must not exceed {limit} with nPass" not in out:
             return False, f"The run with {changes} did not stop for its time step"
