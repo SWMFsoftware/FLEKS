@@ -31,7 +31,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | 1, full-domain fluid | Implemented and tested on CPUs |
 | Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
 | 2, mixed response, charge correction, conversion | Done for whole species in all cells in FLEKS, and for fixed regions in a 2D prototype without particle exchange (Section 6) |
-| 3, particle exchange across fixed interfaces | Fixed regions work in FLEKS in 2D and 3D (Section 6). The GEM comparison is open |
+| 3, particle exchange across fixed interfaces | Fixed regions run in FLEKS in 2D and 3D (Section 6). GEM runs with 21.9% PIC in a taller box stop, because particle noise heats the fluid at the edge of the region. Open |
 
 **Where it is documented.**
 
@@ -43,7 +43,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | Problems found in review and their fixes | Phase 1 in Section 6 |
 | Regression tests | [moment_fluid](../../tests/basic/moment_fluid/README.md) and [restart](../../tests/basic/restart/README.md) |
 
-**Baseline and next step.** Production PIC runs start with about 100 particles per cell and species everywhere, so this is the baseline for the speedup. PIC with fewer particles upstream is not an alternative in practice. The target is a problem where PIC covers 20% of the cells. The costs of Section 3.5 gave an estimate of 4.1× (five moments) or 3.7× (ten) for such a run. **The first measurement in FLEKS gives 2.5× and 2.3×** on one core with 20.5% PIC, and 40% less memory (Phase 3 in Section 6). This is above the 1.3× threshold, but MPI load imbalance is not included. The next step is the GEM comparison with full PIC.
+**Baseline and next step.** Production PIC runs start with about 100 particles per cell and species everywhere, so this is the baseline for the speedup. PIC with fewer particles upstream is not an alternative in practice. The target is a problem where PIC covers 20% of the cells. The costs of Section 3.5 gave an estimate of 4.1× (five moments) or 3.7× (ten) for such a run. **The first measurement in FLEKS gives 2.5× and 2.3×** on one core with 20.5% PIC, and 40% less memory (Phase 3 in Section 6). This is above the 1.3× threshold, but MPI load imbalance is not included. The GEM comparison with full PIC stops in the case with about 20% PIC (step 3 of Phase 3). The next step is to remove the heating at the edge of the region.
 
 **The main numerical challenge is consistency across the grid.** A fluid moving across a magnetic field can develop spurious waves even when the implicit solve converges. A face current can preserve Gauss's law while those waves still grow. Sections 3.6–3.7 summarize the evidence and Appendix A reproduces the combined test. The scheme in Sections 2.6–2.10 passes charge continuity, field–matter work, and moving-plasma stability together. It also works next to a PIC region in the prototype and in FLEKS (Phase 3).
 
@@ -1215,7 +1215,7 @@ A change does not start plasma oscillations beyond the noise of random particles
 
 ### Phase 3 — Particle exchange across fixed interfaces
 
-**State.** Step 1, the prototype [check_crossing.py](check_crossing.py), is done. Step 2, a fixed PIC region in FLEKS, is implemented and tested on CPUs with the limits below. Step 3, the GEM comparison, has not started.
+**State.** Step 1, the prototype [check_crossing.py](check_crossing.py), is done. Step 2, a fixed PIC region in FLEKS, is implemented and tested on CPUs with the limits below. Step 3, the GEM comparison, has run in two boxes. It found heating at the edge of the region that must be fixed first.
 
 **Step 1, prototype.** It has one dimension, three velocity components, two interfaces in a periodic domain, and 100 particles per cell and species. It takes about 3 minutes.
 
@@ -1293,6 +1293,29 @@ In the runs with flow, full PIC itself heats, so the difference in temperature i
 The sum of its parts, 20.5% of full PIC plus the fluid run, would be 3.4 s, a speedup of 4.1. In the five-moment run, `RedistributeCPU` takes 0.6 s more than its share of the cells. The six field solves per step act on all cells and need more iterations with particles present (818 products with the matrix in place of 260). The rest has not been broken down, and none of this has been optimized. With 32×32 cells, 25% PIC, and 100 steps the speedup is 2.0. With MPI the region must be spread evenly over the ranks, which has not been measured.
 
 **Limit in strong fields.** At rest, the electric field at the edge of the region grows slowly if $\Omega_e h$ is too large. Over 4,000 steps, 6 is nearly stable, and 8 and 10 grow. FLEKS prints a warning above 5. The cause is not known.
+
+**Step 3, GEM comparison, first box.** Periodic double Harris sheet, 128×128 cells of 0.2 $d_i$, sheets 12.8 $d_i$ apart, $m_i/m_e$ = 25, $T_i/T_e$ = 5, $\Omega_i h$ = 0.02 up to $\Omega_i t$ = 40, 100 particles per cell and species, no resampling. The narrow region extends 1.4 $d_i$ to each side of a sheet and the wide region 2.8 $d_i$. The runs of a case differ only in the random numbers.
+
+The criteria were fixed before the runs. The mean reconnection rate must be within 5% of full PIC while the flux of full PIC grows from 20% to 80% of its maximum ($\Omega_i t$ = 14.4 to 25.8). The electron share of the heating must be within 0.05. A case passes only if the whole 95% interval of the difference is inside the limit.
+
+| Case | PIC cells | Runs | Rate ($B_0v_A$) | Difference of the rate | Difference of the electron share | Flux at $\Omega_i t$ = 40 ($B_0d_i$) |
+|---|---:|---:|---:|---|---|---:|
+| Full PIC | 100% | 5 | 0.201 | – | – | 3.80 |
+| Wide, ten moments | 43.8% | 3 | 0.205 | +2.2% [+0.9, +3.5], **pass** | −0.004 [−0.012, +0.003], **pass** | 3.92 |
+| Narrow, ten moments, $\Omega_i h$ = 0.01 | 21.9% | 5 | 0.191 | −4.8% [−6.1, −3.6], undecided | −0.020 [−0.028, −0.012], pass | 4.24 |
+| Narrow, five moments | 21.9% | 5 | 0.189 | −5.9% [−8.0, −3.9], undecided | −0.033 [−0.047, −0.019], pass | 4.32 |
+| Five moments everywhere | 0 | 1 | 0.181 | −10% | −0.003 | 4.58 |
+| Ten moments everywhere | 0 | 1 | 0.160 | −20% | −0.095 | 4.63 |
+
+- **The width of the region matters most.** In full PIC the hot electrons reach 3.4 $d_i$ from the sheet at $\Omega_i t$ = 26. The wide region follows full PIC in the rise, the peak, and the drop of the rate near $\Omega_i t$ = 28. With the narrow region the rate does not drop far enough, and the final flux is 11% to 13% too high.
+- **Fluids alone are not enough.** Their rate peaks 6 to 7 $\Omega_i^{-1}$ late, and their islands are round instead of long.
+- **Two of five runs with the narrow region and ten moments stopped** near $\Omega_i t$ = 23 with $\Omega_i h$ = 0.02. A fluid cell at the edge of the outflow, 1.8 $d_i$ from the sheet, lost its internal energy and the passes did not converge. All five runs were repeated with half the step and finished, so this case differs from full PIC in the time step too. The time step is probably not the cause, see the next item.
+- **Particle noise heats the fluid electrons at the edge of the region.** The first fluid cell outside then slowly loses electrons, while its ions stay. In a quiet plasma with the parameters of the inflow, it loses 9.2%, 2.3%, and 0.4% of its electrons by $\Omega_i t$ = 4 with 25, 100, and 400 particles per cell. Half the time step gives the same loss, and so does no upwind dissipation. The runs with a wide region here show it too (7% at the edge nodes at $\Omega_i t$ = 10), although they pass the criteria. This needs a fix before larger runs.
+- **Conservation.** The mass of each species is constant to about 1e-14 and the total energy to about 1e-9.
+- **More particles.** Without resampling, plasma that flows into the region adds particles. Their number grows by 31% (narrow, five moments) and 38% (wide) until $\Omega_i t$ = 40.
+- The runs needed two changes of the code. The limit of the time step was too strict (Section 2.9), and the check of the particle count stopped runs with a region and without resampling.
+
+**Step 3, taller box: failed.** With 128×256 cells and the same physics, the sheets are 25.6 $d_i$ apart and the wide region covers 21.9% of the cells. The five runs of full PIC finish (rate 0.206 $B_0v_A$, flux 3.84 $B_0d_i$ at $\Omega_i t$ = 40). With the region and ten moments, 4 of 5 runs stop at $\Omega_i t$ = 24.2 to 24.6, and with half the time step all 5 stop at 22.7 to 23.8. So there is no result for the accuracy at about 20% PIC. In the replayed runs the first fluid cell outside the region has only 5% to 20% of its electrons when the hot outflow arrives, because of the heating at the edge described above. Speed and memory of these cases have not been measured.
 
 **Problem found with load balancing.** When the boxes move to other ranks, `distribute_FabArray` also copies ghost cells of the old net charge that were never filled over valid cells. The correction of Gauss's law then starts from a wrong charge. Runs with mixed species failed Gauss's law after a load balance. Full PIC had the same flaw with a smaller effect. It is fixed in `master` by pull request 277, which copies the valid cells last, so they always win. This branch uses that fix.
 
