@@ -2540,10 +2540,17 @@ void MomentFluid::fill_particle_cells(int s, const MultiFab& nodeB,
 
 //==========================================================
 // Centered differences do not see a zigzag from cell to cell, which the flow
-// through the interface feeds. The dissipation follows the mean flow near a
-// node, so there is nearly none at rest, where it would only turn the noise of
-// the particles into heat. The nodes of the PIC cells have no dissipation: the
-// particles alone carry the fluxes there.
+// through the interface feeds. The dissipation of momentum and pressure follows
+// the mean flow near a node, so there is nearly none at rest, where it would
+// only turn the noise of the particles into heat.
+//
+// The diffusion of mass also follows the thermal speed. The noise of the
+// particles that cross slowly pushes the electrons away from the interface.
+// Magnetized electrons cannot flow back across the field, so without diffusion
+// the cells there run out of electrons.
+//
+// The nodes of the PIC cells have no dissipation: the particles alone carry the
+// fluxes there.
 void MomentFluid::add_interface_diffusion() {
   constexpr Real upwind = 0.3; // 0 is centered, 1 is upwind
   const GpuArray<bool, nDim3> active = isActive;
@@ -2553,31 +2560,39 @@ void MomentFluid::add_interface_diffusion() {
       continue;
     const Array4<Real const> on = mask[mfi].const_array();
     const Box nodeBox = mfi.validbox();
-    FArrayBox speedFab(nodeBox, 3, The_Async_Arena());
+    // Mean flow (3) and thermal speed, the largest of all species.
+    FArrayBox speedFab(nodeBox, 4, The_Async_Arena());
     speedFab.setVal<RunOn::Device>(0.0);
     const Array4<Real> speed = speedFab.array();
     for (int s = 0; s < n_species(); ++s) {
+      const int nP = species[s].nP;
       const Array4<Real const> a = state[s][0][mfi].const_array();
       parallel_for_omp(
           nodeBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
             const int km = nDim > 2 ? 1 : 0;
-            Real rho = 0.0, m[3] = { 0.0, 0.0, 0.0 };
+            Real rho = 0.0, p = 0.0, m[3] = { 0.0, 0.0, 0.0 };
             for (int kk = -2 * km; kk <= km; ++kk)
               for (int jj = -2; jj <= 1; ++jj)
                 for (int ii = -2; ii <= 1; ++ii) {
                   const int i2 = i + ii, j2 = j + jj, k2 = k + kk;
                   const Real w = on(i2, j2, k2) * a(i2, j2, k2, iR_);
                   rho += w;
+                  p += on(i2, j2, k2) *
+                       ((nP < 6) ? mean_pressure<1>(a, i2, j2, k2, iP_)
+                                 : mean_pressure<6>(a, i2, j2, k2, iP_));
                   for (int d = 0; d < 3; ++d)
                     m[d] += w * a(i2, j2, k2, iU_ + d);
                 }
-            if (rho > 0.0)
+            if (rho > 0.0) {
               for (int d = 0; d < 3; ++d)
                 speed(i, j, k, d) =
                     amrex::max(speed(i, j, k, d), std::abs(m[d] / rho));
+              speed(i, j, k, 3) = amrex::max(
+                  speed(i, j, k, 3), std::sqrt(amrex::max(p, Real(0.0)) / rho));
+            }
           });
     }
-    auto update = [&](FArrayBox& fab) {
+    auto update = [&](FArrayBox& fab, Real thermal) {
       const Array4<Real> diff = fab.array();
       parallel_for_omp(
           nodeBox, 3,
@@ -2590,12 +2605,14 @@ void MomentFluid::add_interface_diffusion() {
               diff(i, j, k, d) = 0.0;
             else if (layer <= nLayer && active[d])
               diff(i, j, k, d) = amrex::max(
-                  diff(i, j, k, d), upwind * 0.5 / inv[d] * speed(i, j, k, d));
+                  diff(i, j, k, d),
+                  upwind * 0.5 / inv[d] *
+                      (speed(i, j, k, d) + thermal * speed(i, j, k, 3)));
           });
     };
-    update(nodeMassDiff[mfi]);
+    update(nodeMassDiff[mfi], 1.0);
     for (int s = 0; s < n_species(); ++s)
-      update(ownDiff[s][mfi]);
+      update(ownDiff[s][mfi], 0.0);
   }
 }
 
