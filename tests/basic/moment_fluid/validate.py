@@ -515,19 +515,27 @@ def _check_region(rows, text):
         if not max(abs(r - 1.0) for r in ratio) < limit:
             return False, text
 
-    # The result does not depend on the processes and the load balancing.
-    balance = "#LOADBALANCE\nparticle    strategy\n7           dn\n-1.0        dt\n\n"
+    # The result does not depend on the number of processes. The load balancing
+    # needs two processes, and moves more of the small blocks.
+    balance = "#LOADBALANCE\nparticle    strategy\n1           dn\n-1.0        dt\n\n"
+    small = {f"maxBlockSize{d}": 8 if flat else 4 for d in "XY"}
     n_proc = 1 if _n_proc() > 1 else 2
-    _, again = _rerun(
-        {}, n_proc, edit=lambda deck: deck.replace("#STOP\n", balance + "#STOP\n")
-    )
-    change = max(
-        abs(a[k] - b[k]) / first["Epart"]
-        for a, b in zip(rows, again)
-        for k in ("Ee", "Epart0", "Epart1")
-    )
-    text += f", {change:.0e} with {n_proc} processes and load balancing"
-    return len(rows) == len(again) and change < 1e-10, text
+    for name, changes, n, extra in (
+        (f"{n_proc} processes", {}, n_proc, ""),
+        ("load balancing", small, 2, balance),
+    ):
+        _, again = _rerun(
+            changes, n, edit=lambda deck: deck.replace("#STOP\n", extra + "#STOP\n")
+        )
+        change = max(
+            abs(a[k] - b[k]) / first["Epart"]
+            for a, b in zip(rows, again)
+            for k in ("Ee", "Epart0", "Epart1")
+        )
+        text += f", {change:.0e} with {name}"
+        if not (len(rows) == len(again) and change < 1e-10):
+            return False, text
+    return True, text
 
 
 def _check_region_edge(plots, text):
