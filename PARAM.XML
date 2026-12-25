@@ -1256,9 +1256,12 @@ The total energy is conserved up to the tolerance of #EFIELDSOLVER, unless #UPWI
 is used. #UPWINDB removes magnetic energy and does not heat the plasma. The code stops
 if the residual of the last field solve exceeds 100 times this tolerance. Mass and
 Gauss's law are conserved to roundoff. The transport is explicit, so the flow
-plus the fastest thermal wave (the electrons in most cases) must not cross more
-than one cell per step. With useFixedDt=F in #TIMESTEPPING the code limits the step to 80\% of
-this value. With a fixed step the code stops when the limit is exceeded. Species
+plus the fastest thermal wave (the electrons in most cases) should not cross more
+than one cell per step. The code compares every cell with its neighbors, so the number it
+prints is often twice the actual one. With useFixedDt=F in #TIMESTEPPING the code limits
+the step to 80\% of this value. With a fixed step the number can reach 3 as long as the
+passes converge. The code reports numbers above 1. It stops if the number exceeds 3, or if it
+exceeds 1 and the last pass still changes the field equation by more than 1\%. Species
 with particles keep their usual limits in addition. The plasma frequency, the gyrofrequency and the light speed do not limit the step.
 
 This command needs #SOLVEEM T, periodic boundaries and a single level. EFieldTol

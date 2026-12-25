@@ -897,7 +897,7 @@ The transport is explicit in the passes and limits the time step to
 \begin{equation}
 h\left[\sum_d\frac{|u_d|}{\Delta x_d} + c_s\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\right] \le 1,
 \end{equation}
-with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step and stops if a fixed step exceeds it. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
+with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step. The extreme values often double the actual number, so a fixed step may exceed the limit up to a factor of 3 as long as the passes converge. The code stops if the limit is exceeded and the last pass still changes the field equation by more than 1\%. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
 
 \subsection{Fluids together with particles}
 

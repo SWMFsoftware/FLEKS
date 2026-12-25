@@ -334,11 +334,20 @@ void Pic::update_moment_fluid() {
   if (hasRegion)
     fill_pic_cells();
 
-  const Real rate = fluid.max_transport_rate();
-  if (dt * rate > 1.0)
+  // The passes converge fast if this number is at most 1. It uses the extremes
+  // over the neighbors of a cell and is often twice the actual flow plus sound
+  // speed, for example in noise next to a PIC region. So a larger number is
+  // allowed as long as the passes converge.
+  const Real courant = dt * fluid.max_transport_rate();
+  constexpr Real maxCourant = 3.0;
+  if (!(courant <= maxCourant))
     Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
-          "(flow + sound speed) / dx = " + std::to_string(dt * rate) +
-          " must not exceed 1.");
+          "(flow + sound speed) / dx = " + std::to_string(courant) +
+          " must not exceed 3.");
+  if (courant > 1.0 && doReport)
+    Print() << printPrefix
+            << " #MOMENTFLUID: dt * (flow + sound speed) / dx = " << courant
+            << " is above 1. The passes may converge slowly.\n";
 
   nodeB[iLev].FillBoundary(period);
   nodeE[iLev].FillBoundary(period);
@@ -392,6 +401,12 @@ void Pic::update_moment_fluid() {
             " the time step or refine the grid.");
     }
   }
+
+  constexpr Real maxPassChange = 0.01;
+  if (courant > 1.0 && !(lastESolverMaxRelErr <= maxPassChange))
+    Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
+          "(flow + sound speed) / dx = " + std::to_string(courant) +
+          " and the passes do not converge.");
 
   // Check the residual of the final E itself, not the estimate of GMRES. The
   // energy error of a step is proportional to it.

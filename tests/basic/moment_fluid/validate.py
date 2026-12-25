@@ -185,6 +185,24 @@ def _check_failed_solver(text):
     return True, text + ", stops without a converged E solver"
 
 
+def _check_large_step(text):
+    """A step above the limit of the transport needs passes that converge."""
+    out, rows = _rerun({"dt": 0.12, "MaxIter": 10, "dnReport": 1, "dnSavePic": 1})
+    if "is above 1" not in out:
+        return False, "The code did not report a large time step"
+    change = _energy_change(rows)
+    if not (len(rows) == 11 and change < 1e-7):
+        return False, f"Total energy changes by {change:.1e} with a large time step"
+    for changes, message in (
+        ({"dt": 0.12, "nPass": 1}, "passes do not converge"),
+        ({"dt": 0.3}, "must not exceed 3"),
+    ):
+        out, _ = _rerun(changes, must_stop=True)
+        if message not in out:
+            return False, f"The run with {changes} did not stop for its time step"
+    return True, text + ", stops only if a large step does not converge"
+
+
 def _check_stream_reruns(pic_diags, text):
     """No dependence on the processors, and the runs without dissipation."""
     n_proc = 1 if _n_proc() > 1 else 2
@@ -665,4 +683,8 @@ def _validate(pic_diags, test_name):
         text += f", magnetic energy ratio {ratio:.3f}"
         if not 0.8 < ratio < 1.0:
             return False, text
+        if case == "sheet10":
+            is_good, text = _check_large_step(text)
+            if not is_good:
+                return False, text
     return True, "Passed (" + text + ")"
