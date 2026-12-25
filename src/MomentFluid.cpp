@@ -527,7 +527,10 @@ void MomentFluid::define(const BoxArray& ba, const DistributionMapping& dm,
     distribute_FabArray(nodeMassDiff, nodeBA, dm, 3, 0, false);
     distribute_FabArray(forced, ba, dm, 1, 1, false);
     distribute_FabArray(cellWork, ba, dm, 1, 0, false);
-    isBoxDiffusive.define(ba, dm);
+    // Replaced, not defined again: a second define() does not release the old
+    // maps, so AMReX would keep their communication data and use them for a
+    // new map at the same address.
+    isBoxDiffusive = LayoutData<int>(ba, dm);
   }
   if (hasRegion)
     define_region(ba, dm);
@@ -2404,7 +2407,8 @@ void MomentFluid::define_region(const BoxArray& ba,
   constexpr int nGrow = 4;
   const Box domain = geom.Domain();
   distribute_FabArray(mask, ba, dm, 2, nGrow, false);
-  isBoxNearRegion.define(ba, dm);
+  // Replaced, not defined again; see define().
+  isBoxNearRegion = LayoutData<int>(ba, dm);
   Long nPIC = 0;
   for (MFIter mfi(mask); mfi.isValid(); ++mfi) {
     // The region has no edges at the periodic boundaries, and every box can
