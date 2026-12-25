@@ -5,6 +5,7 @@ under periodic boundary conditions. Two variants are provided:
 
 - **Full PIC** (`PARAM.in`): Kinetic ions and kinetic electrons ($m_i/m_e = 25$) with the electromagnetic field solver (`#SOLVEEM T`).
 - **Hybrid PIC** (`PARAM.in.hybrid`): Kinetic ions and massless fluid electrons with the generalized Ohm's law solver (`#HYBRIDPIC T`).
+- **Hybrid PIC + `#LOADBALANCE`** (`PARAM.in.hybrid_loadbalance`): Same hybrid setup with periodic `#LOADBALANCE` (`dn = 5`), verifying `nodePlasmaPrev`/`mMach` migration, ghost-safe outer-to-inner redistribution, fine-edge EMF sync, and agreement with `reference/hybrid.ref`.
 
 ## Physics & Numerical Setup
 

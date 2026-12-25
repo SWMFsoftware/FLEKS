@@ -157,7 +157,8 @@ void Pic::fill_new_cells() {
 }
 
 //==========================================================
-void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
+void Pic::distribute_arrays(MeshChangeReason reason) {
+  const bool copyMoments = (reason == MeshChangeReason::LoadBalance);
   const bool hasPicSolverEM = usePIC && solveEM;
   const bool hasFullPicMoments = usePIC && !useHybridPIC;
   const bool hasDivESolver =
@@ -210,6 +211,7 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
   amrNmmf.clear();
   amrexESolver.clear();
   amrexDivESolver.clear();
+  clear_single_solve_divE_cache();
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (usePIC && reportParticleQuality) {
@@ -266,10 +268,6 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
     bool doMoveData = false;
     // div(E)/div(B) correction and implicit E-solver arrays (full-PIC only).
     if (hasFullPicMoments) {
-      // The copy to the new boxes also reads the ghost cells, which only hold a
-      // part of the charge. The particles alone are not neutral next to fluids.
-      if (momentFluid && !centerNetChargeOld[iLev].empty())
-        centerNetChargeOld[iLev].FillBoundary(Geom(iLev).periodicity());
       distribute_FabArray(centerNetChargeOld[iLev], boxArray(iLev),
                           DistributionMap(iLev), 1, get_n_ghost());
       distribute_FabArray(centerNetChargeN[iLev], boxArray(iLev),
@@ -459,7 +457,7 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
           pl.resize(n_lev_max());
         distribute_FabArray(pl[iLev], node_box_array(iLev),
                             DistributionMap(iLev), nHybridMomentsComps,
-                            get_n_ghost(), doMoveData);
+                            get_n_ghost(), copyMoments, 0.0);
       }
     }
     if (hasPicSolverEM) {
@@ -470,7 +468,8 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
     // mMach: node grid for both full-PIC and hybrid.
     if (usePIC) {
       distribute_FabArray(mMach[iLev], node_box_array(iLev),
-                          DistributionMap(iLev), 1, get_n_ghost(), doMoveData);
+                          DistributionMap(iLev), 1, get_n_ghost(), copyMoments,
+                          0.0);
     }
 
     // Co-moving frame fields (eBg/uBg), div(E) mass matrix (centerMM), implicit
@@ -505,7 +504,7 @@ void Pic::distribute_arrays(const Vector<BoxArray>& cGridsOld) {
           pl.resize(n_lev_max());
         distribute_FabArray(pl[iLev], node_box_array(iLev),
                             DistributionMap(iLev), nMoments, get_n_ghost(),
-                            doMoveData);
+                            copyMoments, 0.0);
       }
     }
   }
@@ -539,7 +538,7 @@ void Pic::post_regrid(MeshChangeReason reason) {
     doNeedFillNewCell = true;
     hasWarnedTargetPPCClearance_ = false;
   }
-  distribute_arrays();
+  distribute_arrays(reason);
 
   // The target particle numbers are copied by distribute_arrays together
   // with their ghost cells, which hold the base target only (SetTargetPPC
@@ -2356,6 +2355,7 @@ void Pic::calc_mass_matrix_amr() {
       BoxArray bac = nodeB[iLev].boxArray();
       for (int i = iLev - 1; i >= 0; i--) {
         bac.coarsen(refRatio(i));
+        bac.uniqify();
         if (jhc[iLev][i].empty() || jhc[iLev][i].boxArray() != bac ||
             jhc[iLev][i].DistributionMap() != nodeB[iLev].DistributionMap() ||
             jhc[iLev][i].nGrow() != nGst || nmmc[iLev][i].empty() ||
@@ -2397,6 +2397,7 @@ void Pic::calc_mass_matrix_amr() {
       BoxArray bac = nodeB[iLev].boxArray();
       for (int i = iLev - 1; i >= 0; i--) {
         bac.coarsen(refRatio(i));
+        bac.uniqify();
         jhc[iLev][i].define(bac, nodeB[iLev].DistributionMap(), 3, nGst);
         nmmc[iLev][i].define(bac, nodeB[iLev].DistributionMap(),
                              nodeMM[iLev].nComp(), nGst);
@@ -3374,9 +3375,9 @@ void Pic::update_U0_E0() {
 
       MultiFab& crse = mf[iLev - 1];
       MultiFab crseOfFine(
-          amrex::coarsen(mf[iLev].boxArray(), refRatio(iLev - 1)),
+          coarsen_box_array(mf[iLev].boxArray(), refRatio(iLev - 1)),
           mf[iLev].DistributionMap(), nDim3, 0);
-      average_down_nodal(mf[iLev], crseOfFine, refRatio(iLev - 1));
+      average_down_nodal(mf[iLev], crseOfFine, refRatio(iLev - 1), 0, true);
 
       MultiFab fromFine(crse.boxArray(), crse.DistributionMap(), nDim3, 0);
       fromFine.setVal(0.0);

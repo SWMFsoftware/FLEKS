@@ -7,3 +7,6 @@ description = "3D AMR traveling wave propagation across a central 3D AMR box wit
 
 [cases.hybrid]
 description = "3D AMR traveling wave propagation across a central 3D AMR box with hybrid PIC"
+
+[cases.hybrid_loadbalance]
+description = "3D AMR traveling wave propagation across a central 3D AMR box with hybrid PIC and periodic #LOADBALANCE"

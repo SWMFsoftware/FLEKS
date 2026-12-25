@@ -1,6 +1,7 @@
 #ifndef _GRIDUTILITY_H_
 #define _GRIDUTILITY_H_
 
+#include <algorithm>
 #include <limits>
 #include <string>
 #include <vector>
@@ -692,8 +693,13 @@ void distribute_FabArray(amrex::FabArray<FAB>& fa, const amrex::BoxArray& baNew,
     tmp.define(baNew, dm, nComp, nGst);
     tmp.setVal(initValT);
     if (doCopy && !fa.empty()) {
-      tmp.ParallelCopy(fa, 0, 0, fa.nComp(), nGst, nGst);
-      // tmp.Redistribute(fa, 0, 0, tmp.nComp(), tmp.nGrowVect());
+      // Copy outer-to-inner so valid cells (ng = 0) and evolved layer-1
+      // ghosts (ng = 1, e.g. Faraday centerB) always win over neighbor ghosts.
+      const int nCompCopy = std::min(nComp, fa.nComp());
+      const int srcGrow = std::min(nGst, fa.nGrow());
+      for (int ng = srcGrow; ng >= 0; --ng) {
+        tmp.ParallelCopy(fa, 0, 0, nCompCopy, ng, nGst);
+      }
     } else {
       tmp.setVal(0);
     }
@@ -891,6 +897,20 @@ void interp_from_coarse_to_fine(amrex::FabArray<FAB>& coarse,
   }
 }
 
+// Coarsen a BoxArray and materialize the coarsened box coordinates via
+// uniqify() (resetting crseRatio to 1). AMReX's BoxArray::coarsen() is lazy
+// and leaves crseRatio > 1 on the shared BARef; when such a BoxArray is used
+// in ParallelCopy/ParallelAdd/SumBoundary (e.g. multi-level coarsening or
+// fine box widths not divisible by the cumulative ratio),
+// BoxArray::intersections() hashes on the fine boxes and can produce
+// asymmetric CPC send/recv tags (MPI_ERR_TRUNCATE).
+inline amrex::BoxArray coarsen_box_array(amrex::BoxArray ba,
+                                         const amrex::IntVect& ratio) {
+  ba.coarsen(ratio);
+  ba.uniqify();
+  return ba;
+}
+
 // Sum from fine level to coarse level for nodes at the interface of two levels.
 template <class FAB>
 void sum_fine_to_coarse_lev_bny_node(
@@ -910,9 +930,11 @@ void sum_fine_to_coarse_lev_bny_node(
   // the face on one side only, the copy without periodicity
   // (amrex::average_down_nodal straight into ctmp) left the node on the other
   // side without the fine contribution.
-  amrex::FabArray<FAB> cfine(amrex::coarsen(f.boxArray(), ratio),
+  amrex::FabArray<FAB> cfine(coarsen_box_array(f.boxArray(), ratio),
                              f.DistributionMap(), nComp, 0);
-  amrex::average_down_nodal(f, cfine, ratio);
+  // coarsen_box_array() preserves box order and DistributionMap, so direct
+  // MFIter averaging is safe even though uniqify() breaks SameRefs().
+  amrex::average_down_nodal(f, cfine, ratio, 0, true);
   ctmp.ParallelCopy(cfine, 0, 0, nComp, amrex::IntVect(0), amrex::IntVect(0),
                     period);
 

@@ -24,6 +24,16 @@ description = "Checkpoint/restart continuity test for TURBULENTINFLOW with PLANE
 
 [cases.turbulent]
 description = "Broadband Alfvenic turbulence injection via TURBULENTINFLOW (FULL-PIC"
+# Full-length turbulent inflow full-PIC (EFieldTol = 1e-6): cross-platform
+# libm/GMRES drift (~2.1e-5 on Etot/Epart/Mpart, ~1.3e-4 on Ee, ~8e-5 on counts).
+rtol = 1e-4
+col_rtol = { Ee = 5e-4 }
+count_rtol = 5e-4
 
 [cases.window]
 description = "Wave injection with a spatial window (FULL-PIC semi-implicit). A uniform solar"
+# Full-length windowed wave inflow full-PIC (EFieldTol = 1e-6): cross-platform
+# libm/GMRES drift (~4.1e-5 on Epart1/Mpart1, ~5.1e-4 on Ee, ~4.8e-4 on counts).
+rtol = 2e-4
+col_rtol = { Ee = 2e-3 }
+count_rtol = 2e-3

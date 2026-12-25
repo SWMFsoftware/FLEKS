@@ -120,6 +120,7 @@ class Pic : public GridAccess {
   friend class amrex::AmrexLinearSolver;
   friend class amrex::AmrexCompositeSolver;
   friend class amrex::AmrexDivESolver;
+  friend class amrex::AmrexCompositeDivESolver;
   // private variables
 private:
   bool useHybridPIC = false;
@@ -386,9 +387,15 @@ private:
   // (src/PicDivESingleSolve.cpp) instead of one solve per level.
   bool useSingleSolveDivE = false;
   amrex::Vector<amrex::MultiFab> diveWork;
+  amrex::Vector<amrex::MultiFab> diveDiag;
+  amrex::Vector<amrex::iMultiFab> diveMask;
+  amrex::Vector<amrex::MultiFab> diveExtendCrse;
+  amrex::Vector<amrex::MultiFab> diveFoldGhostCrse;
+  amrex::Vector<amrex::MultiFab> diveFoldAvgCrse;
   amrex::Vector<std::unique_ptr<amrex::AmrexLinearSolver> > amrexESolver;
   std::unique_ptr<amrex::AmrexCompositeSolver> amrexCompSolver;
   amrex::Vector<std::unique_ptr<amrex::AmrexDivESolver> > amrexDivESolver;
+  std::unique_ptr<amrex::AmrexCompositeDivESolver> amrexCompDivESolver;
 
   // Composite-grid ECSIM field solve for AMR (#FIELDSOLVER implicit1), see
   // src/PicComposite.cpp.
@@ -1125,8 +1132,7 @@ public:
   void pre_regrid();
   void post_regrid(MeshChangeReason reason = MeshChangeReason::Topology);
 
-  void distribute_arrays(const amrex::Vector<amrex::BoxArray> &cGridsOld =
-                             amrex::Vector<amrex::BoxArray>());
+  void distribute_arrays(MeshChangeReason reason = MeshChangeReason::Topology);
 
   void fill_new_cells();
   void fill_E_B_fields(bool fillAll = false);
@@ -1624,7 +1630,13 @@ public:
   // Single-solve div(E) correction for AMR (#DIVE useSingleSolve), see
   // src/PicDivESingleSolve.cpp.
   void single_solve_divE_correction();
+  void build_single_solve_divE_mask_and_diag();
+  void single_solve_divE_matvec_core();
   void single_solve_divE_matvec(const double *vecIn, double *vecOut);
+  void single_solve_divE_matvec(const amrex::Vector<amrex::MultiFab> &vecIn,
+                                amrex::Vector<amrex::MultiFab> &vecOut);
+  void single_solve_divE_self_test();
+  void clear_single_solve_divE_cache();
   void sum_to_center_single_solve(bool isBeforeCorrection);
   void dive_extend(amrex::Vector<amrex::MultiFab> &mf);
   void dive_fold(amrex::Vector<amrex::MultiFab> &mf);
@@ -1844,6 +1856,7 @@ public:
   //--------------- Boundary end ------------------------
 
   void WriteDivEErrorToParaView() {
+    const bool maskBody = use_body() && !is_body_insulating();
     amrex::Vector<amrex::MultiFab> errorDivE;
     errorDivE.resize(n_lev());
     for (int iLev = 0; iLev < n_lev(); iLev++) {
@@ -1865,7 +1878,8 @@ public:
                                                    int k) noexcept {
           error(i, j, k) =
               sqrt(pow((4.0 * dPI * qcc(i, j, k) - 1.0 * divEcc(i, j, k)), 2));
-          if (bit::is_refined(status(i, j, k))) {
+          if (bit::is_refined(status(i, j, k)) ||
+              (maskBody && bit::is_body(status(i, j, k)))) {
             error(i, j, k) = 0;
           }
         });

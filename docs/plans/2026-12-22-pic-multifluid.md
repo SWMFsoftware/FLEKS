@@ -1294,7 +1294,7 @@ The sum of its parts, 20.5% of full PIC plus the fluid run, would be 3.4 s, a sp
 
 **Limit in strong fields.** At rest, the electric field at the edge of the region grows slowly if $\Omega_e h$ is too large. Over 4,000 steps, 6 is nearly stable, and 8 and 10 grow. FLEKS prints a warning above 5. The cause is not known.
 
-**Problem found with load balancing.** When the boxes move to other ranks, `distribute_FabArray` also copies ghost cells of the old net charge that were never filled over valid cells. The correction of Gauss's law then starts from a wrong charge. Runs with mixed species failed Gauss's law after a load balance. The ghost cells are now filled first, in runs with fluids only. Full PIC has the same flaw with a small effect: a residual of up to 1.6e-3 in Gauss's law in place of 1e-7, and about 1e-3 in the electric energy. It is unchanged, because this plan does not change PIC without a separate decision.
+**Problem found with load balancing.** When the boxes move to other ranks, `distribute_FabArray` also copies ghost cells of the old net charge that were never filled over valid cells. The correction of Gauss's law then starts from a wrong charge. Runs with mixed species failed Gauss's law after a load balance. Full PIC had the same flaw with a smaller effect. It is fixed in `master` by pull request 277, which copies the valid cells last, so they always win. This branch uses that fix.
 
 **Open.**
 

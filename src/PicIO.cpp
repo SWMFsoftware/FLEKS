@@ -1038,6 +1038,8 @@ void Pic::read_restart() {
         // sum_moments() has calculated the charge.
       } else if (finestLevel() == 0) {
         sum_to_center(false);
+      } else if (use_divE_correction() && useSingleSolveDivE) {
+        sum_to_center_single_solve(false);
       } else if (use_divE_correction()) {
         for (int iLev = 0; iLev <= finestLevel(); ++iLev) {
           sum_to_center_amr(false, iLev);

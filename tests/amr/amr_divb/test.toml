@@ -14,6 +14,9 @@ description = "Semi-implicit PIC AMR div(B) preservation test: magnetized drifti
 [cases.inflow]
 description = "Non-periodic semi-implicit PIC AMR inflow/outflow test: magnetized drifting"
 
+[cases.inflow_loadbalance]
+description = "Non-periodic semi-implicit PIC AMR inflow/outflow test with periodic #LOADBALANCE"
+
 [cases.scalar]
 description = "AMR div(B) comparison variant: legacy scalar upwind with hyperbolic cleaning."
 

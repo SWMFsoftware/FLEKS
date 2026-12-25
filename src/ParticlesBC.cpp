@@ -177,7 +177,11 @@ constexpr Real injPI = 3.14159265358979323846264338328;
 constexpr Real sqpi = 1.77245385090551602729816748334;
 
 // Draw a standard normal variate from two uniforms (Box-Muller).
-inline Real inj_gaussian(Real r1, Real r2) {
+// Sequence the two draws explicitly so argument evaluation order does not
+// differ across compilers (Clang left-to-right vs GCC right-to-left).
+inline Real inj_gaussian(RandNum& rng) {
+  const Real r1 = rng();
+  const Real r2 = rng();
   const Real rr = std::sqrt(-2.0 * std::log(std::max(r1, 1e-300)));
   return rr * std::cos(2.0 * injPI * r2);
 }
@@ -434,10 +438,10 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                 if (sigmaLocal > 0.0) {
                   const auto& smp = get_inflow_speed_sampler(vd);
                   wIn = vtherm * smp.draw(randNum());
-                  vel[trans1] = uLocal[trans1] +
-                                sigmaLocal * inj_gaussian(randNum(), randNum());
-                  vel[trans2] = uLocal[trans2] +
-                                sigmaLocal * inj_gaussian(randNum(), randNum());
+                  vel[trans1] =
+                      uLocal[trans1] + sigmaLocal * inj_gaussian(randNum);
+                  vel[trans2] =
+                      uLocal[trans2] + sigmaLocal * inj_gaussian(randNum);
                 } else {
                   wIn = std::max(0.0, uInNorm);
                   vel[trans1] = uLocal[trans1];
@@ -600,10 +604,8 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                 const Real vdLocal = (uLocal[iDim] * inward) / vtherm;
                 wIn =
                     vtherm * get_inflow_speed_sampler(vdLocal).draw(randNum());
-                vel[trans1] =
-                    uLocal[trans1] + sigma * inj_gaussian(randNum(), randNum());
-                vel[trans2] =
-                    uLocal[trans2] + sigma * inj_gaussian(randNum(), randNum());
+                vel[trans1] = uLocal[trans1] + sigma * inj_gaussian(randNum);
+                vel[trans2] = uLocal[trans2] + sigma * inj_gaussian(randNum);
               } else {
                 wIn = std::max(0.0, wIn);
                 vel[trans1] = uLocal[trans1];
@@ -955,8 +957,8 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
               const Real wIn = vtherm * smp.draw(randNum());
               Real vel[3];
               vel[iDim] = inward * wIn;
-              const Real g1 = inj_gaussian(randNum(), randNum());
-              const Real g2 = inj_gaussian(randNum(), randNum());
+              const Real g1 = inj_gaussian(randNum);
+              const Real g2 = inj_gaussian(randNum);
               vel[trans1] = u[trans1] + sigma * g1;
               vel[trans2] = u[trans2] + sigma * g2;
 

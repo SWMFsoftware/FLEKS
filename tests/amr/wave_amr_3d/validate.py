@@ -186,6 +186,55 @@ def validate_plot(run_dir=None):
     return True, f"Plot verified: points={len(x)}, max|By|={max_by:.2e}"
 
 
+def _load_ref_row(path):
+    """Parse a tab-separated .ref file into a dict of column -> float."""
+    with open(path, "r", encoding="utf-8") as f:
+        lines = [ln.strip() for ln in f if ln.strip()]
+    if len(lines) < 2:
+        raise ValueError(f"Malformed reference file: {path}")
+    headers = lines[0].split()
+    values = [float(v) for v in lines[-1].split()]
+    return dict(zip(headers, values))
+
+
+def validate_loadbalance(run_dir=None, test_name=None, pic_diags=None):
+    """Verify #LOADBALANCE executed and agrees with the no-LB hybrid reference."""
+    rd = run_dir or RUN_DIR
+    stdout_path = None
+    for name in ("fleks_stdout.log", "run.log"):
+        cand = os.path.join(rd, name)
+        if os.path.isfile(cand):
+            stdout_path = cand
+            break
+    if not stdout_path:
+        return False, "No stdout log found for load-balance verification"
+
+    with open(stdout_path, "r", encoding="utf-8", errors="replace") as f:
+        content = f.read()
+    if "Load balance" not in content:
+        return False, "Expected 'Load balance' report in stdout log (#LOADBALANCE did not trigger)"
+
+    if pic_diags:
+        ref_path = os.path.join(os.path.dirname(__file__), "reference", "hybrid.ref")
+        if os.path.isfile(ref_path):
+            ref = _load_ref_row(ref_path)
+            final = pic_diags[-1]
+            for col in ("Etot", "Eb", "Epart"):
+                if col not in ref or col not in final:
+                    continue
+                ref_val = ref[col]
+                got_val = final[col]
+                rel_err = abs(got_val - ref_val) / max(abs(ref_val), 1e-30)
+                if rel_err > 1e-3:
+                    return False, (
+                        f"Load-balance {col} mismatch vs hybrid.ref: "
+                        f"got={got_val:.6e}, ref={ref_val:.6e}, rel_err={rel_err:.2e} (limit 1e-3)"
+                    )
+            logger.debug("  Load-balance run agrees with hybrid.ref within 1e-3 on Etot/Eb/Epart")
+
+    return True, "Load-balance execution and hybrid.ref consistency verified"
+
+
 def validate(run_dir=None, test_name=None, pic_diags=None, **kwargs):
     """Top-level validator called by validate_tests.py."""
     if run_dir:
@@ -203,5 +252,10 @@ def validate(run_dir=None, test_name=None, pic_diags=None, **kwargs):
     ok, msg = validate_plot(run_dir)
     if not ok:
         return False, msg
+
+    if test_name and "loadbalance" in test_name:
+        ok, msg = validate_loadbalance(run_dir=run_dir, test_name=test_name, pic_diags=pic_diags)
+        if not ok:
+            return False, msg
 
     return True, "3D AMR wave test passed"

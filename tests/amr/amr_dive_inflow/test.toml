@@ -5,5 +5,15 @@ dim = "3d"
 [cases.comoving_b0]
 description = "Non-periodic 3D semi-implicit PIC AMR inflow, div(E), and co-moving intrinsic-B"
 
+[cases.comoving_b0_single]
+description = "Non-periodic 3D semi-implicit PIC AMR inflow, single-solve div(E) with #BODY, and co-moving intrinsic-B"
+# Cross-platform GMRES/resampling/body-absorption sensitivity: Ee (~2.26e-3) is
+# 2.6e-5 of Etot (~86.3), and qBodyAbsorb (~0.72) is a partial cancellation of
+# qBodyS0 (-4.54) + qBodyS1 (+5.26), so 0.08% of |qBodyS0|+|qBodyS1| is ~1.1%
+# of qBodyAbsorb.
+rtol = 1e-2
+count_rtol = 1e-2
+col_atol = { Ee = 1e-4, qBodyAbsorb = 5e-2 }
+
 [cases.full]
 description = "Non-periodic semi-implicit PIC AMR inflow + div(E) boundary regression test."

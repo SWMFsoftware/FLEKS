@@ -2975,9 +2975,9 @@ void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
     // only, the coarse node on the opposite face is the same interface node
     // and must get the fine value too.
     MultiFab crseOfFine(
-        amrex::coarsen(nodeEmf[iLev].boxArray(), refRatio(iLev - 1)),
+        coarsen_box_array(nodeEmf[iLev].boxArray(), refRatio(iLev - 1)),
         nodeEmf[iLev].DistributionMap(), nDim3, 0);
-    average_down_nodal(nodeEmf[iLev], crseOfFine, refRatio(iLev - 1));
+    average_down_nodal(nodeEmf[iLev], crseOfFine, refRatio(iLev - 1), 0, true);
     MultiFab fromFine(crse.boxArray(), crse.DistributionMap(), nDim3, 0);
     fromFine.setVal(0.0);
     fromFine.ParallelCopy(crseOfFine, 0, 0, nDim3, IntVect(0), IntVect(0),
@@ -3014,6 +3014,7 @@ void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
     fill_fine_lev_edge_from_coarse(
         nodeEmf[iLev - 1], nodeEmf[iLev], 0, nDim3, refRatio(iLev - 1),
         Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+    nodeEmf[iLev].OverrideSync(Geom(iLev).periodicity());
     nodeEmf[iLev].FillBoundary(Geom(iLev).periodicity());
     apply_field_bc(node_status(iLev), nodeEmf[iLev], 0, nDim3, &Pic::get_node_E,
                    iLev, false, 0.0, timeOverride);
