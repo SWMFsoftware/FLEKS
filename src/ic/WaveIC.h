@@ -13,7 +13,7 @@
 //                     (gaussWidth, xCenter) and no velocity kick; the pulse
 //                     splits into +-x travelling Alfven packets.
 //   ionacousticwave : no field; sinusoidal density perturbation via weight
-//                     scaling 1 + pert*sin(kx*x).
+//                     scaling 1 + pert*sin(kx*x), or along dir if oblique.
 //
 // The presets are solver-agnostic: nothing keys off useHybridPIC/solveEM.
 //
@@ -106,6 +106,8 @@ private:
   mutable amrex::Real B1_ = 0.0; // B perturbation amplitude (code units)
   mutable amrex::Real kx_ = 0.0; // x wavenumber
   mutable amrex::Real Lx_ = 0.0; // domain length in x
+  // Wave vector.
+  mutable amrex::Real k_[nDim3] = { 0.0, 0.0, 0.0 };
 };
 
 #endif

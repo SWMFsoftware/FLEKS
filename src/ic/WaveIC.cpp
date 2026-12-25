@@ -219,6 +219,10 @@ void WaveIC::set_fields(PicICFields& fields) const {
       Kz = 0.0;
     }
 
+    k_[0] = Kx;
+    k_[1] = Ky;
+    k_[2] = Kz;
+
     MultiFab& nodeE = fields.node_E(iLev);
     MultiFab& nodeB = fields.node_B(iLev);
     MultiFab& centerB = fields.center_B(iLev);
@@ -369,7 +373,9 @@ void WaveIC::set_fields(PicICFields& fields) const {
 void WaveIC::modify_particle_weight(ParticleICState& s) const {
   if (!seedWeight_ || Lx_ <= 0.0)
     return;
-  const amrex::Real factor = 1.0 + pert_ * std::sin(kx_ * s.x);
+  const amrex::Real phase =
+      oblique_ ? k_[0] * s.x + k_[1] * s.y + k_[2] * s.z : kx_ * s.x;
+  const amrex::Real factor = 1.0 + pert_ * std::sin(phase);
   s.q *= (factor > 0.0) ? factor : 0.0;
 }
 
