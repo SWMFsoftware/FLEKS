@@ -909,7 +909,7 @@ void Pic::save_restart_header(std::ofstream& headerFile) {
     }
     headerFile << "\n";
 
-    if (momentFluid) {
+    if (hasUsedFluid_) {
       headerFile << "#SAVEDFLUID" + command_suffix;
       headerFile << nSpecies << "\t\t\tnSpecies\n";
       for (int i = 0; i < nSpecies; ++i)

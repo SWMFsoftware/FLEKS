@@ -538,6 +538,9 @@ private:
   // there was a PIC region. Empty if the files do not tell.
   std::vector<int> savedMoment_;
   bool savedRegion_ = false;
+  // True if the run has or had a fluid. Its restart folder can hold old fluid
+  // files after the fluids have become particles.
+  bool hasUsedFluid_ = false;
   // Step used in the second half of the last particle push, < 0 before the
   // first one. Particles are ahead of their velocity by half of it.
   amrex::Real dtNextPush_ = -1.0;

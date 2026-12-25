@@ -591,6 +591,7 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     for (int& nMoment : savedMoment_)
       param.read_var("nMoment", nMoment);
     param.read_var("hasPicRegion", savedRegion_);
+    hasUsedFluid_ = true;
   } else if (command == "#PICREGION") {
     param.read_var("regionStr", momentFluidParam.picRegion);
     if (Regions({}, momentFluidParam.picRegion).empty())

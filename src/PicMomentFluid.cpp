@@ -109,6 +109,7 @@ void Pic::init_moment_fluid() {
     momentFluid->update_param(momentFluidParam);
     return;
   }
+  hasUsedFluid_ = true;
   auto newFluid = std::make_unique<MomentFluid>(momentFluidParam, *fi);
   if (particlesInitialized)
     convert_species(std::move(newFluid));
@@ -118,7 +119,8 @@ void Pic::init_moment_fluid() {
 
 //==========================================================
 // The particle files of a run with a PIC region hold the region only. Without
-// this check a restart as full PIC would lose the fluid outside.
+// this check a restart as full PIC would lose the fluid outside. A restart with
+// fluids after they have become particles would read old fluid files.
 void Pic::check_restart_species() const {
   if (savedMoment_.empty())
     return;
