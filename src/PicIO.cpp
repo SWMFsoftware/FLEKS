@@ -1075,7 +1075,7 @@ void Pic::read_restart() {
             Print() << "Pic::read_restart: invalid header in restart tally "
                     << "file '" << tallyPath << "'.\n";
           } else {
-            for (size_t idx = 0; idx < tallyBuf.size(); ++idx) {
+            for (Long idx = 0; idx < tallyBuf.size(); ++idx) {
               if (!(tf >> tallyBuf[idx]) || !std::isfinite(tallyBuf[idx])) {
                 ok = false;
                 Print() << "Pic::read_restart: truncated or non-finite value "
