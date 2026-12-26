@@ -22,7 +22,7 @@ bool Domain::find_parameter_owner(const std::string &command,
     "#ABSORB", "#ADAPTIVESOURCEPPC", "#AUTOSUBCYCLE", "#BFIELDBOXBOUNDARY",
     "#BODY", "#BODYBOUNDARY", "#BODYRESERVOIR", "#INNERBOUNDARY", "#BSUBCYCLE", "#CMAXE", "#COIL", "#COILWAVEFORM", "#COMOVING",
     "#CONSTANTPPV", "#CRUSTALFIELD", "#DIPOLE", "#DISCONTINUITY", "#DISCRETIZATION",
-    "#DISCRETIZE", "#DIVB", "#DIVE", "#EFIELDSOLVER", "#ELECTRON",
+    "#DISCRETIZE", "#DIVB", "#DIVE", "#DYNAMICREGION", "#EFIELDSOLVER", "#ELECTRON",
     "#ELECTRONADVECTION", "#ELECTRONANISO", "#ELECTRONCOLLISION",
     "#ELECTRONCONDUCTION", "#ELECTRONHEATING", "#ELECTRONPRESSURE",
     "#ELECTRONTEMPERATURE", "#FADEEVIC", "#FASTMERGE",
@@ -665,6 +665,9 @@ void Domain::read_restart() {
     is.ignore(100000, '\n');
   }
 
+  // The region decides how the boxes are spread over the processes.
+  if (!doRestartFIOnly)
+    pic->read_restart_region();
   grid->restore_grid(bas);
 
   //----------------------------------------------------------------

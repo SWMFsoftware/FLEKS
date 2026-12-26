@@ -1340,11 +1340,12 @@ box                         shape
 #PICREGION
 +sheet                      regionStr
 
-Use particles for all species inside a fixed region and the moment fluids of
-#MOMENTFLUID outside. The regionStr parameter is a list of regions that are defined by
-#REGION. The region is the union of the shapes with a + sign minus those with a - sign.
-A cell belongs to the region if its center is inside. The region can have several parts
-and can touch the periodic boundaries. It must contain some but not all cells.
+Use particles for all species inside a region and the moment fluids of #MOMENTFLUID
+outside. The region is fixed without #DYNAMICREGION. The regionStr parameter is a list of
+regions that are defined by #REGION. The region is the union of the shapes with a + sign
+minus those with a - sign. A cell belongs to the region if its center is inside. The
+region can have several parts and can touch the periodic boundaries. It must contain some
+but not all cells.
 
 The particles inside use the unchanged scheme of the full PIC method with #PARTICLES. A
 particle that leaves the region becomes part of the fluid. New particles enter with the
@@ -1366,6 +1367,52 @@ With several processes, every process gets an equal part of the region and of al
 This works with whole blocks, so the region should contain several blocks per process.
 
 Without this command a species is either particles or a fluid everywhere.
+</command>
+
+<command name="DYNAMICREGION"
+         alias="DYNAMICREGION_FLEKS0,DYNAMICREGION_FLEKS1,DYNAMICREGION_FLEKS2"
+         multiple="T">
+  <parameter name="useDynamicRegion" type="logical" default="F"/>
+  <if expr="$useDynamicRegion">
+    <parameter name="nCellBlock" type="integer" min="1" default="4"/>
+    <parameter name="dnCheck" type="integer" min="1" default="10"/>
+    <parameter name="uxRegion" type="real" default="0"/>
+    <parameter name="uyRegion" type="real" default="0"/>
+    <parameter name="uzRegion" type="real" default="0"/>
+  </if>
+
+#DYNAMICREGION
+T                           useDynamicRegion
+4                           nCellBlock
+10                          dnCheck
+100.0                       uxRegion [km/s]
+0.0                         uyRegion [km/s]
+0.0                         uzRegion [km/s]
+
+Let the region of #PICREGION change during the run. The shapes move with the velocity
+(uxRegion, uyRegion, uzRegion) from their position at time 0 and return through the
+periodic boundaries.
+
+The region consists of blocks of nCellBlock cells in each direction. A block belongs to
+the region if the center of any of its cells is inside the shapes. The number of cells of
+the grid must be a multiple of nCellBlock. The code updates the region every dnCheck
+steps.
+
+A cell that enters the region gets #PARTICLES new particles with the density, velocity and
+pressure tensor of the fluid. This needs an even number of at least 6 particles per cell. A
+cell that leaves the region becomes a fluid with the moments of its particles, and what the
+particles know beyond that, for example a heat flux or a beam, is lost. The change keeps
+the mass of each species, the total momentum and energy, and the charge in Gauss's law. For
+the latter the density of the electrons changes in the leaving cells, with 100 particles
+per cell by up to about 20\%. The noise of 100 random particles is 10\%.
+
+The monitor output shows the share of the cells in the region, how many cells have entered
+and left it, and the largest change of the electron density. The restart files contain the
+region. These parameters cannot change in a later session. A restart with this command
+needs files that were written with it.
+
+This command needs #PICREGION and has the same limits.
+Default is useDynamicRegion=F.
 </command>
 
 <command name="DISCRETIZATION" alias="DISCRETIZE">

@@ -121,6 +121,8 @@ void MomentFluid::update_param(const MomentFluidParam& paramIn) {
           "unless nMoment changes too.");
   if (paramIn.picRegion != param.picRegion)
     Abort("#PICREGION cannot change in a later session.");
+  if (!(paramIn.dynamicRegion == param.dynamicRegion))
+    Abort("#DYNAMICREGION cannot change in a later session.");
   param = paramIn;
 }
 

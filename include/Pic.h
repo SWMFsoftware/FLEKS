@@ -535,6 +535,15 @@ private:
   // The particle containers then stay empty.
   MomentFluidParam momentFluidParam;
   std::unique_ptr<MomentFluid> momentFluid;
+  // Changes of the dynamic PIC region since the last report.
+  struct RegionReport {
+    amrex::Long nEntered = 0, nLeft = 0;
+    // Largest relative change that keeps Gauss's law in a leaving cell.
+    amrex::Real electronChange = 0.0;
+    // Largest difference between the charge of a part of the region and div(E),
+    // relative to the charge of its particles without signs.
+    amrex::Real chargeError = 0.0;
+  } regionReport_;
   // Input that #MOMENTFLUID replaces, for a later session without fluids.
   amrex::Real thetaInput_ = 0.51, coefDiffInput_ = 0.1;
   // Moments of every species in the restart files, 0 for particles, and if
@@ -1202,7 +1211,7 @@ public:
     if (useHybridPIC && (hasRegionalResistivity_ || hasRegionalHyper_)) {
       regionShapes = shapes;
     }
-    grid.set_pic_region(Regions(shapes, momentFluidParam.picRegion));
+    define_pic_region(shapes);
   }
   void init_regional_fields();
   void init_regional_fields(int iLev);
@@ -1325,6 +1334,20 @@ public:
     return doCorrectDivE && has_particle_species();
   }
   void check_particle_charge() const;
+
+  // Dynamic PIC region (src/PicDynamicRegion.cpp).
+  void define_pic_region(const amrex::Vector<std::shared_ptr<Shape> > &shapes);
+  // Read the blocks of the region before the grid is distributed.
+  void read_restart_region();
+  void save_restart_region(const std::string &prefix) const;
+  // Change the region at the start of a step and convert the cells that enter
+  // or leave it.
+  void update_pic_region();
+  // Remove the particles of the cells with change < 0. Returns their moments
+  // for every fluid.
+  amrex::Vector<amrex::MultiFab> take_leaving_cells(
+      const amrex::iMultiFab &change);
+  void report_pic_region();
   amrex::Real max_transport_number() const;
   // Stop if a restart would not use all the files of its species.
   void check_restart_species() const;

@@ -16,6 +16,8 @@ void Pic::init_moment_fluid() {
   const bool useRegion = !momentFluidParam.picRegion.empty();
   if (useRegion && !momentFluidParam.use)
     Abort("#PICREGION needs #MOMENTFLUID.");
+  if (!useRegion && momentFluidParam.dynamicRegion.use)
+    Abort("#DYNAMICREGION needs #PICREGION.");
   if (!momentFluidParam.use) {
     if (!momentFluid)
       return;
@@ -86,6 +88,10 @@ void Pic::init_moment_fluid() {
       Abort("#PICREGION does not support #COMOVING.");
     if (!doCorrectDivE)
       Abort("#PICREGION needs the correction of div(E) (#DIVE).");
+    const int nPart = product(pInfo.nPartPerCell);
+    if (momentFluidParam.dynamicRegion.use && (nPart < 6 || nPart % 2 != 0))
+      Abort("#DYNAMICREGION needs an even number of at least 6 particles per "
+            "cell in #PARTICLES.");
     for (int i = 0; i < nSpecies; ++i)
       if (momentFluidParam.n_moment(i) == 0)
         Abort("#PICREGION needs an nMoment that is not 0 for every species.");
@@ -396,6 +402,8 @@ void Pic::update_moment_fluid() {
     fill_pic_cells();
   nodeB[iLev].FillBoundary(period);
   nodeE[iLev].FillBoundary(period);
+  if (hasRegion)
+    update_pic_region();
   const Real courant =
       check_transport_number(fluid.begin_step(nodeB[iLev], dt));
   if (hasRegion && doReport)
@@ -455,8 +463,11 @@ void Pic::update_moment_fluid() {
   fluid.limit_anisotropy(centerB[iLev]);
 
   fluid.record_pass_change(lastESolverMaxRelErr);
-  if (doReport)
+  if (doReport) {
     fluid.report(printPrefix);
+    if (grid.pic_region().is_dynamic())
+      report_pic_region();
+  }
 }
 
 //==========================================================

@@ -1,5 +1,5 @@
-// The fixed PIC region of the moment fluids (#PICREGION): its cells, the
-// dissipation next to it, and the exchange with the particles.
+// The PIC region of the moment fluids (#PICREGION): its cells, the dissipation
+// next to it, and the exchange with the particles.
 
 #include <algorithm>
 #include <cmath>
@@ -64,7 +64,7 @@ void MomentFluid::define_mask(const BoxArray& ba,
                            layerFab.max<RunOn::Host>(nearBox, 1) > 0.0;
   }
   ParallelDescriptor::ReduceLongSum(nPIC);
-  if (nPIC == 0 || nPIC == ba.numPts())
+  if (!picRegion->is_dynamic() && (nPIC == 0 || nPIC == ba.numPts()))
     Abort("#PICREGION must contain some but not all cells. It contains " +
           std::to_string(nPIC) + " of " + std::to_string(ba.numPts()) + ".");
 
@@ -75,6 +75,54 @@ void MomentFluid::define_mask(const BoxArray& ba,
     distribute_FabArray(gain[s], ba, dm, 4, nGrow, false);
     distribute_FabArray(memory[s][0], ba, dm, 4 * nDim, 0);
   }
+}
+
+//==========================================================
+void MomentFluid::change_region() {
+  // Copies, because define_mask() replaces the mask.
+  const BoxArray ba = mask.boxArray();
+  const DistributionMapping dm = mask.DistributionMap();
+  define_mask(ba, dm);
+  // Only the faces between the particles and the fluid owe mass. The weights of
+  // the particles contain it, so nothing is lost at the other faces.
+  for (int s = 0; s < n_species(); ++s)
+    for (MFIter mfi(mask); mfi.isValid(); ++mfi) {
+      const Array4<Real const> on = mask[mfi].const_array();
+      const Array4<Real> owed = memory[s][0][mfi].array();
+      LoopOnCpu(mfi.validbox(), 2 * nDim, [&](int i, int j, int k, int face) {
+        const IntVect cell{ AMREX_D_DECL(i, j, k) };
+        IntVect outside = cell;
+        outside[face / 2] += face % 2 ? 1 : -1;
+        if (on(cell) != 0.0 || on(outside) == 0.0)
+          owed(cell, face) = 0.0;
+      });
+    }
+}
+
+//==========================================================
+void MomentFluid::fill_new_fluid_cells(int s, const MultiFab& nodeB,
+                                       const MultiFab& momentMF,
+                                       const iMultiFab& change) {
+  const int nP = species[s].nP;
+  average_B(nodeB);
+  Long nBad = 0;
+  for (MFIter mfi(momentMF); mfi.isValid(); ++mfi) {
+    const Array4<Real const> m = momentMF[mfi].const_array();
+    const Array4<Real const> cb = cellB[mfi].const_array();
+    const Array4<int const> sign = change[mfi].const_array();
+    const Array4<Real> a = state[s][0][mfi].array();
+    LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
+      if (sign(i, j, k) >= 0)
+        return;
+      state_from_moments(m, cb, a, i, j, k, nP);
+      if (!(a(i, j, k, iR_) > 0.0 && mean_pressure(a, i, j, k, nP) > 0.0))
+        ++nBad;
+    });
+  }
+  ParallelDescriptor::ReduceLongSum(nBad);
+  if (nBad > 0)
+    Abort("#DYNAMICREGION: a cell that leaves the PIC region has too few "
+          "particles. Use more particles per cell.");
 }
 
 //==========================================================

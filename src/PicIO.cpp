@@ -866,6 +866,7 @@ void Pic::save_restart_data() {
   }
 #endif
 
+  save_restart_region(prefix);
   for (int iPart = 0; iPart < parts.size(); iPart++) {
     const int iFluid = fluid_index(iPart);
     if (iFluid >= 0) {

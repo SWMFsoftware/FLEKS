@@ -40,6 +40,8 @@ struct MomentFluidParam {
   // Regions (#PICREGION) where the species are particles. Empty: the fluid
   // species have no particles anywhere.
   std::string picRegion;
+  // The region changes during the run (#DYNAMICREGION).
+  DynamicRegionParam dynamicRegion;
 };
 
 // Cell-centered moment fluids that replace the macroparticles of some or all
@@ -93,6 +95,12 @@ public:
     return -1;
   }
   int n_moment(int iSpecies) const { return species[iSpecies].nP + 4; }
+  amrex::Real charge_per_mass(int iSpecies) const {
+    return species[iSpecies].qom;
+  }
+  // The species with the largest charge per mass. A change of its density is
+  // the cheapest way to change the charge.
+  int neutralizer() const { return iNeutralizer; }
   // The level vector of one species, for the restart files.
   amrex::Vector<amrex::MultiFab>& get_state(int iSpecies) {
     return state[iSpecies];
@@ -171,7 +179,7 @@ public:
   amrex::Long set_from_moments(int iSpecies, const amrex::MultiFab& nodeB,
                                const amrex::MultiFab& momentMF);
 
-  // ---------------- Fixed PIC region (#PICREGION) -----------------
+  // ------------------- PIC region (#PICREGION) --------------------
   // Component 0: 1 in the fluid cells and 0 in the PIC cells. Component 1: the
   // distance from the PIC cells, counted in cells up to nLayer + 1. Without a
   // region all cells are fluid cells.
@@ -181,6 +189,13 @@ public:
   void fill_particle_cells(int iSpecies, const amrex::MultiFab& nodeB,
                            const amrex::MultiFab& momentMF);
   void clear_particle_cells();
+  // The dynamic region has changed: build everything that depends on it.
+  void change_region();
+  // Set the state of the cells that have left the region (change < 0) to the
+  // moments of their particles.
+  void fill_new_fluid_cells(int iSpecies, const amrex::MultiFab& nodeB,
+                            const amrex::MultiFab& momentMF,
+                            const amrex::iMultiFab& change);
   // Stop if a fluid cell has no density or a PIC cell has one, for example
   // after a restart with another region or without it.
   void check_region() const;
@@ -327,7 +342,7 @@ private:
   // True for the boxes that touch the dissipative layer around the PIC region.
   amrex::LayoutData<int> isBoxNearRegion;
 
-  // Fixed PIC region.
+  // PIC region.
   const PicRegionMap* picRegion = nullptr;
   bool hasRegion = false;
   bool isExchanged = false;

@@ -1437,13 +1437,19 @@ public:
   // Replace the particles by a sample of the Gaussian with the density,
   // velocity and pressure tensor of every cell. The sums over a cell are exact.
   void sample_fluid_state(const amrex::MultiFab& stateMF, int iLev);
+  // Add this sample in the cells with select > 0 only, which must be empty.
+  void sample_fluid_cells(const amrex::MultiFab& stateMF,
+                          const amrex::iMultiFab& select, int iLev);
   // Move the particles by dt * v.
   void drift(amrex::Real dt);
 
-  // ---------- Fixed PIC region (src/ParticlesInterface.cpp) ----------
+  // ------------- PIC region (src/ParticlesInterface.cpp) -------------
   // Add the mass, momentum and momentum flux densities of the particles to the
   // cells that contain them. No ghost cells are needed.
   void add_cell_moments(amrex::MultiFab& momentMF, int iLev);
+  // Multiply the weights of the particles in a cell by a factor. A factor of 0
+  // deletes them.
+  void scale_weights(const amrex::MultiFab& factorMF, int iLev);
   // Add the mass flux of the next push with E at the midpoint to the nodes at
   // the interface. Call SumBoundary() afterwards.
   void add_interface_flux(amrex::MultiFab& nodeFlux,

@@ -1013,9 +1013,18 @@ void cholesky(const Real a[6], Real l[3][3]) {
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::sample_fluid_state(
     const MultiFab& stateMF, int iLev) {
-  timing_func("Pts::sample_fluid_state");
   this->clearParticles();
+  iMultiFab all(stateMF.boxArray(), stateMF.DistributionMap(), 1, 0);
+  all.setVal(1);
+  sample_fluid_cells(stateMF, all, iLev);
+  redistribute_particles();
+}
 
+//==========================================================
+template <int NStructReal, int NStructInt>
+void Particles<NStructReal, NStructInt>::sample_fluid_cells(
+    const MultiFab& stateMF, const iMultiFab& select, int iLev) {
+  timing_func("Pts::sample_fluid_cells");
   const int np = product(nPartPerCell);
   // Half of the particles mirror the velocities of the other half. Three pairs
   // are the least that can have any covariance matrix.
@@ -1031,9 +1040,12 @@ void Particles<NStructReal, NStructInt>::sample_fluid_state(
 
   for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
     const Array4<Real const> state = hostState.array(stateMF, mfi);
+    const Array4<int const> isSelected = select[mfi].const_array();
     const Box& box = mfi.validbox();
     for (BoxIterator bit(box); bit.ok(); ++bit) {
       const IntVect ijk = bit();
+      if (isSelected(ijk) <= 0)
+        continue;
       const Real rho = state(ijk, 0);
 
       // The positions do not depend on the species, so that a neutral plasma
@@ -1102,7 +1114,6 @@ void Particles<NStructReal, NStructInt>::sample_fluid_state(
           }
     }
   }
-  redistribute_particles();
 }
 
 //==========================================================
@@ -1121,6 +1132,7 @@ void Particles<NStructReal, NStructInt>::drift(Real dt) {
 #define INSTANTIATE_PARTICLES_INIT(T)                                          \
   template void T::add_center_moments(MultiFab&, Real, int);                   \
   template void T::sample_fluid_state(const MultiFab&, int);                   \
+  template void T::sample_fluid_cells(const MultiFab&, const iMultiFab&, int); \
   template void T::drift(Real);                                                \
   template void T::add_particles_domain(bool, const MultiFab*);                \
   template int T::add_particles_cell(                                          \

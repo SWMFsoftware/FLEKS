@@ -1,5 +1,5 @@
-// Exchange of particles with the moment fluids across the faces of a fixed PIC
-// region (#PICREGION). See Section "Phase 3" of
+// Exchange of particles with the moment fluids across the faces of a PIC region
+// (#PICREGION). See Section "Phase 3" of
 // docs/plans/2026-12-22-pic-multifluid.md.
 //
 // isFluid is MomentFluid::fluid_mask(): component 0 is 1 in the fluid cells and
@@ -192,6 +192,20 @@ void Particles<NStructReal, NStructInt>::add_cell_moments(MultiFab& momentMF,
     const Array4<Real> arr = momentMF[item.grid].array();
     for (int c = 0; c < nFluidState; ++c)
       arr(item.cell, c) += sum[c];
+  });
+}
+
+//==========================================================
+template <int NStructReal, int NStructInt>
+void Particles<NStructReal, NStructInt>::scale_weights(const MultiFab& factorMF,
+                                                       int iLev) {
+  for_each_cell_tile_serial(*this, iLev, [&](const auto& item, int /*ord*/) {
+    const Real factor = factorMF[item.grid].const_array()(item.cell);
+    if (factor == 0.0)
+      item.ptile->resize(0);
+    else if (factor != 1.0)
+      for (auto& p : item.ptile->GetArrayOfStructs())
+        p.rdata(iqp_) *= factor;
   });
 }
 
@@ -481,6 +495,7 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
 
 #define INSTANTIATE_PARTICLES_INTERFACE(T)                                     \
   template void T::add_cell_moments(MultiFab&, int);                           \
+  template void T::scale_weights(const MultiFab&, int);                        \
   template void T::add_interface_flux(MultiFab&, const MultiFab&,              \
                                       const MultiFab&, const MultiFab&, Real,  \
                                       int);                                    \

@@ -69,7 +69,7 @@ protected:
   amrex::Vector<std::string> refineRegionsStr;
   RefineRegions refineRegions;
 
-  // The cells with particles (#PICREGION). Empty: all cells.
+  // The cells with particles (#PICREGION).
   PicRegionMap picRegion;
 
   bool isNewGrid = true;
@@ -170,8 +170,7 @@ public:
     return vol;
   }
 
-  void set_pic_region(const Regions& in) { picRegion.define(in, Geom(0)); }
-  const PicRegionMap& pic_region() const { return picRegion; }
+  PicRegionMap& pic_region() { return picRegion; }
 
   const RefineRegions* get_refine_regions() const { return &refineRegions; }
 

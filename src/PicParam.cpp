@@ -596,6 +596,19 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     param.read_var("regionStr", momentFluidParam.picRegion);
     if (Regions({}, momentFluidParam.picRegion).empty())
       Abort("Invalid #PICREGION: name at least one region with a + sign.");
+  } else if (command == "#DYNAMICREGION") {
+    DynamicRegionParam& dr = momentFluidParam.dynamicRegion;
+    param.read_var("useDynamicRegion", dr.use);
+    if (dr.use) {
+      param.read_var("nCellBlock", dr.nCellBlock);
+      param.read_var("dnCheck", dr.dnCheck);
+      param.read_var("uxRegion", dr.velocity[ix_]);
+      param.read_var("uyRegion", dr.velocity[iy_]);
+      param.read_var("uzRegion", dr.velocity[iz_]);
+      if (dr.nCellBlock < 1 || dr.dnCheck < 1)
+        Abort("Invalid #DYNAMICREGION: nCellBlock and dnCheck must be at least "
+              "1.");
+    }
   } else if (command == "#COMOVING") {
     param.read_var("solveFieldInCoMov", solveFieldInCoMov);
     param.read_var("nSmoothBackGroundU", nSmoothBackGroundU);
