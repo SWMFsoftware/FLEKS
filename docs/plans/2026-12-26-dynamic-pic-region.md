@@ -1,0 +1,212 @@
+# A PIC region that follows the plasma
+
+December 26, 2026 · Plan for Phase 4 of [the PIC–fluid project](2026-12-22-pic-multifluid.md). Nothing here is implemented yet.
+
+## 1. Goal
+
+`#PICREGION` selects a fixed set of cells for the particles. The user has to know before the run where kinetic physics will matter. This phase lets FLEKS choose the cells during the run: a block of cells changes from fluid to particles before hot or strongly driven plasma reaches it, and back to fluid when it is quiet again.
+
+**Rules that stay in force**
+
+- The PIC algorithm does not change. A conversion only adds or removes particles between two steps.
+- AMReX does not change.
+- Runs without a dynamic region give the same output as before, byte for byte. This includes runs with a fixed `#PICREGION`.
+
+## 2. What to expect: a replay of full PIC runs
+
+The five full PIC runs of the taller GEM box (128×256 cells of 0.2 $d_i$, plots every $\Omega_i^{-1}$) contain the density, velocity, and pressure tensor of both species. I applied possible rules to them offline: average over blocks of 4×4 cells, mark the blocks above a threshold, keep them marked for $2\,\Omega_i^{-1}$ after the last trigger, and add one block (0.8 $d_i$) on each side.
+
+**The signals are far above the particle noise.** The first two columns are for blocks more than 8 $d_i$ from the sheets at $\Omega_it<10$.
+
+| Quantity in a block | Inflow, median | Inflow, largest | Sheets at $\Omega_it=0$ / 20 / 40, median |
+|---|---:|---:|---:|
+| Electron drift $J/(en_ev_{te})$ | 0.016 | 0.08 | 0.85 / 0.45 / 0.33 |
+| Electron anisotropy $\lVert\mathbf P-p\mathbf I\rVert/(\sqrt3\,p)$ | 0.040 | 0.11 | 0.04 / 0.32 / 0.08 |
+| Electron temperature over its inflow value | 1.00 | 1.08 | 1.0 / 1.7 / 2.0 |
+
+**The region would grow during the run.** PIC share of the cells in percent, mean of five runs:
+
+| Rule: PIC where any of these holds | $\Omega_it=5$ | 20 | 35 | Mean, 0 to 40 |
+|---|---:|---:|---:|---:|
+| Drift > 0.15 or anisotropy > 0.15 | 19 | 32 | 46 | 31 |
+| Drift > 0.3 or $T_e$ > 1.5 | 19 | 26 | 32 | **25** |
+| $T_e$ > 1.5 only | 0 | 21 | 31 | 16 |
+| Fixed region of 2.8 $d_i$, for comparison | 21.9 | 21.9 | 21.9 | 21.9 |
+
+**So a dynamic region will not make this GEM problem faster.** The hot plasma spreads to about 4 $d_i$, and a region that contains it is larger on average than the fixed one. The gain here is accuracy: the hot electrons would stay in PIC. In the fixed region they reach the edge at $\Omega_it\approx23$, spread to 4.7 $d_i$ in place of 4.0, and the runs reconnect 3% too much flux.
+
+**The speedup comes when the structure moves or its place is unknown.** If the same sheets drift by 12 $d_i$ during the run, a fixed region has to cover 69% of the box. The cost model below then gives no gain over full PIC, while a dynamic region stays near 25%.
+
+| Problem | Region | PIC share | Step on one core, estimate | Speedup over full PIC |
+|---|---|---:|---:|---:|
+| GEM at rest | Fixed, 2.8 $d_i$ | 21.9% | 551 ms (measured) | 2.4 |
+| GEM at rest | Dynamic | 25% | 600 ms | 2.2 |
+| GEM drifting by 12 $d_i$ | Fixed, wide enough | 69% | 1,270 ms | 1.0 |
+| GEM drifting by 12 $d_i$ | Dynamic | 25% | 600 ms | 2.2 |
+
+The model is 216 ms plus 335 ms per 21.9% of PIC cells, from the measured cost at the start and the end of the fixed-region run. It leaves out the cost of the conversions and the particles that gather in the region.
+
+**Limits of the replay.** It uses the plasma of full PIC. In a real run the blocks outside the region are fluid, whose electrons heat and drift differently, so the thresholds need a check in FLEKS. The rule with $T_e$ alone would start without any particles. Runs with fluids only reconnect too slowly from $\Omega_it\approx12$ on, so it is a variant to test, not the default.
+
+## 3. Algorithm
+
+### 3.1 Which cells are PIC
+
+The region is a map of blocks of $n_b$ cells in each direction (4 by default). Every process keeps the whole map. It is small, and all processes then make the same decision without exchanging neighbors.
+
+Every `dnCheck` steps:
+
+1. Calculate the block averages of density, momentum, momentum flux, and $\mathbf J=\nabla\times\mathbf B/4\pi$. At this point in a step, `fill_pic_cells()` has already put the moments of the particles into the fluid arrays. One loop therefore treats PIC and fluid blocks the same way.
+2. Mark the blocks in which a trigger fires, and combine the marks of all processes.
+3. New region = marked blocks + `nBuffer` blocks on every side + the permanent region of `#PICREGION`.
+4. A block leaves the region only if it has not been part of the new region for `nHold` steps. A block enters at once.
+5. Convert the blocks that changed. If none changed, the step continues without any cost.
+
+**Triggers.** Each can be switched off.
+
+| Trigger | Fires if | Default |
+|---|---|---:|
+| Drift | $J/(en_ev_{te})$ > `maxDrift` | 0.3 |
+| Anisotropy | $\lVert\mathbf P_e-p_e\mathbf I\rVert/(\sqrt3\,p_e)$ > `maxAnisotropy` | off |
+| Hot electrons | $T_e$ > `maxTe` | off, set by the user in K |
+| Motion | The permanent region moves with a given velocity | off |
+
+- A five-moment fluid has no anisotropy, so that trigger can only keep a PIC block. It cannot start one.
+- A temperature threshold depends on the problem. There is no general reference value to compare with.
+- Other codes also tune their criterion for each problem. [Li et al.](https://arxiv.org/abs/2212.07980) place PIC in an MHD simulation where $J\Delta x/B$ exceeds 0.01, a value they chose by numerical experiments. [Lautenbach and Grauer](https://arxiv.org/abs/1805.05698) couple kinetic and fluid models by the electron velocity. They call this rule heuristic and were still investigating criteria based on the heat flux.
+
+**Width of the buffer.** The electrons of a hot front must not cross the buffer between two checks. In GEM, hot electrons move about 3 cells in 10 steps, and one block is 4 cells. FLEKS will calculate this distance at every check and warn if it exceeds the buffer.
+
+### 3.2 Time levels and who owns the mass
+
+At the start of a step, the fluid state, $\mathbf E$, and the particle velocities are at $t^n$, and the particle positions are at $t^{n+1/2}$. The particle's stored position decides which cell owns it.
+
+The fixed region keeps two exact properties, and a conversion must keep them too:
+
+- **A.** The charge of every fluid cell equals $\nabla\cdot\mathbf E/4\pi$.
+- **B.** The total charge of the particles in every connected part of the region equals the sum of $\nabla\cdot\mathbf E/4\pi$ over its cells.
+
+B matters because the correction of Gauss's law only moves particles inside the region. It cannot repair a wrong total charge, and neither can the fluid. An error would stay until the end of the run.
+
+### 3.3 Fluid to particles
+
+1. Sample `#PARTICLES` particles per cell from the density, velocity, and pressure tensor of the cell, with the code that already converts whole species (`sample_fluid_state`). It reproduces mass, momentum, and energy of every cell exactly. Electrons and ions get the same positions, so the charge starts without noise.
+2. Use these positions as those at $t^{n+1/2}$. Nothing leaves the cell, so A and B hold without a correction. The price is a shift of the density by half a step of the flow, about 0.02 cells in GEM.
+3. If tests show that this shift matters, sample from the density advanced by half a step, with closed faces around the converted cells.
+
+### 3.4 Particles to fluid
+
+1. The fluid arrays already hold the moments of the particles in each cell. Keep them as the new state and delete the particles. Mass, momentum, and energy are exact.
+2. **Restore A.** Change the electron density of every converted cell so that its charge equals $\nabla\cdot\mathbf E/4\pi$. Keep its velocity and temperature.
+3. **Restore B.** For every connected part that remains, calculate the missing charge. Change the weights of the electrons in the cells next to the converted ones by a common factor. The sum of steps 2 and 3 is zero because B held before.
+4. Steps 2 and 3 move a little electron momentum and energy. Add the difference back evenly over the converted cells, so that both totals stay exact.
+
+The changes in steps 2 and 3 are of the size of the particle noise in a cell. I expect a few percent of the electron density and will measure it. If this noise starts visible waves in the fluid, smooth the converted moments with a conservative filter inside each group of converted cells.
+
+### 3.5 After a conversion
+
+- Rebuild the mask, the distance to the region, and the dissipation next to it. The dissipation follows the edge.
+- Set the mass that is owed at the converted faces to zero. The weights of the particles already contain it. Keep the counters of the injected particles, so that no random sequence repeats.
+- Recalculate the stored old charge from the new set of particles with `sum_to_center(false)`.
+- If the particle work on the busiest process exceeds the mean by 20%, balance the load with the existing two-load split.
+
+## 4. Input
+
+```
+#PICREGION
++sheet                  regionStr      permanent part of the region, or "none"
+
+#DYNAMICREGION
+T                       useDynamicRegion
+4                       nCellBlock
+10                      dnCheck        steps between two checks
+1                       nBuffer        blocks
+100                     nHold          steps
+0.3                     maxDrift       0 switches a trigger off
+0.0                     maxAnisotropy
+0.0                     maxTe [K]
+0.0                     uxRegion [km/s]
+0.0                     uyRegion [km/s]
+0.0                     uzRegion [km/s]
+```
+
+`nCellBlock` must divide the size of the grid boxes. The other limits are those of `#PICREGION`: one periodic grid level, CPUs, and no coupling. A region that covers all cells or none is allowed here.
+
+The log gets the PIC share, the number of converted blocks, and the largest change of the electron density in a conversion.
+
+## 5. Changes in the code
+
+| File | Change |
+|---|---|
+| `PicRegionMap.h/.cpp` (new) | The block map: marks, buffer, hold time, connected parts. No particles and no fields, so it can be tested alone |
+| `MomentFluidRegion.cpp` | `define_mask()` asks for a cell instead of a shape. New: conversion of the fluid state |
+| `ParticlesInterface.cpp` | Sample or delete the particles of selected cells, change the electron weights |
+| `PicDynamicRegion.cpp` (new) | Triggers and the order of a conversion, called in `update_moment_fluid()` after `fill_pic_cells()` |
+| `Grid.cpp` | The split over the processes reads the map |
+| `PicIO.cpp`, `PicParam.cpp`, `PARAM.XML` | Restart files with the map and the hold counters, input, documentation |
+| `GemIC` | An optional uniform flow with $\mathbf E=-\mathbf U\times\mathbf B$, for the drifting GEM test |
+
+## 6. Stages and acceptance criteria
+
+The criteria are fixed now, before any run. Each stage ends with its own commits after you approve them.
+
+### Stage 1 — The region as a map, no change in behavior
+
+- Fixed regions use the new interface.
+- **Pass:** all moment fluid and restart tests, and the output of the 2D and 3D test decks identical byte for byte, with and without `#PICREGION`.
+
+### Stage 2 — Conversion with a prescribed motion
+
+The region moves with a given velocity through a plasma that needs no PIC, so every effect is an error of the method.
+
+| Test, 100 particles per cell | Pass |
+|---|---|
+| Quiet plasma, region moves 0.1 cells per step, 2,000 steps, 5 and 10 moments, 2D | Density and temperatures within 2% of full PIC, inside and behind the region |
+| The same with a flow along and across $\mathbf B$, and in 3D (400 steps) | Within 2% of the same run with a fixed region |
+| Property A in the fluid cells | Error below $10^{-11}$ of the ion charge density |
+| Property B in every connected part, also when a part splits or two merge | The same |
+| Mass of each species; total energy | $10^{-13}$; $10^{-9}$ of the plasma energy |
+| Electric noise after a conversion | Within 25% of full PIC, as for whole species in Phase 2 |
+| Alfvén pulse that the region follows | Height within 2% of full PIC |
+| 1, 2, and 4 processes, load balance, restart in the middle | Same result, to roundoff |
+
+**Decision 1.** If a moving edge heats the plasma or loses mass beyond these limits, stop and solve this first. Triggers would only hide it.
+
+### Stage 3 — Triggers
+
+- Replay tool for full PIC runs, so that thresholds can be chosen before a production run.
+- **Pass:** no block converts in a quiet plasma with 100 and with 25 particles per cell in 2,000 steps. The region follows a drifting current sheet and never lets the marked blocks reach its edge.
+
+### Stage 4 — Reconnection
+
+Five random seeds per case, against five runs of full PIC. The limits are those of the fixed region: rate within 5% and electron share within 0.05, for the whole 95% interval.
+
+| Case | Purpose |
+|---|---|
+| GEM at rest, drift > 0.3 or $T_e$ > 1.5 | Accuracy, also at late times: extent of the hot electrons and final flux closer to full PIC than with the fixed region |
+| The same with half and twice the thresholds, and with two buffer blocks, one seed each | Sensitivity |
+| GEM at rest, $T_e$ > 1.5 only | Can the early phase run without particles? |
+| GEM drifting by 12 $d_i$ at 0.3 $v_A$ | Speed: at least 1.5 times faster than a fixed region that covers the path |
+
+**Decision 2.** Keep the dynamic region only if it meets the limits of accuracy in both boxes and the limit of speed in the drifting one. Otherwise the fixed region stays the recommended way.
+
+### Stage 5 — Documentation
+
+`PARAM.XML`, `Algorithm.tex`, the test README files, and a section in the paper.
+
+**Computing time on this laptop.** Stages 1 to 3 need test suites and short runs of a few minutes. Stage 4 needs about 30 minutes for five dynamic runs and about an hour for five full PIC runs, in total roughly 4 hours.
+
+## 7. Risks
+
+| Risk | Sign | Response |
+|---|---|---|
+| Each conversion to fluid loses the heat flux and beams. Blocks that switch back and forth would lose them repeatedly | Number of conversions per block in the log | Longer hold time, lower threshold for leaving than for entering |
+| New particles start as a Gaussian. The distribution needs time before it matters | Rate or heating depends on the width of the buffer | Wider buffer |
+| Particle noise in the converted cells becomes sound waves that the fluid does not damp | Noise behind the moving region in Stage 2 | Smoothing of Section 3.4 |
+| The region grows until it covers most of the box | PIC share in the log | Report it. A limit on the share would silently give up accuracy, so there is none |
+| Particles gather in the region (49% more in GEM) | Particle count | Blocks that return to fluid drop their particles. Resampling stays the option of the user |
+| Cells without particles cost about 12% of a step now and more for small regions | Profile | Accept. It is in AMReX |
+
+## 8. Not included
+
+Mesh refinement, open boundaries, GPUs, coupling with SWMF, a different region for each species, and a choice between five and ten moments during a run.
