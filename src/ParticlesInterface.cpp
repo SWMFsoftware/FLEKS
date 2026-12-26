@@ -10,20 +10,20 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "GpuBackend.h"
 #include "GridUtility.h"
+#include "MomentFluidKernels.h"
 #include "Particles.h"
 #include "Timer.h"
 
 using namespace amrex;
+using moment_fluid::sym;
 
 namespace {
-
-// Index of a component of a symmetric tensor stored as xx, yy, zz, xy, xz, yz.
-int tensor_index(int i, int j) { return i == j ? i : 2 + i + j; }
 
 // A fixed number in [0, 1) for every key.
 Real hashed_shift(std::uint64_t key) {
@@ -87,6 +87,86 @@ Real normal_flux(Real s) {
                   0.0);
 }
 
+// The particles of a fluid that enter through a face with the normal d. Their
+// velocities have a normal distribution with the mean and the pressure tensor
+// of the fluid, weighted with the speed toward the face.
+class Inflow {
+public:
+  // state: density, velocity (3) and pressure tensor (6) in the cell outside.
+  // sign: direction into the region.
+  Inflow(Array4<Real const> const& state, IntVect const& outside, int d,
+         int sign)
+      : d(d),
+        t1((d + 1) % 3),
+        t2((d + 2) % 3),
+        sign(sign),
+        rho(state(outside, 0)) {
+    for (int c = 0; c < 3; ++c)
+      u[c] = state(outside, 1 + c);
+    for (int c = 0; c < 6; ++c)
+      t[c] = state(outside, 4 + c) / rho;
+    // The pressure at the end of the step is extrapolated and can be negative.
+    // The particles still have to follow the flow.
+    const Real trace = std::max(t[0] + t[1] + t[2], Real(0.0));
+    th = std::sqrt(std::max({ t[d], 1e-12 * trace, 1e-8 * u[d] * u[d] }));
+    s = th > 0.0 ? sign * u[d] / th : 0.0;
+  }
+
+  Real density() const { return rho; }
+  // Flow speed into the region in units of the thermal speed.
+  Real speed_ratio() const { return s; }
+  // Mass that the fluid supplies per area and time.
+  Real supply() const { return rho * th * normal_flux(s); }
+
+  // Prepare velocity().
+  void set_sampler() {
+    speed.emplace(s);
+    // The tangential velocities depend on the normal one through P_nt.
+    const Real t11 = t[t1], t22 = t[t2], t12 = t[sym(t1, t2)];
+    const Real var = th * th;
+    s1 = var > 0.0 ? t[sym(d, t1)] / var : 0.0;
+    s2 = var > 0.0 ? t[sym(d, t2)] / var : 0.0;
+    l11 = std::sqrt(std::max(t11 - var * s1 * s1, Real(0.0)));
+    l21 = l11 > 0.0 ? (t12 - var * s1 * s2) / l11 : 0.0;
+    l22 = std::sqrt(std::max(t22 - var * s2 * s2 - l21 * l21, Real(0.0)));
+  }
+  // Velocity for three numbers in [0, 1).
+  void velocity(Real q1, Real q2, Real q3, Real v[3]) const {
+    v[d] = sign * th * (*speed)(q1);
+    const Real r = std::sqrt(-2.0 * std::log(1.0 - .999999999 * q2));
+    const Real g1 = r * std::cos(2.0 * M_PI * q3);
+    const Real g2 = r * std::sin(2.0 * M_PI * q3);
+    v[t1] = u[t1] + s1 * (v[d] - u[d]) + l11 * g1;
+    v[t2] = u[t2] + s2 * (v[d] - u[d]) + l21 * g1 + l22 * g2;
+  }
+
+private:
+  int d, t1, t2, sign;
+  // t is the pressure tensor per density.
+  Real rho, u[3], t[6], th, s;
+  Real s1 = 0.0, s2 = 0.0, l11 = 0.0, l21 = 0.0, l22 = 0.0;
+  std::optional<FluxSpeed> speed;
+};
+
+// Mean of the normal component of a nodal vector on a face of a cell. up is 1
+// for the face on the high side.
+Real face_mean(Array4<Real const> const& node, IntVect const& cell, int d,
+               int up) {
+  constexpr int nFaceNode = 1 << (nDim - 1);
+  Real sum = 0.0;
+  for (int n = 0; n < nFaceNode; ++n) {
+    IntVect corner = cell;
+    corner[d] += up;
+    for (int e = 0, m = n; e < nDim; ++e)
+      if (e != d) {
+        corner[e] += m & 1;
+        m >>= 1;
+      }
+    sum += node(corner, d) / nFaceNode;
+  }
+  return sum;
+}
+
 } // namespace
 
 //==========================================================
@@ -96,19 +176,22 @@ void Particles<NStructReal, NStructInt>::add_cell_moments(MultiFab& momentMF,
   timing_func("Pts::add_cell_moments");
   const Real coef = qomSign * mass * invVol[iLev];
   parallel_for_cell_tiles(*this, iLev, [&](const auto& item, int /*ord*/) {
-    const Array4<Real> arr = momentMF[item.grid].array();
+    Real sum[nFluidState] = {};
     for (const auto& p : item.ptile->GetArrayOfStructs()) {
       if (p.id() < 0)
         continue;
       const Real vel[3] = { p.rdata(iup_), p.rdata(ivp_), p.rdata(iwp_) };
       const Real m = coef * p.rdata(iqp_);
-      arr(item.cell, 0) += m;
+      sum[0] += m;
       for (int c = 0; c < 3; ++c) {
-        arr(item.cell, 1 + c) += m * vel[c];
+        sum[1 + c] += m * vel[c];
         for (int d = c; d < 3; ++d)
-          arr(item.cell, 4 + tensor_index(c, d)) += m * vel[c] * vel[d];
+          sum[4 + sym(c, d)] += m * vel[c] * vel[d];
       }
     }
+    const Array4<Real> arr = momentMF[item.grid].array();
+    for (int c = 0; c < nFluidState; ++c)
+      arr(item.cell, c) += sum[c];
   });
 }
 
@@ -274,52 +357,29 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
         outside[d] -= sign;
         if (fluid(outside) == 0.0)
           continue;
-        const int t1 = (d + 1) % 3, t2 = (d + 2) % 3;
 
         // Mass that crosses the face in Ampere's law, plus the mass of the
         // particles that have left, has to enter.
-        Real flux = 0.0;
-        constexpr int nCorner = 1 << (nDim - 1);
-        for (int n = 0; n < nCorner; ++n) {
-          IntVect corner = cell;
-          corner[d] += up;
-          for (int e = 0, m = n; e < nDim; ++e)
-            if (e != d) {
-              corner[e] += m & 1;
-              m >>= 1;
-            }
-          flux += node(corner, d) / nCorner;
-        }
-        const Real cross = sign * flux * dt * volume * invDx[iLev][d];
+        const Real cross =
+            sign * face_mean(node, cell, d, up) * dt * volume * invDx[iLev][d];
         // The correction of Gauss's law averages the charge of the particles
         // over two half steps. The charge that crosses has to count fully, as
         // it does in the fluid.
         netCharge(cell) += charge / mass * cross * invVol[iLev];
         const Real inflow = cross + lost(cell, face);
 
-        const Real rho = state(outside, 0);
-        Real u[3], t[6];
-        for (int c = 0; c < 3; ++c)
-          u[c] = state(outside, 1 + c);
-        for (int c = 0; c < 6; ++c)
-          t[c] = state(outside, 4 + c) / rho;
-        // The pressure at the end of the step is extrapolated and can be
-        // negative. The particles still have to follow the flow.
-        const Real trace = std::max(t[0] + t[1] + t[2], Real(0.0));
-        const Real th =
-            std::sqrt(std::max({ t[d], 1e-12 * trace, 1e-8 * u[d] * u[d] }));
-        const Real s = th > 0.0 ? sign * u[d] / th : 0.0;
-
+        Inflow source(state, outside, d, sign);
         // Against a flow far above the thermal speed nearly nothing enters, and
         // the noise of the particles that leave must not return as a hot tail.
         // Then the particles in the cell take it for good.
-        const Real supply =
-            rho * th * normal_flux(s) * dt * volume * invDx[iLev][d];
-        const Real most = s < -3.0 ? std::min(inflow, limit * supply) : inflow;
+        const Real supply = source.supply() * dt * volume * invDx[iLev][d];
+        const Real most = source.speed_ratio() < -3.0
+                              ? std::min(inflow, limit * supply)
+                              : inflow;
 
         // Whole particles only. The weights of the particles in the cell hold
         // the rest until later particles pay it back.
-        const Real w = rho * volume / np;
+        const Real w = source.density() * volume / np;
         Real& owed = memory(cell, face);
         owed += most;
         const int count = std::max(static_cast<int>(std::lround(owed / w)), 0);
@@ -352,17 +412,7 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
         }
 
         if (count > 0) {
-          const FluxSpeed speed(s);
-          // The tangential velocities depend on the normal one through P_nt.
-          const Real t11 = t[t1], t22 = t[t2], t12 = t[tensor_index(t1, t2)];
-          const Real var = th * th;
-          const Real s1 = var > 0.0 ? t[tensor_index(d, t1)] / var : 0.0;
-          const Real s2 = var > 0.0 ? t[tensor_index(d, t2)] / var : 0.0;
-          const Real l11 = std::sqrt(std::max(t11 - var * s1 * s1, Real(0.0)));
-          const Real l21 = l11 > 0.0 ? (t12 - var * s1 * s2) / l11 : 0.0;
-          const Real l22 =
-              std::sqrt(std::max(t22 - var * s2 * s2 - l21 * l21, Real(0.0)));
-
+          source.set_sampler();
           Real shift[6];
           const std::uint64_t key =
               (static_cast<std::uint64_t>(domain.index(cell)) * nFace + face) *
@@ -379,12 +429,7 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
               z[c] -= std::floor(z[c]);
             }
             Real v[3];
-            v[d] = sign * th * speed(z[0]);
-            const Real r = std::sqrt(-2.0 * std::log(1.0 - .999999999 * z[2]));
-            const Real g1 = r * std::cos(2.0 * M_PI * z[3]);
-            const Real g2 = r * std::sin(2.0 * M_PI * z[3]);
-            v[t1] = u[t1] + s1 * (v[d] - u[d]) + l11 * g1;
-            v[t2] = u[t2] + s2 * (v[d] - u[d]) + l21 * g1 + l22 * g2;
+            source.velocity(z[0], z[2], z[3], v);
 
             auto p = make_particle();
             for (int e = 0, m = 4; e < nDim; ++e) {
