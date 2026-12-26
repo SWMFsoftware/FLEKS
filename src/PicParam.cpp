@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <string>
@@ -28,6 +29,20 @@ int limiter_type(const std::string& name) {
   if (name == "mc")
     return 3;
   return -1;
+}
+
+bool read_optional_real_strict(ReadParam& param, const char* label, Real& var) {
+  std::string raw;
+  if (!param.read_optional(label, raw))
+    return false;
+  char* endPtr = nullptr;
+  const double parsed = std::strtod(raw.c_str(), &endPtr);
+  if (endPtr == raw.c_str() || *endPtr != '\0' || !std::isfinite(parsed)) {
+    Abort(std::string("Error: #CRUSTALFIELD invalid real value '") + raw +
+          "' for '" + label + "'.");
+  }
+  var = static_cast<Real>(parsed);
+  return true;
 }
 } // namespace
 
@@ -176,6 +191,8 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     // Static crustal field from a BATSRUS spherical harmonic coefficient file.
     std::string fileName;
     int nMax = 0;
+    Real meridianGeo = 0.0, rotAxisTheta = 0.0, rotAxisPhi = 0.0, rRef = -1.0;
+    bool hasMeridian = false, hasTheta = false, hasPhi = false, hasRRef = false;
     param.read_var("fileName", fileName);
     param.read_var("nMax", nMax);
 
@@ -184,12 +201,68 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
             "harmonic degrees, i.e. the BATSRUS NNm), got " +
             std::to_string(nMax) + ".");
 
+    // Legacy inline optional keyed overrides (prefer #CRUSTALORIENTATION for
+    // CheckParam.pl-validated decks).
+    bool progress = true;
+    while (progress) {
+      progress = false;
+      if (read_optional_real_strict(param, "meridianGeo", meridianGeo) ||
+          read_optional_real_strict(param, "MeridianGeo", meridianGeo)) {
+        hasMeridian = true;
+        progress = true;
+      }
+      if (read_optional_real_strict(param, "rotAxisTheta", rotAxisTheta) ||
+          read_optional_real_strict(param, "RotAxisTheta", rotAxisTheta)) {
+        hasTheta = true;
+        progress = true;
+      }
+      if (read_optional_real_strict(param, "rotAxisPhi", rotAxisPhi) ||
+          read_optional_real_strict(param, "RotAxisPhi", rotAxisPhi)) {
+        hasPhi = true;
+        progress = true;
+      }
+      if (read_optional_real_strict(param, "rRef", rRef)) {
+        hasRRef = true;
+        progress = true;
+      }
+    }
+
     if (intrinsicB_ == nullptr)
       intrinsicB_ = std::make_unique<IntrinsicBField>();
     intrinsicB_->read_crustal(fileName, nMax);
+    if (hasMeridian || hasTheta || hasPhi || hasRRef) {
+      intrinsicB_->set_crustal_orientation(meridianGeo, rotAxisTheta,
+                                           rotAxisPhi, rRef);
+    }
 
     Print() << "  intrinsic field: crustal, file = " << fileName
-            << ", nMax = " << nMax << "\n";
+            << ", nMax = " << nMax;
+    if (hasMeridian || hasTheta || hasPhi || hasRRef) {
+      Print() << ", meridianGeo = " << meridianGeo << " [deg], rotAxis = ("
+              << rotAxisTheta << ", " << rotAxisPhi
+              << ") [deg], rRef = " << rRef << " [m, <0 = from #PLANETRADIUS]";
+    }
+    Print() << "\n";
+  } else if (command == "#CRUSTALORIENTATION") {
+    Real meridianGeo = 0.0, rotAxisTheta = 0.0, rotAxisPhi = 0.0, rRef = -1.0;
+    param.read_var("meridianGeo", meridianGeo);
+    param.read_var("rotAxisTheta", rotAxisTheta);
+    param.read_var("rotAxisPhi", rotAxisPhi);
+    param.read_var("rRef", rRef);
+
+    if (!std::isfinite(meridianGeo) || !std::isfinite(rotAxisTheta) ||
+        !std::isfinite(rotAxisPhi) || !std::isfinite(rRef)) {
+      Abort("Error: #CRUSTALORIENTATION parameters must all be finite reals.");
+    }
+
+    if (intrinsicB_ == nullptr)
+      intrinsicB_ = std::make_unique<IntrinsicBField>();
+    intrinsicB_->set_crustal_orientation(meridianGeo, rotAxisTheta, rotAxisPhi,
+                                         rRef);
+
+    Print() << "  crustal orientation: meridianGeo = " << meridianGeo
+            << " [deg], rotAxis = (" << rotAxisTheta << ", " << rotAxisPhi
+            << ") [deg], rRef = " << rRef << " [m, <0 = from #PLANETRADIUS]\n";
   } else if (command == "#COIL") {
     if (intrinsicB_ == nullptr)
       intrinsicB_ = std::make_unique<IntrinsicBField>();

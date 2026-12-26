@@ -1,6 +1,10 @@
 group = "basic"
 smoke_3d = ["implicit"]
 
+[cases.body_implicit]
+description = "Restart regression test (3D #BODY ambipolar + absorb x-/x+ BCs, verifying bodyNetCharge and cumulative tallies)."
+exclude_dim = ["2d"]
+
 [cases.explicit]
 description = "Restart regression test (Full Explicit PIC, FIELDSOLVER explicit)."
 

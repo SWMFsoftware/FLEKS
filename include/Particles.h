@@ -1718,6 +1718,61 @@ public:
   amrex::Real get_body_inject_count() const { return bodyInjectCount; }
   amrex::Real get_body_inject_mass() const { return bodyInjectMass; }
 
+  static constexpr int kNumRestartTallies = 35;
+
+  void get_restart_tallies(amrex::Real out[kNumRestartTallies]) const {
+    int k = 0;
+    out[k++] = bodyAbsorbCount;
+    out[k++] = bodyAbsorbCharge;
+    out[k++] = bodyAbsorbMass;
+    out[k++] = bodyInjectCount;
+    out[k++] = bodyInjectMass;
+    for (int f = 0; f < 6; ++f)
+      out[k++] = faceInMass[f];
+    for (int f = 0; f < 6; ++f)
+      out[k++] = faceOutMass[f];
+    for (int f = 0; f < 6; ++f)
+      out[k++] = absorbTallyCount[f];
+    for (int f = 0; f < 6; ++f)
+      out[k++] = absorbTallyCharge[f];
+    for (int f = 0; f < 6; ++f)
+      out[k++] = absorbTallyMass[f];
+  }
+
+  void set_restart_tallies(const amrex::Real in[kNumRestartTallies]) {
+    if (in == nullptr) {
+      bodyAbsorbCount = 0;
+      bodyAbsorbCharge = 0;
+      bodyAbsorbMass = 0;
+      bodyInjectCount = 0;
+      bodyInjectMass = 0;
+      for (int f = 0; f < 6; ++f) {
+        faceInMass[f] = 0;
+        faceOutMass[f] = 0;
+        absorbTallyCount[f] = 0;
+        absorbTallyCharge[f] = 0;
+        absorbTallyMass[f] = 0;
+      }
+      return;
+    }
+    int k = 0;
+    bodyAbsorbCount = in[k++];
+    bodyAbsorbCharge = in[k++];
+    bodyAbsorbMass = in[k++];
+    bodyInjectCount = in[k++];
+    bodyInjectMass = in[k++];
+    for (int f = 0; f < 6; ++f)
+      faceInMass[f] = in[k++];
+    for (int f = 0; f < 6; ++f)
+      faceOutMass[f] = in[k++];
+    for (int f = 0; f < 6; ++f)
+      absorbTallyCount[f] = in[k++];
+    for (int f = 0; f < 6; ++f)
+      absorbTallyCharge[f] = in[k++];
+    for (int f = 0; f < 6; ++f)
+      absorbTallyMass[f] = in[k++];
+  }
+
   void set_relativistic(const bool& in) { isRelativistic = in; }
   void set_pusher_type(PusherType in) { pusherType = in; }
   void set_particle_bc(const BoxBC<ParticleBC::Type>& bcIn) { bc = bcIn; }
