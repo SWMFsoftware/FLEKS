@@ -205,7 +205,7 @@ A(\mathbf M,\mathbf v)=\tfrac12[\mathbf G\cdot(\mathbf M\mathbf v)+\mathbf M\cdo
 \Pi(\mathbf M,\mathbf v)=A(\mathbf M,\mathbf v)+\mathbf v\,\mathbf G\cdot\mathbf M .
 $$
 
-$A$ approximates $\mathbf M\cdot\nabla\mathbf v$ and does no net work on $\mathbf v$. $\Pi$ is the divergence of a shared face momentum flux.
+$A$ approximates $\mathbf M\cdot\nabla\mathbf v$. Summed over all cells, $\mathbf v\cdot A=-\tfrac12|\mathbf v|^2\,\mathbf G\cdot\mathbf M$, as for the continuous operator, so advection only moves kinetic energy. $\Pi$ is the divergence of a shared face momentum flux.
 
 **Step 1. Predict the density** used to linearize the momentum equation, $\tilde\rho=\rho^n-\tfrac h2\mathbf G\cdot\mathbf m^n$.
 
@@ -489,7 +489,7 @@ $$
 A_{g,i}=\Pi_{g,i}-q_i\mathbf v_i,
 $$
 
-where $\langle\cdot\rangle$ averages the corner cells. The pair kinetic flux replaces $q_i\mathbf v_i+q_i\langle\mathbf v\rangle-\langle q\mathbf v\rangle$ by $\mathbf v_i\cdot(q_i\langle\mathbf v\rangle-\langle q\mathbf v\rangle)$. These fluxes conserve momentum, and $A_g$ does no net work.
+where $\langle\cdot\rangle$ averages the corner cells. The pair kinetic flux replaces $q_i\mathbf v_i+q_i\langle\mathbf v\rangle-\langle q\mathbf v\rangle$ by $\mathbf v_i\cdot(q_i\langle\mathbf v\rangle-\langle q\mathbf v\rangle)$. These fluxes conserve momentum. Summed over the corner cells, $\mathbf v_i\cdot A_{g,i}=-\tfrac12q_i|\mathbf v_i|^2$, as in Section 2.6.
 
 **Step E. Check and retry.** After the field solve, form the fluid result without storing it. Mark cells with $\rho^{n+1}\le0$ or internal energy below $10^{-3}$ of its value at $t^n$. If there are any, set $\phi=1$ in those cells and two layers around them, one layer more on each retry, and repeat the step from $t^n$. Allow three retries. If the dissipation is switched off, a retry would change nothing, so go directly to Step F. In a mixed run, reuse the PIC deposits and push particles only after the step is accepted. A retry then repeats the field solves and never touches PIC.
 

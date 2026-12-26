@@ -839,7 +839,7 @@ The advection of a vector $\mathbf{v}$ by the mass flux $\mathbf{M}$ is
 \begin{equation}
 A(\mathbf{M},\mathbf{v}) = \tfrac12\left[\mathbf{G}\cdot(\mathbf{M}\mathbf{v}) + \mathbf{M}\cdot\mathbf{G}\mathbf{v} - \mathbf{v}\,\mathbf{G}\cdot\mathbf{M}\right],
 \end{equation}
-which does no net work on $\mathbf{v}$. With the predicted density $\tilde\rho = \rho^n - \frac h2 \mathbf{G}\cdot(\rho\mathbf{u})^n$, the midpoint velocity, mass flux and density of each species satisfy
+which satisfies $\sum \mathbf{v}\cdot A(\mathbf{M},\mathbf{v}) = -\tfrac12\sum |\mathbf{v}|^2\,\mathbf{G}\cdot\mathbf{M}$ over all cells, like the continuous operator. With the predicted density $\tilde\rho = \rho^n - \frac h2 \mathbf{G}\cdot(\rho\mathbf{u})^n$, the midpoint velocity, mass flux and density of each species satisfy
 \begin{align}
 \bar{\mathbf{u}} &= \mathbf{u}^n - \frac{h}{2\tilde\rho}\left[N(\bar{\mathbf{u}}) + \mathbf{G}\cdot\bar{\mathbf{P}}\right] + \frac{ha}{2}\left[W\bar{\mathbf{E}} + \bar{\mathbf{u}}\times\mathcal{B}^n + \mathbf{u}^n\times(\bar{\mathcal{B}} - \mathcal{B}^n)\right], \\
 N(\mathbf{v}) &= A(\tilde\rho\mathbf{u}^n,\mathbf{v}) + A(\tilde\rho\mathbf{v},\mathbf{u}^n) - A(\tilde\rho\mathbf{u}^n,\mathbf{u}^n), \\

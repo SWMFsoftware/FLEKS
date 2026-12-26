@@ -34,7 +34,7 @@ constexpr int nTensor(int nP) { return (nP == 1) ? 1 : 6; }
 
 // adv = [G.(M v) + M.G v - v G.M] / 2 and div = G.M, where M (3 components)
 // and v (3 components from iV) are given in one layer of ghost cells. adv
-// approximates M.grad(v) and does no net work on v.
+// approximates M.grad(v). Over all cells, v.adv sums to -|v|^2 div / 2.
 void bulk_advect(Box const& box, Array4<Real const> const& flux,
                  Array4<Real const> const& vel, int iV, Array4<Real> const& adv,
                  Array4<Real> const& div, InvDx const& invDx) {
