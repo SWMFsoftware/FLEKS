@@ -1178,6 +1178,10 @@ every dt time. Exactly one of them must be positive.
 'off' switches the load balancing off (no dn and dt lines): the blocks keep
 the default distribution made at the grid generation and at every regrid.
 This is also the default without #LOADBALANCE.
+
+With #PICREGION the default distribution already gives every process an equal part
+of the region and of all cells. Load balancing then uses the work load of the cells
+inside the region only and still gives every process an equal number of cells.
 </command>
 
 <command name="MOMENTFLUID"
@@ -1357,6 +1361,9 @@ The time step times the largest gyrofrequency should stay below 5. Above this li
 electric field at the edge of the region grows slowly at rest, and the code prints a
 warning. Use about 100 particles per cell. The code stops if too few particles are left in a
 cell at the edge.
+
+With several processes, every process gets an equal part of the region and of all cells.
+This works with whole blocks, so the region should contain several blocks per process.
 
 Without this command a species is either particles or a fluid everywhere.
 </command>

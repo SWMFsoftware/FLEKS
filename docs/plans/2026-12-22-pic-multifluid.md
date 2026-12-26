@@ -779,7 +779,7 @@ which is reached for waves along $\mathbf b$. A scan over direction, $\chi$, and
 
 **Which species.** Six moments suit magnetized electrons upstream and in the inflow, where ten moments mainly carry a gyrotropic tensor. For ions near the current sheet use ten moments, because their gyroradius is not small.
 
-**In FLEKS.** Set `nMoment` to 6 in `#MOMENTFLUID`, separately for each species. `limiterRate` follows the `nMoment` lines. [MomentFluid.cpp](../../src/MomentFluid.cpp) stores $(\rho,\mathbf u,p,\Delta)$ per species. `calc_gyration` computes $\chi$ and $\nu$, `gyrotropic_tensor` forms $\bar P$ for the ten-moment force and work, and `limit_anisotropy` runs after the magnetic field update. The initial $\Delta$ comes from the thermal speeds of the initial condition along and across $\mathbf B$. The output has the tensor $pI+\chi\Delta S$ that acts on the fluid, and restart files have $p$ and $\Delta$.
+**In FLEKS.** Set `nMoment` to 6 in `#MOMENTFLUID`, separately for each species. `limiterRate` follows the `nMoment` lines. [MomentFluid.cpp](../../src/MomentFluid.cpp) stores $(\rho,\mathbf u,p,\Delta)$ per species. `calc_gyration` computes $\chi$ and $\nu$, `pressure_tensor` forms $\bar P$ for the ten-moment force and work, and `limit_anisotropy` runs after the magnetic field update. The initial $\Delta$ comes from the thermal speeds of the initial condition along and across $\mathbf B$. The output has the tensor $pI+\chi\Delta S$ that acts on the fluid, and restart files have $p$ and $\Delta$.
 
 | Check of the FLEKS code | Result |
 |---|---|
@@ -1432,6 +1432,21 @@ The test `region_edge` covers this with 25 particles per cell. The results of st
 - The other items are small, and none of them stands out.
 - At $\Omega_i t$ = 40 the additional particles cost another 160 ms per step.
 
+**Split over the processes.** A step alternates between loops over the particles and loops over all cells, and the processes wait for each other after both. The default split of AMReX gives every process the same number of cells, so some get most of the region. `FleksDistributionMap::make_two_load_map` gives every process an equal part of the region and of all cells. It works with whole boxes along the space-filling curve of AMReX, at every regrid and without `#LOADBALANCE`. Balancing one combined load per cell cannot do this: a process with many particles and few cells still waits.
+
+Time per step at the start of the run in the taller box, before and after this change and a clean-up of the fluid solver, on a laptop with 6 fast cores. Medians of 2 to 8 runs.
+
+| Processes | 21.9% PIC, before | 21.9% PIC, after | Fluid only, before | Fluid only, after |
+|---:|---:|---:|---:|---:|
+| 1 | 571 ms | 553 ms | 102 ms | 93 ms |
+| 4 | 158 ms | 154 ms | 29 ms | 26 ms |
+| 5 | 162 ms | 130 ms | – | – |
+| 6 | 135 ms | 117 ms | 24 ms | 22 ms |
+
+- On 4 processes the default split was already even in this box. On 5 processes the largest part of the particle work was 1.44 times the mean, and is now 1.06 times.
+- Full PIC takes 249 ms on 6 processes, so the region is 2.1 times faster there.
+- More processes are only an estimate from the split itself. The time over the ideal one would fall from 1.7 to 1.0 on 16 processes in the small GEM box, and from 4.1 to 1.1 on 128 processes with a ball in 3D. Communication is not included.
+
 **Problems found with load balancing.** When the boxes move to other ranks, `distribute_FabArray` also copies ghost cells of the old net charge that were never filled over valid cells. The correction of Gauss's law then starts from a wrong charge. Runs with mixed species failed Gauss's law after a load balance. Full PIC had the same flaw with a smaller effect. It is fixed in `master` by pull request 277, which copies the valid cells last, so they always win. This branch uses that fix.
 
 The second problem was in the fluid code only. Two small arrays per box (`LayoutData`) were defined again on the new maps. AMReX does not release the old maps then and keeps their communication data. A later map at the same memory address used these data, and the run crashed, for example after 5 balances on 4 ranks. The arrays are now replaced. The tests had missed it: with two ranks they repeated the run on one rank, where a load balance does nothing. They now balance two ranks in every step, which crashes without the fix.
@@ -1442,7 +1457,7 @@ The second problem was in the fluid code only. Two small arrays per box (`Layout
 - Shocks at the interface. A compressional wave with an amplitude of 40% of $B_0$ made a fluid cell fail in the prototype, which has no shock dissipation.
 - Convergence with mesh spacing, step size, and the width of the dissipative strip.
 - The return of particles within a gyroperiod has been tested through temperatures only, not through return times or the correlation of velocities.
-- Wall time on more than 4 ranks and with a region that is not spread evenly, and GPU builds.
+- Wall time on more than 6 ranks, and GPU builds.
 
 **Requirements for step 3.** Test a uniform thermal plasma, normal drift, strong tangential fields, and waves incident from both sides. Require at least 1,000 steps without persistent depletion, interface charge layers, or heating outside the baseline statistical range. Separate physical dispersion mismatch from numerical reflection. Where the models agree on dispersion, target reflected amplitudes below 2% of incident amplitudes. Check convergence with particles per cell, mesh spacing, step size, and buffer width. Require the half-space and return-trajectory tests in Section 5.1 to meet the target transport error budget. If strong-field memory loss dominates, widen the PIC region and re-evaluate the cost. Finish with a fixed-interface GEM comparison against full PIC with about 100 particles per cell and species. Require the scientific targets above, a measured wall-time benefit over that run, and lower peak memory than full PIC before proposing dynamic switching.
 
@@ -1456,7 +1471,7 @@ Prioritize AMR, load balancing, nonlocal heat-flux closures, or independent spec
 
 ## 7. FLEKS integration points and references
 
-- [MomentFluid.h](../../include/MomentFluid.h) holds the fluid state and all fluid operators. [PicMomentFluid.cpp](../../src/PicMomentFluid.cpp) checks the input, runs the passes, and accepts the step. The fluid replaces the particle step in `Pic::update`, and the local response enters `update_E_M_dot_E`. Restart files add one fluid file per species.
+- [MomentFluid.h](../../include/MomentFluid.h) holds the fluid state and all fluid operators. [MomentFluid.cpp](../../src/MomentFluid.cpp) has the step and the output, [MomentFluidDissipation.cpp](../../src/MomentFluidDissipation.cpp) the dissipation and the energy repair, and [MomentFluidRegion.cpp](../../src/MomentFluidRegion.cpp) the fixed PIC region. [PicMomentFluid.cpp](../../src/PicMomentFluid.cpp) checks the input, runs the passes, and accepts the step. The fluid replaces the particle step in `Pic::update`, and the local response enters `update_E_M_dot_E`. Restart files add one fluid file per species.
 - [ParticlesInterface.cpp](../../src/ParticlesInterface.cpp) removes and injects particles at the edge of a fixed PIC region and gives the particle moments and fluxes to the fluid.
 
 - [Pic.cpp](../../src/Pic.cpp#L2217) multiplies `jHat` by inverse volume before reduction and uses a dedicated reduction for `nodeMM`. Verify both conventions with a known single-cell response. Remove particle dependencies such as `parts[0]` from fluid-only boundary handling. Provide fluid paths for time-step selection, output, and initialization. Prevent accumulation or repeated `SumBoundary` calls on previously reduced data across iterations.

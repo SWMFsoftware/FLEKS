@@ -151,7 +151,7 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
 - **Constraint:** the fluid adapts to PIC. Do not change the mover, the deposits,
   the time levels or the Gauss's law correction for it. Without the command,
   results must stay identical.
-- Key files: `src/MomentFluid.cpp`, `src/PicMomentFluid.cpp`,
+- Key files: `src/MomentFluid*.cpp`, `src/PicMomentFluid.cpp`,
   `src/ParticlesInterface.cpp`; algorithm in
   `doc/Algorithm.tex`; design and results in
   `docs/plans/2026-12-22-pic-multifluid.md`; tests in
