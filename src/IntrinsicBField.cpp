@@ -36,9 +36,15 @@ void IntrinsicBField::read_dipole(Real bEqNT, Real thetaDeg, Real phiDeg,
 }
 
 //==========================================================
-void IntrinsicBField::read_crustal(const std::string &fileName, int nMax) {
+void IntrinsicBField::read_crustal(const std::string &fileName, int nMax,
+                                   Real meridianGeoDeg, Real rotAxisThetaDeg,
+                                   Real rotAxisPhiDeg, Real rRefSI) {
   fileName_ = fileName;
   nMax_ = nMax;
+  meridianGeoDeg_ = meridianGeoDeg;
+  rotAxisThetaDeg_ = rotAxisThetaDeg;
+  rotAxisPhiDeg_ = rotAxisPhiDeg;
+  crustalRRefSI_ = rRefSI;
 }
 
 //==========================================================
@@ -127,10 +133,17 @@ void IntrinsicBField::convert_units(Real si2NoB, Real si2NoL, Real si2NoV,
 
   const bool hasBodyRadius = useBody && bodyRadiusCode > 0.0;
   const bool needsPlanetRadius =
-      nMax_ > 0 || (useDipole_ && rRefSI_ <= 0.0 && !hasBodyRadius);
+      (nMax_ > 0 && crustalRRefSI_ <= 0.0) ||
+      (useDipole_ && rRefSI_ <= 0.0 && !hasBodyRadius);
   if (needsPlanetRadius && !(rPlanetCode_ > 0.0)) {
     Abort("IntrinsicBField: the planetary radius is not positive; check "
           "#PLANETRADIUS and #NORMALIZATION.");
+  }
+  crustalRRefCode_ =
+      (crustalRRefSI_ > 0.0) ? crustalRRefSI_ * si2NoL : rPlanetCode_;
+  if (nMax_ > 0 && !(crustalRRefCode_ > 0.0)) {
+    Abort("IntrinsicBField: crustal reference radius must be positive; check "
+          "#CRUSTALFIELD rRef, #PLANETRADIUS, and #NORMALIZATION.");
   }
 
   for (int i = 0; i < 3; ++i)
@@ -173,6 +186,49 @@ void IntrinsicBField::convert_units(Real si2NoB, Real si2NoL, Real si2NoV,
   }
 
   if (nMax_ > 0) {
+    // Build GeoGse_DD matching SWMF CON_axes.f90:
+    //   GseGei_DD = rot_matrix_z(phi + pi/2) * rot_matrix_x(theta)
+    //   GeiGeo_DD = rot_matrix_z(lonSubsolar - meridianGeo)
+    //   GseGeo_DD = GseGei_DD * GeiGeo_DD
+    //   GeoGse_DD = transpose(GseGeo_DD)
+    hasCrustalRotation_ = (meridianGeoDeg_ != 0.0 || rotAxisThetaDeg_ != 0.0 ||
+                           rotAxisPhiDeg_ != 0.0);
+    if (hasCrustalRotation_) {
+      const Real th = rotAxisThetaDeg_ * cDegToRad;
+      const Real ph = rotAxisPhiDeg_ * cDegToRad;
+      const Real mer = meridianGeoDeg_ * cDegToRad;
+      const Real ct = std::cos(th), st = std::sin(th);
+      const Real cp = std::cos(ph), sp = std::sin(ph);
+
+      const Real gseGei[3][3] = { { -sp, -cp * ct, cp * st },
+                                  { cp, -sp * ct, sp * st },
+                                  { 0.0, st, ct } };
+      const Real sx = gseGei[0][0];
+      const Real sy = gseGei[0][1];
+      const Real lonSubsolar =
+          (std::abs(sx) < 1.0e-15 && std::abs(sy) < 1.0e-15)
+              ? Real(0.0)
+              : std::atan2(sy, sx);
+      const Real angGeiGeo = lonSubsolar - mer;
+      const Real ca = std::cos(angGeiGeo), sa = std::sin(angGeiGeo);
+      const Real geiGeo[3][3] = { { ca, -sa, 0.0 },
+                                  { sa, ca, 0.0 },
+                                  { 0.0, 0.0, 1.0 } };
+
+      for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+          Real sum = 0.0;
+          for (int k = 0; k < 3; ++k)
+            sum += gseGei[i][k] * geiGeo[k][j];
+          geoFromSim_[j][i] = sum;
+        }
+      }
+    } else {
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          geoFromSim_[i][j] = (i == j) ? Real(1.0) : Real(0.0);
+    }
+
     read_coefficients();
     rescale_coefficients(si2NoB);
     params_.coefC = coefC_.data();
@@ -196,14 +252,14 @@ void IntrinsicBField::rescale_coefficients(Real si2NoB) {
   const int n = nMax_;
   const Real unit = cNTToT * si2NoB;
 
-  Real power = rPlanetCode_ * rPlanetCode_; // n+2 with n = 0
+  Real power = crustalRRefCode_ * crustalRRefCode_; // n+2 with n = 0
   for (int iDeg = 0; iDeg < n; ++iDeg) {
     const Real scale = power * unit;
     for (int m = 0; m < n; ++m) {
       coefC_[iDeg * n + m] *= scale;
       coefD_[iDeg * n + m] *= scale;
     }
-    power *= rPlanetCode_;
+    power *= crustalRRefCode_;
   }
 }
 
@@ -223,21 +279,30 @@ void IntrinsicBField::eval_crustal(Real x, Real y, Real z, Real b[3]) const {
   const Real yc = y - params_.center[1];
   const Real zc = (nDim_ > 2) ? (z - params_.center[2]) : 0.0;
 
-  const Real r = std::sqrt(xc * xc + yc * yc + zc * zc);
+  Real xg = xc, yg = yc, zg = zc;
+  if (hasCrustalRotation_) {
+    xg = geoFromSim_[0][0] * xc + geoFromSim_[0][1] * yc +
+         geoFromSim_[0][2] * zc;
+    yg = geoFromSim_[1][0] * xc + geoFromSim_[1][1] * yc +
+         geoFromSim_[1][2] * zc;
+    zg = geoFromSim_[2][0] * xc + geoFromSim_[2][1] * yc +
+         geoFromSim_[2][2] * zc;
+  }
+
+  const Real r = std::sqrt(xg * xg + yg * yg + zg * zg);
   if (r <= 0.0)
     return;
 
   // Spherical harmonics are only physically valid in the source-free region
-  // outside the planet (r >= rPlanet). Inside the inner body (r < rPlanet),
-  // (rPlanet / r)^(n+2) diverges rapidly (e.g. 10^40 for nMax=60 as r -> 0).
-  // Clamp evaluation radius to rPlanet to prevent unphysical numerical blowup
-  // inside the dead core.
-  const Real rEff = (rPlanetCode_ > 0.0) ? std::max(r, rPlanetCode_) : r;
+  // outside the reference sphere (r >= crustalRRef). Inside (r < crustalRRef),
+  // (rRef / r)^(n+2) diverges rapidly (e.g. 10^40 for nMax=60 as r -> 0).
+  // Clamp evaluation radius to crustalRRefCode_ to prevent numerical blowup.
+  const Real rEff =
+      (crustalRRefCode_ > 0.0) ? std::max(r, crustalRRefCode_) : r;
 
-  // Colatitude and longitude of the point; theta is in [0, pi] so xtsin >= 0.
-  const Real xtcos = zc / r;
+  // Colatitude and longitude of the point in GEO; theta is in [0, pi].
+  const Real xtcos = zg / r;
   const Real xtsin = std::sqrt(std::max(Real(0.0), Real(1.0) - xtcos * xtcos));
-  const Real phi = std::atan2(yc, xc);
 
   // Scratch, grown once and then reused: the fill loop runs on the host, so a
   // per-point allocation would dominate the cost.
@@ -254,74 +319,101 @@ void IntrinsicBField::eval_crustal(Real x, Real y, Real z, Real b[3]) const {
   Real *const xpcos = aorn + nAorn;
   Real *const xpsin = xpcos + n;
 
-  for (int im = 0; im <= NN; ++im) {
-    xpcos[im] = std::cos(im * phi);
-    xpsin[im] = std::sin(im * phi);
-  }
-
   const Real invR = 1.0 / rEff;
   aorn[0] = 1.0;
   for (int k = 1; k <= NN + 2; ++k)
     aorn[k] = invR * aorn[k - 1];
 
-  auto RN = [&](const int i, const int j) -> Real & {
-    return Rnm[static_cast<std::size_t>(i) * stride + j];
-  };
-  for (std::size_t i = 0; i < nRnm; ++i)
-    Rnm[i] = 0.0;
-
-  RN(0, 0) = 1.0;
-  RN(1, 0) = xtcos;
-  for (int nn = 1; nn <= NN; ++nn) {
-    if (nn == 1)
-      RN(nn, nn) = xtsin * RN(nn - 1, nn - 1);
-    else
-      RN(nn, nn) = std::sqrt((nn - 0.5) / nn) * xtsin * RN(nn - 1, nn - 1);
-    RN(nn + 1, nn) = xtcos * std::sqrt(2.0 * nn + 1.0) * RN(nn, nn);
-  }
-  for (int m = 0; m <= NN; ++m) {
-    for (int l = m + 2; l <= NN; ++l) {
-      RN(l, m) = (xtcos * (2.0 * l - 1.0) * RN(l - 1, m) -
-                  RN(l - 2, m) * std::sqrt((l + m - 1.0) * (l - m - 1.0))) /
-                 std::sqrt(1.0 * l * l - 1.0 * m * m);
+  Real bGeo[3] = { 0.0, 0.0, 0.0 };
+  if (xtsin <= cThetaSinMin) {
+    // Exact phi-independent limits directly in Cartesian GEO:
+    // m = 0 contributes to Bz; m = 1 contributes finite horizontal Bx, By.
+    const Real zSign = (xtcos >= 0.0) ? Real(1.0) : Real(-1.0);
+    for (int nn = 1; nn <= NN; ++nn) {
+      const Real s0 = (zSign > 0.0 || (nn % 2 == 0)) ? Real(1.0) : Real(-1.0);
+      bGeo[2] +=
+          (nn + 1) * aorn[nn + 2] * s0 * params_.coefC[nn * n + 0] * zSign;
+      const Real s1 = (zSign > 0.0 || (nn % 2 == 1)) ? Real(1.0) : Real(-1.0);
+      const Real lim1 = s1 * std::sqrt(Real(0.5) * nn * (nn + 1.0));
+      bGeo[0] -= aorn[nn + 2] * lim1 * params_.coefC[nn * n + 1];
+      bGeo[1] -= aorn[nn + 2] * lim1 * params_.coefD[nn * n + 1];
     }
-  }
+  } else {
+    const Real phi = std::atan2(yg, xg);
+    for (int im = 0; im <= NN; ++im) {
+      xpcos[im] = std::cos(im * phi);
+      xpsin[im] = std::sin(im * phi);
+    }
 
-  Real bsph[3] = { 0.0, 0.0, 0.0 };
-  for (int m = 0; m <= NN; ++m) {
-    for (int nn = m; nn <= NN; ++nn) {
-      Real dRnm;
-      if (m == 0) {
-        dRnm = -std::sqrt((nn + 1.0) * nn / 2.0) * RN(nn, m + 1);
-      } else if (xtsin <= cThetaSinMin) {
-        dRnm = -std::sqrt((nn + m + 1.0) * (nn - m)) * RN(nn, m + 1);
-      } else {
-        dRnm = m * xtcos * RN(nn, m) / xtsin -
-               std::sqrt((nn + m + 1.0) * (nn - m)) * RN(nn, m + 1);
+    auto RN = [&](const int i, const int j) -> Real & {
+      return Rnm[static_cast<std::size_t>(i) * stride + j];
+    };
+    for (std::size_t i = 0; i < nRnm; ++i)
+      Rnm[i] = 0.0;
+
+    RN(0, 0) = 1.0;
+    RN(1, 0) = xtcos;
+    for (int nn = 1; nn <= NN; ++nn) {
+      if (nn == 1)
+        RN(nn, nn) = xtsin * RN(nn - 1, nn - 1);
+      else
+        RN(nn, nn) = std::sqrt((nn - 0.5) / nn) * xtsin * RN(nn - 1, nn - 1);
+      RN(nn + 1, nn) = xtcos * std::sqrt(2.0 * nn + 1.0) * RN(nn, nn);
+    }
+    for (int m = 0; m <= NN; ++m) {
+      for (int l = m + 2; l <= NN; ++l) {
+        RN(l, m) = (xtcos * (2.0 * l - 1.0) * RN(l - 1, m) -
+                    RN(l - 2, m) * std::sqrt((l + m - 1.0) * (l - m - 1.0))) /
+                   std::sqrt(1.0 * l * l - 1.0 * m * m);
       }
+    }
 
-      const Real cc = params_.coefC[nn * n + m];
-      const Real dd = params_.coefD[nn * n + m];
-      const Real cd = cc * xpcos[m] + dd * xpsin[m];
+    Real bsph[3] = { 0.0, 0.0, 0.0 };
+    for (int m = 0; m <= NN; ++m) {
+      for (int nn = m; nn <= NN; ++nn) {
+        Real dRnm;
+        if (m == 0) {
+          dRnm = -std::sqrt((nn + 1.0) * nn / 2.0) * RN(nn, m + 1);
+        } else {
+          dRnm = m * xtcos * RN(nn, m) / xtsin -
+                 std::sqrt((nn + m + 1.0) * (nn - m)) * RN(nn, m + 1);
+        }
 
-      bsph[0] += (nn + 1) * aorn[nn + 2] * RN(nn, m) * cd;
-      bsph[1] -= aorn[nn + 2] * dRnm * cd;
-      if (xtsin > cThetaSinMin)
+        const Real cc = params_.coefC[nn * n + m];
+        const Real dd = params_.coefD[nn * n + m];
+        const Real cd = cc * xpcos[m] + dd * xpsin[m];
+
+        bsph[0] += (nn + 1) * aorn[nn + 2] * RN(nn, m) * cd;
+        bsph[1] -= aorn[nn + 2] * dRnm * cd;
         bsph[2] -= aorn[nn + 2] * RN(nn, m) * m / xtsin *
                    (-cc * xpsin[m] + dd * xpcos[m]);
+      }
     }
+
+    // Spherical -> Cartesian GEO with the rows of the rotation matrix being
+    // the unit vectors r^, theta^, phi^ (this is BATSRUS rot_xyz_sph).
+    const Real cp = xpcos[1];
+    const Real sp = xpsin[1];
+    const Real st = xtsin;
+    const Real ct = xtcos;
+
+    bGeo[0] = bsph[0] * (st * cp) + bsph[1] * (ct * cp) + bsph[2] * (-sp);
+    bGeo[1] = bsph[0] * (st * sp) + bsph[1] * (ct * sp) + bsph[2] * cp;
+    bGeo[2] = bsph[0] * ct + bsph[1] * (-st);
   }
 
-  // Spherical -> Cartesian with the rows of the rotation matrix being the unit
-  // vectors r^, theta^, phi^ (this is BATSRUS rot_xyz_sph).
-  const Real cp = xpcos[1];
-  const Real sp = xpsin[1];
-  const Real st = xtsin;
-  const Real ct = xtcos;
-
-  b[0] += bsph[0] * (st * cp) + bsph[1] * (ct * cp) + bsph[2] * (-sp);
-  b[1] += bsph[0] * (st * sp) + bsph[1] * (ct * sp) + bsph[2] * cp;
-  b[2] += bsph[0] * ct + bsph[1] * (-st);
+  if (hasCrustalRotation_) {
+    b[0] += geoFromSim_[0][0] * bGeo[0] + geoFromSim_[1][0] * bGeo[1] +
+            geoFromSim_[2][0] * bGeo[2];
+    b[1] += geoFromSim_[0][1] * bGeo[0] + geoFromSim_[1][1] * bGeo[1] +
+            geoFromSim_[2][1] * bGeo[2];
+    b[2] += geoFromSim_[0][2] * bGeo[0] + geoFromSim_[1][2] * bGeo[1] +
+            geoFromSim_[2][2] * bGeo[2];
+  } else {
+    b[0] += bGeo[0];
+    b[1] += bGeo[1];
+    b[2] += bGeo[2];
+  }
 }
 
 //==========================================================
@@ -366,6 +458,10 @@ std::string IntrinsicBField::describe() const {
     os << "    crustal file          = " << fileName_ << "\n";
     os << "    crustal degrees       = " << nMax_ << " (n = 0.." << nMax_ - 1
        << ")\n";
+    os << "    crustal meridianGeo   = " << meridianGeoDeg_ << " [deg E]\n";
+    os << "    crustal rotAxis       = theta " << rotAxisThetaDeg_ << ", phi "
+       << rotAxisPhiDeg_ << " [deg]\n";
+    os << "    crustal rRef [code]   = " << crustalRRefCode_ << "\n";
   } else {
     os << "    crustal field         = off\n";
   }

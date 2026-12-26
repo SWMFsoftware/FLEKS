@@ -168,7 +168,10 @@ public:
   // Raw SI input filled by #DIPOLE and #CRUSTALFIELD parameter parsing.
   void read_dipole(amrex::Real bEqNT, amrex::Real thetaDeg, amrex::Real phiDeg,
                    amrex::Real rRefSI, bool isLine2D = false);
-  void read_crustal(const std::string &fileName, int nMax);
+  void read_crustal(const std::string &fileName, int nMax,
+                    amrex::Real meridianGeoDeg = 0.0,
+                    amrex::Real rotAxisThetaDeg = 0.0,
+                    amrex::Real rotAxisPhiDeg = 0.0, amrex::Real rRefSI = -1.0);
 
   // True when #DIPOLE asked for its own reference radius.
   bool has_reference_radius_si() const { return rRefSI_ > 0.0; }
@@ -227,6 +230,18 @@ private:
   // degree is nMax_ - 1. 0 disables the crustal field.
   int nMax_ = 0;
   std::string fileName_;
+  // BATSRUS-consistent orientation (#MERIDIAN and #ROTATIONAXIS via CON_axes).
+  amrex::Real meridianGeoDeg_ = 0.0;
+  amrex::Real rotAxisThetaDeg_ = 0.0;
+  amrex::Real rotAxisPhiDeg_ = 0.0;
+  // Negative means "not given": fall back to #PLANETRADIUS.
+  amrex::Real crustalRRefSI_ = -1.0;
+  amrex::Real crustalRRefCode_ = 1.0;
+  bool hasCrustalRotation_ = false;
+  // Rotation matrix mapping simulation/MSO coordinates into planet-fixed GEO.
+  amrex::Real geoFromSim_[3][3] = { { 1.0, 0.0, 0.0 },
+                                    { 0.0, 1.0, 0.0 },
+                                    { 0.0, 0.0, 1.0 } };
 
   amrex::Real rRefCode_ = 0.0;
   amrex::Real rPlanetCode_ = 1.0;

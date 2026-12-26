@@ -866,6 +866,29 @@ void Pic::save_restart_data() {
   }
 #endif
 
+  if (usePIC && !parts.empty()) {
+    constexpr int kNum = PicParticles::kNumRestartTallies;
+    Vector<Real> tallyBuf(static_cast<size_t>(nSpecies) * kNum, 0.0);
+    for (int i = 0; i < nSpecies && i < static_cast<int>(parts.size()); ++i) {
+      parts[i]->get_restart_tallies(&tallyBuf[static_cast<size_t>(i) * kNum]);
+    }
+    ParallelDescriptor::ReduceRealSum(tallyBuf.data(), tallyBuf.size(),
+                                      ParallelDescriptor::IOProcessorNumber());
+    if (ParallelDescriptor::IOProcessor()) {
+      std::ofstream tf(prefix + "_tallies.dat");
+      tf << "FLEKS_TALLIES_V1 " << nSpecies << " " << kNum << "\n";
+      tf << std::setprecision(17) << std::scientific;
+      for (int i = 0; i < nSpecies; ++i) {
+        for (int j = 0; j < kNum; ++j) {
+          if (j > 0)
+            tf << " ";
+          tf << tallyBuf[static_cast<size_t>(i) * kNum + j];
+        }
+        tf << "\n";
+      }
+    }
+  }
+
   for (int iPart = 0; iPart < parts.size(); iPart++) {
     parts[iPart]->label_particles_outside_active_region();
     parts[iPart]->redistribute_particles();
@@ -1001,6 +1024,41 @@ void Pic::read_restart() {
   }
 
   inject_particles_for_boundary_cells();
+
+  if (usePIC && !parts.empty()) {
+    constexpr int kNum = PicParticles::kNumRestartTallies;
+    Vector<Real> tallyBuf(static_cast<size_t>(nSpecies) * kNum, 0.0);
+    int loaded = 0;
+    if (ParallelDescriptor::IOProcessor()) {
+      std::ifstream tf(prefix + "_tallies.dat");
+      if (tf.is_open()) {
+        std::string tag;
+        int fSpec = 0, fNum = 0;
+        if ((tf >> tag >> fSpec >> fNum) && tag == "FLEKS_TALLIES_V1" &&
+            fSpec == nSpecies && fNum == kNum) {
+          bool ok = true;
+          for (size_t idx = 0; idx < tallyBuf.size(); ++idx) {
+            if (!(tf >> tallyBuf[idx])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok)
+            loaded = 1;
+        }
+      }
+    }
+    ParallelDescriptor::Bcast(&loaded, 1,
+                              ParallelDescriptor::IOProcessorNumber());
+    if (loaded == 1) {
+      for (int i = 0; i < nSpecies && i < static_cast<int>(parts.size()); ++i) {
+        parts[i]->set_restart_tallies(
+            ParallelDescriptor::IOProcessor()
+                ? &tallyBuf[static_cast<size_t>(i) * kNum]
+                : nullptr);
+      }
+    }
+  }
 
   if (grid.use_body() && grid.bodyParticleBC == ParticleBC::ambipolar) {
     read_restart_mf(grid.bodyNetCharge, prefix + "_bodyNetCharge", true, true);

@@ -150,53 +150,114 @@ def _schmidt_rnm(n_max):
     return build
 
 
-def crustal_b0(coeffs, x, y, z=0.0, r_planet=R_PLANET):
+def _geo_from_sim(meridian_geo_deg, rot_axis_theta_deg, rot_axis_phi_deg):
+    """Exact port of SWMF CON_axes.f90 GeoGse_DD (simulation/MSO -> GEO)."""
+    th = math.radians(rot_axis_theta_deg)
+    ph = math.radians(rot_axis_phi_deg)
+    mer = math.radians(meridian_geo_deg)
+    ct, st = math.cos(th), math.sin(th)
+    cp, sp = math.cos(ph), math.sin(ph)
+    gse_gei = (
+        (-sp, -cp * ct, cp * st),
+        (cp, -sp * ct, sp * st),
+        (0.0, st, ct),
+    )
+    sx, sy = gse_gei[0][0], gse_gei[0][1]
+    lon_subsolar = 0.0 if (abs(sx) < 1e-15 and abs(sy) < 1e-15) else math.atan2(sy, sx)
+    ang = lon_subsolar - mer
+    ca, sa = math.cos(ang), math.sin(ang)
+    gei_geo = (
+        (ca, -sa, 0.0),
+        (sa, ca, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+    geo_from_sim = [[0.0] * 3 for _ in range(3)]
+    for i in range(3):
+        for j in range(3):
+            geo_from_sim[j][i] = sum(gse_gei[i][k] * gei_geo[k][j] for k in range(3))
+    return geo_from_sim
+
+
+def crustal_b0(coeffs, x, y, z=0.0, r_planet=R_PLANET,
+               meridian_geo_deg=0.0, rot_axis_theta_deg=0.0,
+               rot_axis_phi_deg=0.0, r_ref=None):
     """Independent evaluation of the crustal field in nT.
 
     *coeffs* is {(n, m): (g, h)} with the reference radius folded in (a = 1),
     exactly the convention of the BATSRUS files and of the test data. The
-    amplitude uses max(r, r_planet), the direction the true position.
+    amplitude uses max(r, r_ref), the direction the true position.
     """
     n_max = max(n for n, _ in coeffs) + 1
-    r = math.sqrt(x * x + y * y + z * z)
+    r_ref_eff = r_planet if r_ref is None else r_ref
+    use_rot = (meridian_geo_deg != 0.0 or rot_axis_theta_deg != 0.0
+               or rot_axis_phi_deg != 0.0)
+    if use_rot:
+        m = _geo_from_sim(meridian_geo_deg, rot_axis_theta_deg, rot_axis_phi_deg)
+        xg = m[0][0] * x + m[0][1] * y + m[0][2] * z
+        yg = m[1][0] * x + m[1][1] * y + m[1][2] * z
+        zg = m[2][0] * x + m[2][1] * y + m[2][2] * z
+    else:
+        xg, yg, zg = x, y, z
+
+    r = math.sqrt(xg * xg + yg * yg + zg * zg)
     if r <= 0.0:
         return (0.0, 0.0, 0.0)
-    ct = z / r
+    ct = zg / r
     st = math.sqrt(max(0.0, 1.0 - ct * ct))
-    ph = math.atan2(y, x)
 
-    build = _schmidt_rnm(n_max + 2)
-    rn = build(ct, st)
-
-    # Amplitude radius clamped to the planet; angles use the true position.
-    arr = 1.0 / max(r, r_planet)
+    # Amplitude radius clamped to r_ref; angles use the true position.
+    arr = r_ref_eff / max(r, r_ref_eff)
     aorn = [1.0]
     for n in range(1, n_max + 3):
         aorn.append(arr * aorn[-1])
 
-    br = bth = bph = 0.0
-    for (n, m), (g, h) in coeffs.items():
-        if n >= n_max or m > n:
-            continue
-        cd = g * math.cos(m * ph) + h * math.sin(m * ph)
-        if m == 0:
-            drnm = -math.sqrt((n + 1.0) * n / 2.0) * rn[n][m + 1]
-        elif st <= 1.0e-6:
-            drnm = -math.sqrt((n + m + 1.0) * (n - m)) * rn[n][m + 1]
-        else:
-            drnm = (m * ct * rn[n][m] / st -
-                    math.sqrt((n + m + 1.0) * (n - m)) * rn[n][m + 1])
-        br += (n + 1) * aorn[n + 2] * rn[n][m] * cd
-        bth -= aorn[n + 2] * drnm * cd
-        if st > 1.0e-6:
-            bph -= aorn[n + 2] * rn[n][m] * m / st * \
-                (-g * math.sin(m * ph) + h * math.cos(m * ph))
+    if st <= 1.0e-6:
+        z_sign = 1.0 if ct >= 0.0 else -1.0
+        bx_g = by_g = bz_g = 0.0
+        for (n, mm), (g, h) in coeffs.items():
+            if n >= n_max:
+                continue
+            if mm == 0:
+                s0 = 1.0 if (z_sign > 0.0 or n % 2 == 0) else -1.0
+                bz_g += (n + 1) * aorn[n + 2] * s0 * g * z_sign
+            elif mm == 1:
+                s1 = 1.0 if (z_sign > 0.0 or n % 2 == 1) else -1.0
+                lim1 = s1 * math.sqrt(0.5 * n * (n + 1.0))
+                bx_g -= aorn[n + 2] * lim1 * g
+                by_g -= aorn[n + 2] * lim1 * h
+    else:
+        ph = math.atan2(yg, xg)
+        build = _schmidt_rnm(n_max + 2)
+        rn = build(ct, st)
 
-    cp = math.cos(ph)
-    sp = math.sin(ph)
-    return (br * st * cp + bth * ct * cp - bph * sp,
-            br * st * sp + bth * ct * sp + bph * cp,
-            br * ct - bth * st)
+        br = bth = bph = 0.0
+        for (n, mm), (g, h) in coeffs.items():
+            if n >= n_max or mm > n:
+                continue
+            cd = g * math.cos(mm * ph) + h * math.sin(mm * ph)
+            if mm == 0:
+                drnm = -math.sqrt((n + 1.0) * n / 2.0) * rn[n][mm + 1]
+            else:
+                drnm = (mm * ct * rn[n][mm] / st -
+                        math.sqrt((n + mm + 1.0) * (n - mm)) * rn[n][mm + 1])
+            br += (n + 1) * aorn[n + 2] * rn[n][mm] * cd
+            bth -= aorn[n + 2] * drnm * cd
+            bph -= aorn[n + 2] * rn[n][mm] * mm / st * \
+                (-g * math.sin(mm * ph) + h * math.cos(mm * ph))
+
+        cp = math.cos(ph)
+        sp = math.sin(ph)
+        bx_g = br * st * cp + bth * ct * cp - bph * sp
+        by_g = br * st * sp + bth * ct * sp + bph * cp
+        bz_g = br * ct - bth * st
+
+    if use_rot:
+        return (
+            m[0][0] * bx_g + m[1][0] * by_g + m[2][0] * bz_g,
+            m[0][1] * bx_g + m[1][1] * by_g + m[2][1] * bz_g,
+            m[0][2] * bx_g + m[1][2] * by_g + m[2][2] * bz_g,
+        )
+    return (bx_g, by_g, bz_g)
 
 
 # The coefficients of crustal_nm2.txt (nMax = 3). Only degrees with m <= n-1
@@ -225,7 +286,8 @@ def _columns(vidx, rows):
 
 
 def _xyz(cols, i):
-    x, y = cols["X"][i], cols["Y"][i]
+    x = cols["X"][i] if cols["X"] is not None else 0.0
+    y = cols["Y"][i] if cols["Y"] is not None else 0.0
     z = cols["Z"][i] if cols["Z"] is not None else 0.0
     return x, y, z
 
@@ -400,7 +462,9 @@ def validate_plot(test_name):
                        f"nT > {TOTAL_TOL:g} * {b0max:.3e} nT)")
 
     if test_name in ("intrinsic_field_crustal", "intrinsic_field_crustal_nm2",
-                     "intrinsic_field_crustal_nm2_signed"):
+                     "intrinsic_field_crustal_nm2_signed",
+                     "intrinsic_field_crustal_rotated",
+                     "intrinsic_field_crustal_pole"):
         return _check_crustal(cols, rows, test_name)
     if test_name == "intrinsic_field_dipole_crustal":
         return _check_superposition(cols, rows)
@@ -733,6 +797,46 @@ def _check_crustal(cols, rows, test_name):
                                f"{worst_bth:.3e})")
         return True, ("Passed (axial-dipole crustal field, interior and "
                       "exterior, clamped amplitude radius)")
+
+    if test_name == "intrinsic_field_crustal_rotated":
+        # BATSRUS-consistent 3D orientation + distinct rRef = 0.95 rPlanet.
+        return _compare_regions(
+            cols, rows,
+            lambda x, y, z: crustal_b0(
+                CRUSTAL_NM2, x, y, z,
+                meridian_geo_deg=180.0,
+                rot_axis_theta_deg=25.19,
+                rot_axis_phi_deg=135.0,
+                r_ref=0.95,
+            ),
+            CRUSTAL_TOL, "rotated crustal field")
+
+    if test_name == "intrinsic_field_crustal_pole":
+        # y=0 slice with meridianGeo = 180 deg and rotAxisTheta = 0 deg:
+        # verifies both meridian rotation and exact nonzero m=1 polar limits
+        # at (0, 0, +/-1).
+        def ref_pole(x, y, z):
+            return crustal_b0(CRUSTAL_NM2, x, y, z, meridian_geo_deg=180.0)
+
+        ok, msg = _compare_regions(
+            cols, rows, ref_pole, 1e-7, "polar crustal field")
+        if not ok:
+            return False, msg
+        n_poles = 0
+        for i, _ in enumerate(rows):
+            x, y, z = _xyz(cols, i)
+            if abs(x) < 1e-6 and abs(y) < 1e-6 and abs(abs(z) - 1.0) < 1e-6:
+                sim = _field(cols, "B0", i)
+                ban = ref_pole(x, y, z)
+                horiz = math.hypot(sim[0], sim[1])
+                err = _mag(tuple(sim[k] - ban[k] for k in range(3))) / max(_mag(ban), 1e-12)
+                if horiz < 1.0 or err > 1e-7:
+                    return False, (f"Polar m=1 limit failed at ({x},{y},{z}): "
+                                   f"sim={sim}, ref={ban}, rel={err:.3e}")
+                n_poles += 1
+        if n_poles < 2:
+            return False, f"Expected >=2 geographic pole nodes on y=0 slice, found {n_poles}"
+        return True, f"{msg}; {n_poles} polar nodes verified nonzero"
 
     # General case: compare with the independent Python evaluation, which
     # clamps the amplitude radius like the code; interior and exterior apart.

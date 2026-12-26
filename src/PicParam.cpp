@@ -176,6 +176,7 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     // Static crustal field from a BATSRUS spherical harmonic coefficient file.
     std::string fileName;
     int nMax = 0;
+    Real meridianGeo = 0.0, rotAxisTheta = 0.0, rotAxisPhi = 0.0, rRef = -1.0;
     param.read_var("fileName", fileName);
     param.read_var("nMax", nMax);
 
@@ -184,12 +185,31 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
             "harmonic degrees, i.e. the BATSRUS NNm), got " +
             std::to_string(nMax) + ".");
 
+    bool progress = true;
+    while (progress) {
+      progress = false;
+      if (param.read_optional("meridianGeo", meridianGeo) ||
+          param.read_optional("MeridianGeo", meridianGeo))
+        progress = true;
+      if (param.read_optional("rotAxisTheta", rotAxisTheta) ||
+          param.read_optional("RotAxisTheta", rotAxisTheta))
+        progress = true;
+      if (param.read_optional("rotAxisPhi", rotAxisPhi) ||
+          param.read_optional("RotAxisPhi", rotAxisPhi))
+        progress = true;
+      if (param.read_optional("rRef", rRef))
+        progress = true;
+    }
+
     if (intrinsicB_ == nullptr)
       intrinsicB_ = std::make_unique<IntrinsicBField>();
-    intrinsicB_->read_crustal(fileName, nMax);
+    intrinsicB_->read_crustal(fileName, nMax, meridianGeo, rotAxisTheta,
+                              rotAxisPhi, rRef);
 
     Print() << "  intrinsic field: crustal, file = " << fileName
-            << ", nMax = " << nMax << "\n";
+            << ", nMax = " << nMax << ", meridianGeo = " << meridianGeo
+            << " [deg], rotAxis = (" << rotAxisTheta << ", " << rotAxisPhi
+            << ") [deg], rRef = " << rRef << " [m, <0 = from #PLANETRADIUS]\n";
   } else if (command == "#COIL") {
     if (intrinsicB_ == nullptr)
       intrinsicB_ = std::make_unique<IntrinsicBField>();

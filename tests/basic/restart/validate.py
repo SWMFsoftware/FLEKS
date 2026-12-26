@@ -228,6 +228,15 @@ def _check_restart_out(restart_out_dir, test_name):
     if not os.path.isfile(part_hdr):
         return f"Missing particle checkpoint header {part_hdr}"
 
+    tallies_file = os.path.join(restart_out_dir, "FLEKS1_tallies.dat")
+    if not os.path.isfile(tallies_file):
+        return f"Missing restart tally file {tallies_file}"
+
+    if test_name and "body" in test_name.lower():
+        bnc_matches = glob.glob(os.path.join(restart_out_dir, "FLEKS1_bodyNetCharge*_H"))
+        if not bnc_matches:
+            return f"Missing MultiFab header matching FLEKS1_bodyNetCharge*_H in {restart_out_dir}"
+
     return None
 
 
@@ -383,6 +392,7 @@ def validate_log(pic_diags=None, test_name=None):
             )
 
         max_log_err = 0.0
+        checked_tallies = 0
         for rrow in rst_rows:
             cyc = rrow["cycle"]
             if cyc not in ref_by_cycle:
@@ -403,6 +413,22 @@ def validate_log(pic_diags=None, test_name=None):
                         f"restart={rrow[key]:.15e}, uninterrupted={urow[key]:.15e} "
                         f"(rel_err={err_val:.2e})",
                     )
+            for key in rrow:
+                if key not in urow:
+                    continue
+                if (key in ("nBodyAbsorb", "qBodyAbsorb", "mBodyAbsorb",
+                            "nBodyInject", "mBodyInject")
+                        or key.startswith(("mIn_", "mOut_", "qBodyS"))):
+                    err_val = _max_rel_err(rrow[key], urow[key])
+                    max_log_err = max(max_log_err, err_val)
+                    checked_tallies += 1
+                    if not _rel_close(rrow[key], urow[key]):
+                        return (
+                            False,
+                            f"Tally mismatch at cycle {cyc} {key}: "
+                            f"restart={rrow[key]:.15e}, uninterrupted={urow[key]:.15e} "
+                            f"(rel_err={err_val:.2e})",
+                        )
 
         try:
             _, rst_plot = _find_cycle10_out(plots_dir)
@@ -445,8 +471,9 @@ def validate_log(pic_diags=None, test_name=None):
 
         return (
             True,
-            f"Passed (cycles {overlap_cycles[0]}..{overlap_cycles[-1]} log energies match "
-            f"uninterrupted run, nprocs={nprocs}, max rel diff={max_log_err:.2e})",
+            f"Passed (cycles {overlap_cycles[0]}..{overlap_cycles[-1]} log energies "
+            f"and {checked_tallies} tally checks match uninterrupted run, "
+            f"nprocs={nprocs}, max rel diff={max_log_err:.2e})",
         )
     finally:
         with open(param_path, "w") as f:
