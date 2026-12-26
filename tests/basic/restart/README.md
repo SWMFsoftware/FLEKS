@@ -13,6 +13,7 @@ The decks with electrons and ions start charge neutral (equal number densities):
 | Six-moment fluid | `PARAM.in.momentfluid6` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, mean pressure and anisotropy |
 | Mixed species | `PARAM.in.momentfluid_mixed` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, electron particles and a five-moment ion fluid |
 | PIC region | `PARAM.in.momentfluid_region` | `#FIELDSOLVER implicit` + `#PICREGION` | Nodal `E`/`B`, cell-centered `B`, fluids outside and particles inside the region, balance of the exchange. A restart without `#PICREGION`, or without both `#PICREGION` and `#MOMENTFLUID`, must stop |
+| Moving PIC region | `PARAM.in.momentfluid_region_move` | `#FIELDSOLVER implicit` + `#PICREGION` + `#DYNAMICREGION` | The same, and the map of the region (`FLEKS1_picRegion.txt`). The region changes before and after the checkpoint. A restart without `#DYNAMICREGION` must stop as well |
 
 ## Validation Protocol
 

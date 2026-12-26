@@ -28,9 +28,10 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.region` | Flow along B through a fixed PIC region (`#PICREGION`) with a reentrant corner, five-moment electrons and ten-moment ions outside | See below |
 | `PARAM.in.region_cross` | Drift across B through a PIC region at the periodic boundaries, ten-moment electrons and six-moment ions outside | See below |
 | `PARAM.in.region_edge` | Magnetized plasma at rest along the straight edges of two PIC regions, 25 particles per cell, Debye length of one cell, ten moments | The density of each species at the edges stays within 11% of the density three cells away, so the noise of the particles does not empty the cells there |
+| `PARAM.in.region_move` | Drift across B while the PIC region moves through the plasma and the periodic boundaries, and its two parts merge and split (`#DYNAMICREGION`), ten-moment electrons and six-moment ions outside | See below |
 | `PARAM.in.region3d` | Flow along B through a box in 12 x 12 x 12 cells, only in 3D | See below |
 
-The decks `region`, `region_cross` and `region3d` check that the energy changes by less
+The decks `region`, `region_cross`, `region_move` and `region3d` check that the energy changes by less
 than 1e-9 of the plasma energy, and that the number of particles matches the region at the start and stays
 within -2% and +10%. Gauss's law must hold to 1% of the charge of a species where the
 particles reach, and to 1e-9 in the fluid beyond. The density and velocity of the uniform
@@ -41,6 +42,13 @@ moments and `p_perp = 4 p_par` must give this ratio in the output up to the edge
 Another one on two processes has the region in the lower half of the domain only. Both
 processes must get about half of the particles and half of the cells.
 
+In `region_move`, more than 500 cells must change in each direction. The conversion may
+change the electron density of a cell by up to 30%, and the charge of a part of the region
+must match Gauss's law to 1e-12. Reruns have a region without cells, which must have no
+particles, and a region with all cells, which must give the energies of full PIC to 1e-10.
+Bad input must stop the run. A rerun of `region3d` moves its region in all three directions
+and checks mass, energy and charge to 1e-9.
+
 Every case checks that total energy and the mass of each species are conserved
 and, without a PIC region, that a fluid species has no particles. NaN in a log or plot, a missing plot and a
 rerun with an unexpected exit code fail the test. The frequency is fitted to the energy of the
@@ -48,7 +56,8 @@ ambipolar electric field (`alfven6`: the magnetic field) in the log, which varie
 with twice the wave frequency.
 
 The restart of the fluid state is tested by `PARAM.in.momentfluid`,
-`PARAM.in.momentfluid6`, `PARAM.in.momentfluid_mixed` and `PARAM.in.momentfluid_region` in `tests/basic/restart/`.
+`PARAM.in.momentfluid6`, `PARAM.in.momentfluid_mixed`, `PARAM.in.momentfluid_region` and
+`PARAM.in.momentfluid_region_move` in `tests/basic/restart/`.
 
 ## Run
 

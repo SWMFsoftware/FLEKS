@@ -53,8 +53,8 @@ PARTICLES = {
 # Ghost cells of the fluids in the restart files.
 N_GHOST = 2
 
-# Decks with a fixed PIC region.
-REGIONS = ("region", "region_cross", "region3d")
+# Decks with a PIC region.
+REGIONS = ("region", "region_cross", "region_move", "region3d")
 
 
 class CheckError(Exception):
@@ -164,7 +164,8 @@ def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None, restart=
                 rows = [dict(zip(names, map(float, line.split()))) for line in f]
         if (run.returncode != 0) != must_stop:
             raise CheckError(f"The run with {changes} has exit code {run.returncode}")
-        if not rows:
+        # A run that stops because of its input has no log.
+        if not rows and not must_stop:
             raise CheckError(f"The run with {changes} has no log")
         _check_finite(rows, f"The log of the run with {changes}")
         if read:
@@ -666,8 +667,48 @@ def _in_region(deck, *point):
     return inside
 
 
+def _grid(deck):
+    """Number of cells, low corner and cell size in every direction."""
+    grid = []
+    for d in "XYZ":
+        n = int(re.search(rf"^(\d+)\s+nCell{d}", deck, re.M)[1])
+        low, high = (
+            float(re.search(rf"^(\S+)\s+{d.lower()}{end}", deck, re.M)[1])
+            for end in ("Min", "Max")
+        )
+        grid.append((n, low, (high - low) / n))
+    return grid
+
+
+def _pic_cells(deck, step=0):
+    """True for the cells with particles after a step. Indices x, y, z."""
+    grid = _grid(deck)
+    move = re.search(r"^#DYNAMICREGION\nT.*\n" + r"(\S+).*\n" * 5, deck, re.M)
+    time, speed = 0.0, [0.0] * 3
+    if move:
+        # The region changes at the start of a step.
+        n_block, dn = int(move[1]), int(move[2])
+        dt = float(re.search(r"^(\S+)\s+dt\n", deck, re.M)[1])
+        time = max(step // dn * dn - 1, 0) * dt
+        # From km/s to the unit of 100 km/s.
+        speed = [float(v) / 100.0 for v in move.groups()[2:]]
+    axes = []
+    for (n, low, dx), v in zip(grid, speed):
+        x = low + (dx * (np.arange(n) + 0.5) - v * time) % (n * dx)
+        axes.append(x if n > 1 else np.zeros(1))
+    cells = _in_region(deck, *np.meshgrid(*axes, indexing="ij"))
+    if move:
+        # Whole blocks with at least one cell in the boxes.
+        for axis, (n, _, _) in enumerate(grid):
+            if n > 1:
+                parts = np.split(cells, n // n_block, axis)
+                parts = [p.any(axis, keepdims=True) for p in parts]
+                cells = np.concatenate(parts, axis).repeat(n_block, axis)
+    return cells
+
+
 def _check_region(rows, text):
-    """Fixed PIC region: conservation, Gauss's law and the state of the plasma."""
+    """PIC region: conservation, Gauss's law and the state of the plasma."""
     with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
         deck = f.read()
     first, last = rows[0], rows[-1]
@@ -678,43 +719,50 @@ def _check_region(rows, text):
 
     # Particles fill the region at the start and stay there. New ones have the
     # weight of the old ones.
-    low, n_cell = {}, {}
-    for d in "XYZ":
-        n_cell[d] = _deck_values(f"nCell{d}")[0]
-        low[d] = float(re.search(rf"^(\S+)\s+{d.lower()}Min", deck, re.M)[1])
-    flat = n_cell["Z"] == 1
-    dx = 0.5
-    axes = [low[d] + dx * (np.arange(n_cell[d]) + 0.5) for d in "XYZ"]
-    if flat:
-        axes[2] = np.zeros(1)
-    n_start = 100 * int(_in_region(deck, *np.meshgrid(*axes)).sum())
+    grid = _grid(deck)
+    flat = grid[2][0] == 1
+    n_start, n_end = (
+        100 * int(_pic_cells(deck, int(r["cycle"])).sum()) for r in (first, last)
+    )
     counts = [(r["nPart0"], r["nPart1"]) for r in (first, last)]
     if counts[0] != (n_start, n_start) or any(
-        not 0.98 < n / n_start < 1.1 for n in counts[1]
+        not 0.98 < n / n_end < 1.1 for n in counts[1]
     ):
-        return False, f"{counts} particles instead of {n_start} per species"
+        return False, f"{counts} particles, not {n_start} and {n_end} per species"
+
+    # The cells around the nodes of a plot, which has the plane z = 0.
+    plots = _read_plots()
+    index = [
+        np.rint((plots[0][name] - low) / dx).astype(int)
+        for name, (_, low, dx) in zip("xy", grid)
+    ]
+
+    def around(step, shifts):
+        """PIC cells next to the nodes. Shift 0 is the cell above the node."""
+        cells = _pic_cells(deck, step)[:, :, grid[2][0] // 2]
+        return [
+            cells[(index[0] + i) % grid[0][0], (index[1] + j) % grid[1][0]]
+            for i in shifts
+            for j in shifts
+        ]
 
     # Gauss's law. A particle has its charge in up to one cell around it. The
     # fluid conserves the charge beyond to roundoff.
-    plots = _read_plots()
-    x, y = plots[0]["x"] + dx / 2, plots[0]["y"] + dx / 2
-    size = n_cell["X"] * dx, n_cell["Y"] * dx
-    near = np.zeros(x.size, bool)
-    for i in (-1, 0, 1):
-        for j in (-1, 0, 1):
-            x1 = low["X"] + (x + i * dx - low["X"]) % size[0]
-            y1 = low["Y"] + (y + j * dx - low["Y"]) % size[1]
-            near |= _in_region(deck, x1, y1, 0 * x + dx / 2)
-    charge = first["Mpart1"] / (size[0] * size[1] * (1 if flat else size[0]))
-    error = [np.abs(p["divec"] / (4.0 * math.pi) - p["qc"]) / charge for p in plots[1:]]
-    in_pic = max(e[near].max() for e in error)
-    in_fluid = max(e[~near].max() for e in error)
+    volume = np.prod([n * dx for n, _, dx in grid[: 2 if flat else 3]])
+    charge = first["Mpart1"] / volume
+    dn = _deck_values("dn")[0]
+    in_pic = in_fluid = 0.0
+    for i, p in enumerate(plots[1:], 1):
+        near = np.any(around(i * dn, (-1, 0, 1)), axis=0)
+        error = np.abs(p["divec"] / (4.0 * math.pi) - p["qc"]) / charge
+        in_pic = max(in_pic, error[near].max())
+        in_fluid = max(in_fluid, error[~near].max())
     text += f", Gauss error {in_pic:.0e} (PIC) {in_fluid:.0e} (fluid)"
     if not (in_pic < 0.01 and in_fluid < 1e-9):
         return False, text
 
     # The uniform plasma keeps its state on both sides.
-    inside = _in_region(deck, plots[0]["x"], plots[0]["y"], 0 * x)
+    inside = np.all(around(int(last["cycle"]), (-1, 0)), axis=0)
     for name in ("rhos0", "rhos1", "uxs0", "uxs1", "ps0", "ps1"):
         start = plots[0][name].mean()
         ratio = [plots[-1][name][s].mean() / start for s in (inside, ~inside)]
@@ -744,6 +792,84 @@ def _check_region(rows, text):
         if not (len(rows) == len(again) and change < 1e-10):
             return False, text
     return True, text
+
+
+def _region_reports(text):
+    """Sums of the cells that entered and left the region, and the largest relative
+    changes of the electron density and errors of the charge of a part."""
+    found = re.findall(
+        r"(\d+) cells entered and (\d+) left, largest change of the electron "
+        r"density (\S+), charge error (\S+)",
+        text,
+    )
+    if not found:
+        raise CheckError("No report of a dynamic region")
+    entered, left, density, charge = np.array(found, float).T
+    return entered.sum(), left.sum(), density.max(), charge.max()
+
+
+def _check_region_move(text):
+    """Conversion of cells, the limits of the region, and input that must stop."""
+    entered, left, density, charge = _region_reports(_stdout())
+    text += (
+        f", {entered:.0f} cells entered and {left:.0f} left, electrons changed by up to "
+        f"{density:.2f}, charge error of a part {charge:.0e}"
+    )
+    if not (entered > 500 and left > 500 and density < 0.3 and charge < 1e-12):
+        return False, text
+
+    def boxes(edges):
+        """A deck with two equal boxes."""
+        lines = "".join(f"{e}\t\t{n}\n" for e, n in zip(edges, "abcdef"))
+        return lambda deck: re.sub(
+            r"(?m)^(#REGION\n.*\nbox.*\n)(?:\S+ .*\n){6}", rf"\g<1>{lines}", deck
+        )
+
+    # No cell has particles, and all have.
+    short = {"MaxIter": 10}
+    _, rows = _rerun(short, edit=boxes((50, 51, 50, 51, -9, 9)))
+    if rows[-1]["nParticles"] != 0:
+        return False, "Particles outside an empty region"
+    _, region = _rerun(short, edit=boxes((-9, 9, -9, 9, -9, 9)))
+
+    def full(deck):
+        for name in ("MOMENTFLUID", "PICREGION", "DYNAMICREGION"):
+            deck = re.sub(rf"(?ms)^#{name}\n.*?\n\n", "", deck)
+        return deck
+
+    _, rows = _rerun(short, edit=full)
+    change = max(
+        abs(a[k] - b[k]) / b["Epart"]
+        for a, b in zip(region, rows)
+        for k in ("Ee", "Eb", "Epart0", "Epart1")
+    )
+    text += f", {change:.0e} from full PIC if all cells are PIC"
+    if not (len(rows) == len(region) == 11 and change < 1e-10):
+        return False, text
+
+    for changes, edit, message in (
+        ({"nCellBlock": 5}, None, "must be a multiple of nCellBlock"),
+        ({"nParticle per cell in X": 5, "nParticle per cell in Y": 5}, None, "even number"),
+        ({}, lambda d: re.sub(r"#PICREGION\n.*\n", "", d), "needs #PICREGION"),
+    ):
+        out, _ = _rerun(changes, must_stop=True, edit=edit)
+        if message not in out:
+            return False, f"Bad input did not stop with '{message}'"
+    return True, text + ", bad input stops"
+
+
+def _check_region_move_3d(text):
+    """The region moves by 0.3 cells per step in all directions."""
+    move = "#DYNAMICREGION\nT\t\tuse\n3\t\tnCellBlock\n5\t\tdnCheck\n" + 3 * "30.0\t\tu\n"
+    out, rows = _rerun({}, edit=lambda deck: deck.replace("#STOP\n", move + "\n#STOP\n"))
+    entered, left, _, charge = _region_reports(out)
+    change = max(
+        max(abs(r["Etot"] - rows[0]["Etot"]) / rows[0]["Epart"] for r in rows),
+        max(abs(rows[-1][f"Mpart{s}"] / rows[0][f"Mpart{s}"] - 1.0) for s in (0, 1)),
+        charge,
+    )
+    text += f", {entered:.0f} cells entered a moving region, errors up to {change:.0e}"
+    return bool(entered > 500 and left > 500 and change < 1e-9), text
 
 
 def _check_region_split(text):
@@ -912,6 +1038,10 @@ def _validate(pic_diags, test_name):
             is_good, text = _check_region_six(text)
             if is_good:
                 is_good, text = _check_region_split(text)
+        elif is_good and case == "region_move":
+            is_good, text = _check_region_move(text)
+        elif is_good and case == "region3d":
+            is_good, text = _check_region_move_3d(text)
         return is_good, text
     if case != "region_edge" and last.get("nParticles", 0) != 0:
         return False, "Particles were created"

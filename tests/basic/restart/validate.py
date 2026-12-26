@@ -237,6 +237,10 @@ def _check_restart_out(restart_out_dir, test_name):
         for prefix in prefixes:
             if not glob.glob(os.path.join(restart_out_dir, f"{prefix}*_H")):
                 return f"Missing {prefix}*_H in {restart_out_dir}"
+        # The map of a region that changes.
+        region_map = os.path.join(restart_out_dir, "FLEKS1_picRegion.txt")
+        if os.path.isfile(region_map) != test_name.lower().endswith("region_move"):
+            return f"{region_map} exists for a fixed region or is missing"
         if not (is_mixed or is_region):
             return None
 
@@ -328,8 +332,8 @@ def _run_extra(param, restart_in=None):
         shutil.rmtree(path, ignore_errors=True)
 
 
-def _check_needs_commands(restart_param, restart_out, commands):
-    """A restart without these commands of the run must stop. None if it does."""
+def _check_needs_commands(restart_param, restart_out, commands, message):
+    """A restart without these commands must stop with a message. None if it does."""
     param = restart_param
     for command in commands:
         param, n = re.subn(rf"(?m)^{command}\n(?:(?!#).*\n)*", "", param)
@@ -337,7 +341,7 @@ def _check_needs_commands(restart_param, restart_out, commands):
             return f"The deck has no {command}"
     code, out, saved = _run_extra(param, restart_out)
     shutil.rmtree(saved)
-    if code == 0 or f"{commands[-1]} does not match" not in out:
+    if code == 0 or message not in out:
         return f"A restart without {commands} did not stop as expected"
     return None
 
@@ -472,8 +476,16 @@ def validate_log(pic_diags=None, test_name=None):
 
         if test_name and "region" in test_name.lower():
             # Without both commands the run would be full PIC and lose the fluid.
-            for commands in (("#PICREGION",), ("#PICREGION", "#MOMENTFLUID")):
-                err = _check_needs_commands(restart_param, restart_out, commands)
+            cases = [(["#PICREGION"], "#PICREGION")]
+            cases.append((["#PICREGION", "#MOMENTFLUID"], "#MOMENTFLUID"))
+            if test_name.lower().endswith("region_move"):
+                # The region would jump back to its first position.
+                cases = [(["#DYNAMICREGION"] + c, name) for c, name in cases]
+                cases.append((["#DYNAMICREGION"], "#PICREGION"))
+            for commands, name in cases:
+                err = _check_needs_commands(
+                    restart_param, restart_out, commands, f"{name} does not match"
+                )
                 if err is not None:
                     return False, err
 

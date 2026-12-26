@@ -1,0 +1,143 @@
+#DESCRIPTION
+Plasma that drifts across B while the PIC region moves through it by 0.3 cells per step
+and through the periodic boundaries. The gap of five cells between the two boxes holds a
+block of the region map in every other position, so two parts of the region merge and split
+again. The plasma is a fluid outside: ten-moment electrons and six-moment ions.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-8.0                    xMin
+8.0                     xMax
+-8.0                    yMin
+8.0                     yMax
+-0.5                    zMin
+0.5                     zMax
+
+#NCELL
+32                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+0.0                     closureK0
+T                       useDissipation
+10                      nMoment
+6                       nMoment
+1.0                     limiterRate
+
+#REGION
+low                     regionName
+box                     shape
+-6.0                    xMin
+-0.5                    xMax
+-4.0                    yMin
+4.0                     yMax
+-9.0                    zMin
+9.0                     zMax
+
+#REGION
+high                    regionName
+box                     shape
+2.01                    xMin
+6.0                     xMax
+-2.0                    yMin
+2.0                     yMax
+-9.0                    zMin
+9.0                     zMax
+
+#PICREGION
++low +high              regionStr
+
+#DYNAMICREGION
+T                       useDynamicRegion
+4                       nCellBlock
+5                       dnCheck
+30.0                    uxRegion [km/s]
+10.0                    uyRegion [km/s]
+0.0                     uzRegion [km/s]
+
+#PLASMA
+2                       nSpecies
+0.04                    mass
+-1.0                    charge
+1.0                     mass
+1.0                     charge
+
+T = 5e-4 in code units.
+#UNIFORMSTATE
+1.0                     rho [/cc]
+5.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+605.73                  T [K]
+1.0                     rho [/cc]
+5.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+605.73                  T [K]
+0.0                     bx [T]
+0.0                     by [T]
+1.67e-9                 bz [T]
+0.0                     ex [V/m]
+8.35e-6                 ey [V/m]
+0.0                     ez [V/m]
+
+#TIMESTEPPING
+T                       useFixedDt
+0.5                     dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#EFIELDSOLVER
+1e-8                    EFieldTol
+400                     EFieldIter
+
+#MONITOR
+10                      dnReport
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var real8 pic       plotString
+25                      dn
+-1.0                    dt
+1                       dx
+qc divEc rhoS0 rhoS1 uxS0 uxS1 pS0 pS1 varName
+
+#PARTICLES
+10                      nParticle per cell in X
+10                      nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#RESAMPLING
+F                       doReSampling
+
+#STOP
+100                     MaxIter
+-1.0                    TimeMax

@@ -21,3 +21,6 @@ description = "Restart regression test (electrons as particles, ions as a fluid)
 
 [cases.momentfluid_region]
 description = "Restart regression test (moment fluids with a fixed PIC region)."
+
+[cases.momentfluid_region_move]
+description = "Restart regression test (moment fluids with a moving PIC region)."
