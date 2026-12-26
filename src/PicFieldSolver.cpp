@@ -13,6 +13,264 @@
 
 using namespace amrex;
 
+namespace {
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+local_u_speed(const Array4<Real const>& arrU, int i, int j, int k) noexcept {
+  const Real ux = arrU(i, j, k, ix_);
+  const Real uy = arrU(i, j, k, iy_);
+  const Real uz = arrU(i, j, k, iz_);
+  return std::sqrt(ux * ux + uy * uy + uz * uz);
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
+local_chi_p(const Array4<RealMM const>& mmArr, int i, int j, int k, Real c0,
+            Real susceptScale) noexcept {
+#if (AMREX_SPACEDIM == 2)
+  constexpr int idx0 = 4 * 9;
+#else
+  constexpr int idx0 = 13 * 9;
+#endif
+  const Real* const M_I = &(mmArr(i, j, k)[idx0]);
+  const Real trM = (M_I[0] + M_I[4] + M_I[8]) / Real(3.0);
+  return amrex::max(Real(0.0), susceptScale * c0 * trM);
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void upwind_E_face_speeds(
+    const Array4<Real const>& arrCSpeed, int i, int j, int k, const int dii[3],
+    Real cMaxVal, Real upwindFloor, Real& ul, Real& ur) noexcept {
+  ul = cMaxVal;
+  ur = cMaxVal;
+  if (cMaxVal <= 0.0) {
+    const Real u0 = arrCSpeed(i, j, k);
+    ul = amrex::max(upwindFloor,
+                    Real(0.5) *
+                        (arrCSpeed(i - dii[0], j - dii[1], k - dii[2]) + u0));
+    ur = amrex::max(upwindFloor,
+                    Real(0.5) *
+                        (u0 + arrCSpeed(i + dii[0], j + dii[1], k + dii[2])));
+  }
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void apply_curl_upwind_increment(
+    const Array4<Real>& arrE, int i, int j, int k, int iDir, Real halfA,
+    const Real jump[nDim3]) noexcept {
+  if (iDir == ix_) {
+    arrE(i, j, k, iy_) -= halfA * jump[iz_];
+    arrE(i, j, k, iz_) += halfA * jump[iy_];
+  } else if (iDir == iy_) {
+    arrE(i, j, k, ix_) += halfA * jump[iz_];
+    arrE(i, j, k, iz_) -= halfA * jump[ix_];
+  } else {
+    arrE(i, j, k, ix_) -= halfA * jump[iy_];
+    arrE(i, j, k, iy_) += halfA * jump[ix_];
+  }
+}
+
+} // namespace
+
+//==========================================================
+void Pic::prepare_node_chi_p() {
+  if (finestLevel() <= 0 || !useCurlUpwindB || useHybridPIC || useExplicitPIC) {
+    return;
+  }
+
+  if (static_cast<int>(nodeChiP.size()) < n_lev_max()) {
+    nodeChiP.resize(n_lev_max());
+  }
+
+  const Real dt = tc->get_dt();
+  const Real c0 = fourPI * fsolver.theta * dt;
+  const Real susceptScale = (nDim > 2) ? Real(3.375) : Real(2.25);
+
+  for (int iLev = 0; iLev < n_lev(); ++iLev) {
+    if (nodeChiP[iLev].empty() ||
+        nodeChiP[iLev].boxArray() != node_box_array(iLev) ||
+        nodeChiP[iLev].DistributionMap() != DistributionMap(iLev)) {
+      distribute_FabArray(nodeChiP[iLev], node_box_array(iLev),
+                          DistributionMap(iLev), 1, get_n_ghost(), false, 0.0);
+    }
+    nodeChiP[iLev].setVal(0.0);
+
+    const bool hasMM =
+        (iLev < static_cast<int>(nodeMM.size())) && !nodeMM[iLev].empty();
+    for (MFIter mfi(nodeChiP[iLev]); mfi.isValid(); ++mfi) {
+      const Box& vbox = mfi.validbox();
+      const Array4<Real> chiArr = nodeChiP[iLev][mfi].array();
+      const Array4<RealMM const> mmArr =
+          hasMM ? nodeMM[iLev][mfi].const_array() : Array4<RealMM const>();
+      parallel_for_omp(vbox, [=] AMREX_GPU_DEVICE(int i, int j,
+                                                  int k) noexcept {
+        chiArr(i, j, k) =
+            hasMM ? local_chi_p(mmArr, i, j, k, c0, susceptScale) : Real(0.0);
+      });
+    }
+
+    nodeChiP[iLev].OverrideSync(Geom(iLev).periodicity());
+    nodeChiP[iLev].FillBoundary(Geom(iLev).periodicity());
+  }
+
+  // Under implicit1 (composite solver), particles deposit only on their own
+  // level, leaving interior covered coarse nodeMM zero and interface nodes
+  // split between coarse and fine halves. Fold fine-level susceptibility onto
+  // covered/interface coarse nodes (and back onto fine edge nodes) without
+  // modifying nodeMM. For the level-by-level solver, calc_mass_matrix_amr()
+  // already deposits fine particles onto covering coarse levels.
+  if (use_composite_solver()) {
+    for (int iLev = finestLevel() - 1; iLev >= 0; --iLev) {
+      sum_two_lev_interface_node(nodeChiP[iLev], nodeChiP[iLev + 1], 0, 1,
+                                 refRatio(iLev), Geom(iLev), Geom(iLev + 1),
+                                 node_status(iLev + 1));
+      nodeChiP[iLev].OverrideSync(Geom(iLev).periodicity());
+      nodeChiP[iLev].FillBoundary(Geom(iLev).periodicity());
+      nodeChiP[iLev + 1].OverrideSync(Geom(iLev + 1).periodicity());
+      nodeChiP[iLev + 1].FillBoundary(Geom(iLev + 1).periodicity());
+    }
+  }
+}
+
+//==========================================================
+void Pic::prepare_upwind_E_speed() {
+  if (!useUpwindE || cMaxE > 0.0 || finestLevel() <= 0 || !useCurlUpwindB ||
+      useHybridPIC || useExplicitPIC) {
+    return;
+  }
+
+  if (static_cast<int>(uUpwindE.size()) < n_lev_max()) {
+    uUpwindE.resize(n_lev_max());
+  }
+
+  const Real dt = tc->get_dt();
+
+  for (int iLev = 0; iLev < n_lev(); ++iLev) {
+    if (uUpwindE[iLev].empty() ||
+        uUpwindE[iLev].boxArray() != node_box_array(iLev) ||
+        uUpwindE[iLev].DistributionMap() != DistributionMap(iLev)) {
+      distribute_FabArray(uUpwindE[iLev], node_box_array(iLev),
+                          DistributionMap(iLev), 1, get_n_ghost(), false, 0.0);
+    }
+
+    Real maxInvDx = 0.0;
+    for (int d = 0; d < nDim; ++d) {
+      maxInvDx = std::max(maxInvDx, Geom(iLev).InvCellSize(d));
+    }
+    const Real cVacLev = Real(0.80) * std::min(Real(1.0), dt * maxInvDx);
+    const Real cStag =
+        Real(0.015) * std::min(Real(1.0), Real(1.0) / (dt * maxInvDx));
+    const bool hasChiP =
+        (iLev < static_cast<int>(nodeChiP.size())) && !nodeChiP[iLev].empty();
+
+    for (MFIter mfi(uUpwindE[iLev]); mfi.isValid(); ++mfi) {
+      const Box& fbox = mfi.fabbox();
+      const Box& vbox = mfi.validbox();
+      const Array4<Real> uArr = uUpwindE[iLev][mfi].array();
+      const Array4<Real const> arrU = uBg[iLev][mfi].const_array();
+
+      parallel_for_omp(fbox,
+                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                         uArr(i, j, k) = local_u_speed(arrU, i, j, k);
+                       });
+
+      const Array4<Real const> chiArr =
+          hasChiP ? nodeChiP[iLev][mfi].const_array() : Array4<Real const>();
+      parallel_for_omp(
+          vbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const Real chiP = hasChiP ? chiArr(i, j, k) : Real(0.0);
+            const Real cVac = cVacLev / (Real(1.0) + chiP);
+            uArr(i, j, k) = amrex::max(amrex::max(uArr(i, j, k), cVac), cStag);
+          });
+    }
+
+    uUpwindE[iLev].OverrideSync(Geom(iLev).periodicity());
+    uUpwindE[iLev].FillBoundary(Geom(iLev).periodicity());
+  }
+
+  for (int iLev = 0; iLev < n_lev(); ++iLev) {
+    if (iLev > 0) {
+      fill_fine_lev_bny_from_coarse(
+          uUpwindE[iLev - 1], uUpwindE[iLev], 0, 1, refRatio(iLev - 1),
+          Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+      uUpwindE[iLev].FillBoundary(Geom(iLev).periodicity());
+    }
+
+    const Box domNodes = amrex::surroundingNodes(Geom(iLev).Domain());
+    GpuArray<int, 3> domLo = { 0, 0, 0 };
+    GpuArray<int, 3> domHi = { 0, 0, 0 };
+    GpuArray<int, 3> isPer = { 1, 1, 1 };
+    for (int d = 0; d < nDim; ++d) {
+      domLo[d] = domNodes.smallEnd(d);
+      domHi[d] = domNodes.bigEnd(d);
+      isPer[d] = Geom(iLev).isPeriodic(d) ? 1 : 0;
+    }
+
+    for (MFIter mfi(uUpwindE[iLev]); mfi.isValid(); ++mfi) {
+      const Box& fbox = mfi.fabbox();
+      const Array4<Real> uArr = uUpwindE[iLev][mfi].array();
+      const Array4<int const> stArr = node_status(iLev)[mfi].const_array();
+      parallel_for_omp(
+          fbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            if (bit::is_domain_boundary(stArr(i, j, k))) {
+              const int ic =
+                  isPer[0] ? i : amrex::min(domHi[0], amrex::max(domLo[0], i));
+              const int jc =
+                  isPer[1] ? j : amrex::min(domHi[1], amrex::max(domLo[1], j));
+              const int kc =
+                  isPer[2] ? k : amrex::min(domHi[2], amrex::max(domLo[2], k));
+              uArr(i, j, k) = amrex::max(uArr(i, j, k), uArr(ic, jc, kc));
+            }
+          });
+    }
+
+    uUpwindE[iLev].FillBoundary(Geom(iLev).periodicity());
+  }
+}
+
+//==========================================================
+void Pic::prepare_curl_upwind_vac_speed() {
+  if (!useCurlUpwindB || !useUpwindB || fixedUpwindVel > 0.0 ||
+      finestLevel() <= 0 || useExplicitPIC || useHybridPIC) {
+    return;
+  }
+
+  if (static_cast<int>(aVacUpwindB.size()) < n_lev_max()) {
+    aVacUpwindB.resize(n_lev_max());
+  }
+
+  for (int iLev = 0; iLev < n_lev(); ++iLev) {
+    if (aVacUpwindB[iLev].empty() ||
+        aVacUpwindB[iLev].boxArray() != node_box_array(iLev) ||
+        aVacUpwindB[iLev].DistributionMap() != DistributionMap(iLev)) {
+      distribute_FabArray(aVacUpwindB[iLev], node_box_array(iLev),
+                          DistributionMap(iLev), 1, get_n_ghost(), false, 0.0);
+    }
+    aVacUpwindB[iLev].setVal(0.0);
+
+    const bool hasChiP =
+        (iLev < static_cast<int>(nodeChiP.size())) && !nodeChiP[iLev].empty();
+    for (MFIter mfi(aVacUpwindB[iLev]); mfi.isValid(); ++mfi) {
+      const Box& vbox = mfi.validbox();
+      const Array4<Real> aArr = aVacUpwindB[iLev][mfi].array();
+      const Array4<Real const> chiArr =
+          hasChiP ? nodeChiP[iLev][mfi].const_array() : Array4<Real const>();
+      parallel_for_omp(
+          vbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const Real chiP = hasChiP ? chiArr(i, j, k) : Real(0.0);
+            aArr(i, j, k) = Real(0.05) / (Real(1.0) + chiP * chiP);
+          });
+    }
+
+    aVacUpwindB[iLev].OverrideSync(Geom(iLev).periodicity());
+    aVacUpwindB[iLev].FillBoundary(Geom(iLev).periodicity());
+  }
+
+  for (int iLev = 1; iLev < n_lev(); ++iLev) {
+    fill_fine_lev_bny_from_coarse(
+        aVacUpwindB[iLev - 1], aVacUpwindB[iLev], 0, 1, refRatio(iLev - 1),
+        Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+    aVacUpwindB[iLev].FillBoundary(Geom(iLev).periodicity());
+  }
+}
+
 //==========================================================
 void Pic::update_E() {
   if (useExplicitPIC) {
@@ -88,6 +346,11 @@ void Pic::update_E_impl() {
 
   if (hasAbsorbBC_ && !isAbsorbCflWarned_)
     warn_absorb_cfl();
+
+  prepare_node_chi_p();
+  if (useUpwindE && cMaxE <= 0.0) {
+    prepare_upwind_E_speed();
+  }
 
   if (use_composite_solver()) {
     update_E_composite();
@@ -600,6 +863,11 @@ void Pic::add_upwind_E_matvec(const MultiFab& vecMF, MultiFab& matvecMF,
   const Real coe1 = -0.5 * fsolver.theta * tc->get_dt() / dx;
   const Real limThetaE = limiterThetaE;
   const Real cMaxVal = cMaxE;
+  const bool useUpwindSpeedField = (cMaxVal <= 0.0) &&
+                                   (iLev < static_cast<int>(uUpwindE.size())) &&
+                                   !uUpwindE[iLev].empty();
+  const Real upwindFloor =
+      (useUpwindB && fixedUpwindVel > 0.0) ? fixedUpwindVel : Real(0.0);
 
   for (MFIter mfi(vecMF); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
@@ -608,6 +876,9 @@ void Pic::add_upwind_E_matvec(const MultiFab& vecMF, MultiFab& matvecMF,
     const Array4<Real const> limitE = fsolver.useLaggedLimiter ? arrE0 : arrE;
     const Array4<Real> res = matvecMF[mfi].array();
     const Array4<Real const> arrU = uBg[iLev][mfi].const_array();
+    const Array4<Real const> arrCSpeed = useUpwindSpeedField
+                                             ? uUpwindE[iLev][mfi].const_array()
+                                             : Array4<Real const>();
 
     parallel_for_omp(
         box, vecMF.nComp(),
@@ -630,8 +901,10 @@ void Pic::add_upwind_E_matvec(const MultiFab& vecMF, MultiFab& matvecMF,
                 limitE(i, j, k, iVar));
 
             Real ur = cMaxVal, ul = cMaxVal;
-
-            if (cMaxVal <= 0) {
+            if (useUpwindSpeedField) {
+              upwind_E_face_speeds(arrCSpeed, i, j, k, dii, cMaxVal,
+                                   upwindFloor, ul, ur);
+            } else if (cMaxVal <= 0) {
               ul = fabs(0.5 *
                         (arrU(i - dii[ix_], j - dii[iy_], k - dii[iz_], iDir) +
                          arrU(i, j, k, iDir)));
@@ -963,6 +1236,11 @@ void Pic::build_E_preconditioner(MultiFab& invDiagMF, int iLev,
   const Real coeUpwind = useUpwindE ? (0.5 * dtTheta / dx0) : 0.0;
   const Real cMaxVal = cMaxE;
   const bool doUpwindE = useUpwindE;
+  const bool useUpwindSpeedField = doUpwindE && (cMaxVal <= 0.0) &&
+                                   (iLev < static_cast<int>(uUpwindE.size())) &&
+                                   !uUpwindE[iLev].empty();
+  const Real upwindFloor =
+      (useUpwindB && fixedUpwindVel > 0.0) ? fixedUpwindVel : Real(0.0);
 
   const bool skipAllBody = is_body_linetied() || is_body_ionosphere();
   const bool skipInterior = is_body_conducting();
@@ -976,6 +1254,9 @@ void Pic::build_E_preconditioner(MultiFab& invDiagMF, int iLev,
     const Array4<RealMM const> mmArr = nodeMM[iLev][mfi].const_array();
     const Array4<int const> statusArr = statusMF[mfi].const_array();
     const Array4<Real const> arrU = uBg[iLev][mfi].const_array();
+    const Array4<Real const> arrCSpeed = useUpwindSpeedField
+                                             ? uUpwindE[iLev][mfi].const_array()
+                                             : Array4<Real const>();
 
     parallel_for_omp(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
       const int st = statusArr(i, j, k);
@@ -1014,7 +1295,10 @@ void Pic::build_E_preconditioner(MultiFab& invDiagMF, int iLev,
           dii[iDir] = 1;
           Real ur = cMaxVal;
           Real ul = cMaxVal;
-          if (cMaxVal <= 0.0) {
+          if (useUpwindSpeedField) {
+            upwind_E_face_speeds(arrCSpeed, i, j, k, dii, cMaxVal, upwindFloor,
+                                 ul, ur);
+          } else if (cMaxVal <= 0.0) {
             ul =
                 std::abs(0.5 * (arrU(i - dii[0], j - dii[1], k - dii[2], iDir) +
                                 arrU(i, j, k, iDir)));
@@ -1397,6 +1681,9 @@ void Pic::update_B() {
   // nodeEth unmodified on coarse-fine interfaces.
   const bool doCurlUpwind = useCurlUpwindB && !useHybridPIC;
   if (doCurlUpwind) {
+    if (useUpwindB) {
+      prepare_curl_upwind_vac_speed();
+    }
     for (int iLev = 0; iLev < n_lev(); iLev++) {
       if (nodeEmf[iLev].empty()) {
         distribute_FabArray(nodeEmf[iLev], node_box_array(iLev),
@@ -1418,6 +1705,11 @@ void Pic::update_B() {
     }
     if (finestLevel() > 0) {
       fill_interface_and_ghost_emf_from_coarse(nodeEmf);
+      if (useUpwindB) {
+        for (int iLev = 1; iLev < n_lev(); ++iLev) {
+          add_ghost_curl_upwind_E(nodeEmf[iLev], iLev);
+        }
+      }
     }
   }
 
@@ -1442,10 +1734,17 @@ void Pic::update_B() {
     centerB[iLev].FillBoundary(Geom(iLev).periodicity());
   }
 
-  // Divergence-free relaxation of covered coarse B toward fine average
+  // Divergence-free relaxation of covered coarse B toward fine average.
+  // In semi-implicit full-PIC, weight covered cells by local plasma
+  // susceptibility chi_p: full two-way coupling (1.0) in dense plasma backed
+  // off smoothly to 0.02 in evacuated wakes (chi_p << 1) where coarse-fine
+  // vacuum dispersion mismatch would otherwise drive a covered-B <-> coarse-EMF
+  // ghost feedback loop.
   if ((useHybridPIC || useCurlUpwindB) && finestLevel() > 0) {
+    constexpr Real covRelaxWeight = 1.0;
+    const Real vacRelaxWeight = useHybridPIC ? Real(-1.0) : Real(0.02);
     for (int iLev = finestLevel() - 1; iLev >= 0; iLev--) {
-      relax_covered_B_to_fine(iLev);
+      relax_covered_B_to_fine(iLev, covRelaxWeight, vacRelaxWeight);
     }
   } else if (projectDownEmFields && finestLevel() > 0) {
     for (int iLev = finestLevel(); iLev > 0; iLev--) {
@@ -1608,12 +1907,19 @@ void Pic::add_curl_upwind_E(MultiFab& nodeEmfLev, int iLev) {
   const Real fixedSpeedUp = fixedUpwindVel;
   const Real dt = tc->get_dt();
   const bool isFake2D = is_fake_2d();
+  const bool useVacFloor = (fixedSpeedUp <= 0.0) && (finestLevel() > 0) &&
+                           !useExplicitPIC && !useHybridPIC &&
+                           (iLev < static_cast<int>(aVacUpwindB.size())) &&
+                           !aVacUpwindB[iLev].empty();
 
   for (MFIter mfi(nodeEmfLev); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrE = nodeEmfLev[mfi].array();
     const Array4<Real const>& arrBin = centerB[iLev][mfi].const_array();
     const Array4<Real const>& arrU = uBg[iLev][mfi].const_array();
+    const Array4<Real const> aVacArr =
+        useVacFloor ? aVacUpwindB[iLev][mfi].const_array()
+                    : Array4<Real const>();
 
     FArrayBox faceJump[nDim3];
     Array4<Real const> arrFace[nDim3];
@@ -1696,22 +2002,118 @@ void Pic::add_curl_upwind_E(MultiFab& nodeEmfLev, int iLev) {
           a = fixedSpeedUp;
         } else {
           a = std::abs(arrU(i, j, k, iDir));
+          if (useVacFloor) {
+            a = amrex::max(a, aVacArr(i, j, k));
+          }
         }
 
         const Real maxA = 1.0 / (dt * invDxUp[iDir]);
         a = amrex::min(a, maxA);
         const Real halfA = 0.5 * a;
 
-        if (iDir == ix_) {
-          arrE(i, j, k, iy_) -= halfA * jump[iz_];
-          arrE(i, j, k, iz_) += halfA * jump[iy_];
-        } else if (iDir == iy_) {
-          arrE(i, j, k, ix_) += halfA * jump[iz_];
-          arrE(i, j, k, iz_) -= halfA * jump[ix_];
-        } else {
-          arrE(i, j, k, ix_) -= halfA * jump[iy_];
-          arrE(i, j, k, iy_) += halfA * jump[ix_];
+        apply_curl_upwind_increment(arrE, i, j, k, iDir, halfA, jump);
+      }
+    });
+  }
+}
+
+//==========================================================
+void Pic::add_ghost_curl_upwind_E(MultiFab& nodeEmfLev, int iLev) {
+  std::string nameFunc = "Pic::add_ghost_curl_upwind_E";
+  timing_func(nameFunc);
+
+  if (iLev <= 0 || !useUpwindB || !useCurlUpwindB)
+    return;
+
+  GpuArray<int, nDim3> upwindDir = { 0, 0, 0 };
+  GpuArray<Real, nDim3> invDxUp = { 0.0, 0.0, 0.0 };
+  for (int iDim = 0; iDim < nDim; ++iDim) {
+    upwindDir[iDim] = (Geom(iLev).Domain().length(iDim) > 1) ? 1 : 0;
+    invDxUp[iDim] = Geom(iLev).InvCellSize(iDim);
+  }
+
+  const Real fixedSpeedUp = fixedUpwindVel;
+  const Real dt = tc->get_dt();
+  const bool isFake2D = is_fake_2d();
+  const bool useVacFloor = (fixedSpeedUp <= 0.0) && (finestLevel() > 0) &&
+                           !useExplicitPIC && !useHybridPIC &&
+                           (iLev < static_cast<int>(aVacUpwindB.size())) &&
+                           !aVacUpwindB[iLev].empty();
+  const int nGrowB = centerB[iLev].nGrow();
+  const auto period = Geom(iLev).periodicity();
+
+  // Synchronize layer-1 evolved ghosts across fine boxes so corner/edge ghost
+  // stencils see identical magnetic field values across MPI ranks.
+  MultiFab bSync(boxArray(iLev), DistributionMap(iLev), nDim3, nGrowB);
+  MultiFab::Copy(bSync, centerB[iLev], 0, 0, nDim3, nGrowB);
+  if (nGrowB >= 1) {
+    bSync.ParallelCopy(centerB[iLev], 0, 0, nDim3, IntVect(1), IntVect(nGrowB),
+                       period);
+    MultiFab::Copy(bSync, centerB[iLev], 0, 0, nDim3, 0);
+  }
+  bSync.FillBoundary(period);
+
+  const auto& statusMF = node_status(iLev);
+  for (MFIter mfi(nodeEmfLev); mfi.isValid(); ++mfi) {
+    const Box& vbox = mfi.validbox();
+    const Box gbox =
+        amrex::grow(vbox, IntVect(AMREX_D_DECL(1, 1, isFake2D ? 0 : 1)));
+    const Array4<Real>& arrE = nodeEmfLev[mfi].array();
+    const Array4<Real const>& bArr = bSync[mfi].const_array();
+    const Array4<int const>& stArr = statusMF[mfi].const_array();
+    const Array4<Real const>& arrU = uBg[iLev][mfi].const_array();
+    const Array4<Real const> aVacArr =
+        useVacFloor ? aVacUpwindB[iLev][mfi].const_array()
+                    : Array4<Real const>();
+
+    parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      const int st = stArr(i, j, k);
+      if (!bit::is_lev_boundary(st) || bit::is_domain_boundary(st) ||
+          bit::is_body(st)) {
+        return;
+      }
+
+      Real jump[nDim3];
+      for (int iDir = 0; iDir < nDim; ++iDir) {
+        if (!upwindDir[iDir] || (iDir == iz_ && isFake2D))
+          continue;
+
+        const int t1 = (iDir == ix_) ? iy_ : ix_;
+        const int t2 = (iDir == iz_) ? iy_ : iz_;
+        const int o2Min = (nDim > 2 || t2 != iz_) ? -1 : 0;
+
+        for (int v = 0; v < nDim3; ++v)
+          jump[v] = 0.0;
+
+        int nCell = 0;
+        for (int o1 = -1; o1 <= 0; ++o1) {
+          for (int o2 = o2Min; o2 <= 0; ++o2) {
+            int cP[3] = { i, j, k };
+            cP[t1] += o1;
+            cP[t2] += o2;
+            int cM[3] = { cP[0], cP[1], cP[2] };
+            cM[iDir] -= 1;
+            for (int v = 0; v < nDim3; ++v) {
+              jump[v] +=
+                  bArr(cP[0], cP[1], cP[2], v) - bArr(cM[0], cM[1], cM[2], v);
+            }
+            ++nCell;
+          }
         }
+        const Real invN = Real(1.0) / nCell;
+        for (int v = 0; v < nDim3; ++v)
+          jump[v] *= invN;
+
+        Real a =
+            (fixedSpeedUp > 0.0) ? fixedSpeedUp : local_u_speed(arrU, i, j, k);
+        if (useVacFloor) {
+          a = amrex::max(a, aVacArr(i, j, k));
+        }
+        const Real maxA = Real(1.0) / (dt * invDxUp[iDir]);
+        a = amrex::min(a, maxA);
+        const Real halfA = Real(0.5) * a;
+
+        apply_curl_upwind_increment(arrE, i, j, k, iDir, halfA, jump);
       }
     });
   }

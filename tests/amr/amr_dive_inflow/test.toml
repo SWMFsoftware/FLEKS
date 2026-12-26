@@ -15,5 +15,15 @@ rtol = 1e-2
 count_rtol = 1e-2
 col_atol = { Ee = 1e-4, qBodyAbsorb = 5e-2 }
 
+[cases.comoving_b0_implicit1]
+description = "Non-periodic 3D implicit1 AMR inflow, single-solve div(E) with #BODY, and wake-interface stabilization"
+# With #DIPOLE 0.0, more plasma hits #BODY directly: qBodyAbsorb (~0.56) is a
+# partial cancellation of qBodyS0 (-8.35) + qBodyS1 (+8.91), so ~0.4%
+# cross-platform drift in |qBodyS0|+|qBodyS1| (~17.3) shifts qBodyAbsorb by
+# ~0.065 while both qBodyS0 and qBodyS1 stay well within rtol = 1e-2.
+rtol = 1e-2
+count_rtol = 1e-2
+col_atol = { Ee = 1e-4, qBodyAbsorb = 1.5e-1 }
+
 [cases.full]
 description = "Non-periodic semi-implicit PIC AMR inflow + div(E) boundary regression test."
