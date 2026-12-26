@@ -50,6 +50,9 @@ PARTICLES = {
 }
 
 
+# Ghost cells of the fluids in the restart files.
+N_GHOST = 2
+
 # Decks with a fixed PIC region.
 REGIONS = ("region", "region_cross", "region3d")
 
@@ -118,14 +121,14 @@ def _swap_species(deck):
     return "\n".join(lines) + "\n"
 
 
-def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None):
+def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None, restart=None):
     """Run the deck again with other parameter values {name: value}.
 
     The function edit can change the text of the deck further.
 
     Returns the output and the rows of the log. The run must finish, or stop
     with an error if must_stop is set. read(folder) can read the plots before the
-    folder is deleted.
+    folder is deleted. The run starts from the restart files in the folder restart.
     """
     if n_proc is None:
         n_proc = _n_proc()
@@ -133,6 +136,8 @@ def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None):
     shutil.rmtree(path, ignore_errors=True)
     for folder in ("plots", "restartOUT"):
         os.makedirs(os.path.join(path, "PC", folder))
+    if restart:
+        shutil.copytree(restart, os.path.join(path, "PC", "restartIN"))
     with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
         deck = f.read()
     for name, value in changes.items():
@@ -141,6 +146,8 @@ def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None):
             raise ValueError(f"{name} occurs {n} times in the deck")
     if edit:
         deck = edit(deck)
+    if restart:
+        deck = "#INCLUDE\nPC/restartIN/FLEKS1_restart.H\n\n" + deck
     with open(os.path.join(path, "PARAM.in"), "w") as f:
         f.write(deck)
     cmd = [os.path.realpath(os.path.join(RUN_DIR, "FLEKS.exe"))]
@@ -207,103 +214,185 @@ def _check_large_step(text):
     return True, text + ", stops only if a large step does not converge"
 
 
-def _read_fluid(folder, species):
-    """Cell values (rho, u, pressure) of a fluid in the restart files.
+def _fluid_boxes(folder, species, edit=None):
+    """Cells of a fluid in the restart files, one entry per box.
+
+    An entry holds the index arrays of the directions and the values (rho, u,
+    pressure), without ghost cells. edit(index, values) can change the values of
+    all cells, ghost cells included, in the files.
 
     The plots are on the nodes, where a wave that alternates from cell to cell
     does not appear.
     """
-    cells = []
+    boxes = []
     for path in glob.glob(os.path.join(folder, f"*_fluid{species}_lev_0_D_*")):
-        with open(path, "rb") as f:
+        with open(path, "r+b") as f:
             while head := f.readline().decode():
-                # FAB (format)((low) (high) (type)) number of components
-                low, high = re.search(r"\(\((\S+)\) \((\S+)\) \(\S+\)\) \d+$", head).groups()
+                # FAB ((8, (bits ...)), ...)((low) (high) (type)) number of components
+                real = f"<f{int(re.match(r'FAB ..8, .(\d+) ', head)[1]) // 8}"
+                low, high = re.search(
+                    r"\(\((\S+)\) \((\S+)\) \(\S+\)\) \d+$", head
+                ).groups()
                 low, high = (np.array(v.split(","), dtype=int) for v in (low, high))
-                n_var = int(head.split()[-1])
-                n_cell = int(np.prod(high - low + 1))
-                values = np.frombuffer(f.read(8 * n_var * n_cell), "<f8")
-                cells.append(values.reshape(n_var, n_cell))
-    if not cells:
+                size, n_var = tuple(high - low + 1), int(head.split()[-1])
+                start = f.tell()
+                n_byte = np.dtype(real).itemsize * n_var * int(np.prod(size))
+                values = np.frombuffer(f.read(n_byte), real)
+                values = values.reshape(size + (n_var,), order="F").copy()
+                if not (
+                    np.isfinite(values).all() and (values[..., [0, 4]] > 0.0).all()
+                ):
+                    raise CheckError(
+                        f"Bad values in the restart files of fluid {species}"
+                    )
+                index = np.indices(size) + low.reshape(-1, *[1] * len(size))
+                if edit:
+                    edit(index, values)
+                    f.seek(start)
+                    f.write(values.tobytes(order="F"))
+                inside = (slice(N_GHOST, -N_GHOST),) * len(size)
+                boxes.append((index[(slice(None), *inside)], values[inside]))
+    if not boxes:
         raise CheckError(f"No restart file of fluid {species}")
-    return np.concatenate(cells, axis=1)
+    return boxes
+
+
+def _five_moments(deck):
+    """Five moments for both species of the pair plasma: their currents cancel."""
+    return re.sub(r"(?m)^10( +nMoment)", r"5\1", deck)
+
+
+def _restart_out(plots):
+    return os.path.join(os.path.dirname(plots), "restartOUT")
+
+
+def _save_restart(deck, n_step):
+    save = f"#SAVERESTART\nT\t\tdoSave\n{n_step}\t\tdn\n-1\t\tdt\n\n"
+    return deck.replace("#STOP", save + "#STOP")
+
+
+# Sound speed, cell size, and small square and cube domains of PARAM.in.pair.
+PAIR_SOUND, PAIR_DX = math.sqrt(5.0 / 3.0 * 5e-4), 0.5
+SQUARE = {"nCellX": 16, "xMin": -4.0, "xMax": 4.0, "maxBlockSizeX": 8}
+SQUARE.update({"nCellY": 16, "yMin": -4.0, "yMax": 4.0, "maxBlockSizeY": 8})
+# In a 2D program the third direction has no effect.
+CUBE = {**SQUARE, "nCellX": 8, "xMin": -2.0, "xMax": 2.0}
+CUBE.update({"nCellY": 8, "yMin": -2.0, "yMax": 2.0})
+CUBE.update({"nCellZ": 8, "zMin": -2.0, "zMax": 2.0, "maxBlockSizeZ": 8})
+
+
+def _wave_amplitude(number, n_step, pert, changes, phase=None):
+    """Pressure and velocity of a wave after some steps, relative to pert.
+
+    number is the cells that the sound crosses per step, and phase the change of
+    the phase from cell to cell for a wave that is not along x. Returns also the
+    number of dimensions of the program.
+    """
+
+    def edit(deck):
+        if phase:
+            k = np.array(phase) / PAIR_DX
+            size = np.linalg.norm(k)
+            wave = "T\t\toblique\n"
+            wave += "".join(f"{v:.17g}\t\tdir\n" for v in k / size)
+            wave += f"{2.0 * math.pi / size:.17g}\t\twaveLength\n"
+            deck = re.sub(r"(?m)^(\S+ +waveMode.*\n)", r"\1" + wave, deck)
+        return _save_restart(_five_moments(deck), n_step)
+
+    found = []
+
+    def read(folder):
+        for species in (0, 1):
+            boxes = _fluid_boxes(_restart_out(folder), species)
+            cells = np.concatenate([v.reshape(-1, 5) for _, v in boxes])
+            rho, *u, p = cells.T
+            wave = (0.6 * (p / p.mean() - 1.0)) ** 2 + sum(
+                v * v for v in u
+            ) / PAIR_SOUND**2
+            found.append((math.sqrt(wave.mean()) / (0.6 * pert), len(boxes[0][0])))
+
+    changes = {**changes, "pert": pert, "dt": number * PAIR_DX / PAIR_SOUND}
+    changes["MaxIter"] = n_step
+    _, rows = _rerun(changes, edit=edit, read=read)
+    if rows[-1]["nStep"] != n_step:
+        raise CheckError(f"The run with {changes} ended early")
+    return max(found)
 
 
 def _check_neutral_waves(text):
     """Waves without a current: the field equation does not show if they grow."""
-    g, p0, dx = 5.0 / 3.0, 5e-4, 0.5
-    # Cells per unit time that the sound wave crosses.
-    rate = math.sqrt(g * p0) / dx
     line = {"nCellY": 1, "maxBlockSizeY": 1, "waveMode": 8}
-    square = {"nCellX": 16, "xMin": -4.0, "xMax": 4.0, "maxBlockSizeX": 8}
-    square.update({"nCellY": 16, "yMin": -4.0, "yMax": 4.0, "maxBlockSizeY": 8})
-    # In a 2D program the third direction has no effect.
-    cube = {**square, "nCellX": 8, "xMin": -2.0, "xMax": 2.0}
-    cube.update({"nCellY": 8, "yMin": -2.0, "yMax": 2.0})
-    cube.update({"nCellZ": 8, "zMin": -2.0, "zMax": 2.0, "maxBlockSizeZ": 8})
-
-    def amplitude(number, n_step, pert, changes, phase=None):
-        """Pressure and velocity of the wave at the end relative to the start.
-
-        number is the cells that the sound crosses per step, and phase the change
-        of the phase from cell to cell for a wave that is not along x.
-        """
-
-        def edit(deck):
-            # Five moments for both species, so their currents cancel.
-            deck = re.sub(r"(?m)^10( +nMoment)", r"5\1", deck)
-            if phase:
-                k = np.array(phase) / dx
-                size = np.linalg.norm(k)
-                wave = "T\t\toblique\n"
-                wave += "".join(f"{v:.17g}\t\tdir\n" for v in k / size)
-                wave += f"{2.0 * math.pi / size:.17g}\t\twaveLength\n"
-                deck = re.sub(r"(?m)^(\S+ +waveMode.*\n)", r"\1" + wave, deck)
-            save = f"#SAVERESTART\nT\t\tdoSave\n{n_step}\t\tdn\n-1\t\tdt\n\n"
-            return deck.replace("#STOP", save + "#STOP")
-
-        found = []
-
-        def read(folder):
-            path = os.path.join(os.path.dirname(folder), "restartOUT")
-            for species in (0, 1):
-                rho, *u, p = _read_fluid(path, species)
-                sound2 = g * p.mean() / rho.mean()
-                wave = ((p / p.mean() - 1.0) / g) ** 2 + sum(v * v for v in u) / sound2
-                found.append(math.sqrt(wave.mean()) / (pert / g))
-
-        changes = {**changes, "pert": pert, "dt": number / rate, "MaxIter": n_step}
-        _, rows = _rerun(changes, edit=edit, read=read)
-        if rows[-1]["nStep"] != n_step:
-            raise CheckError(f"The run with {changes} ended early")
-        return max(found)
-
     pi = math.pi
     # The passes damp these waves, and the dissipation the steep ones. The short
     # wave grows above two cells per step. In the steep waves the diffusion would
     # grow without its limit: in one direction above one cell per step, and in more
     # directions already below, because their diffusion adds up.
-    for name, *run in (
+    for name, number, n_step, *run in (
         ("short 1D", 1.95, 200, 0.005, line),
         ("steep 1D", 1.5, 40, 0.3, {**line, "waveMode": 7}),
-        ("steep 2D", 0.9, 40, 0.3, square, (pi, pi / 2, 0.0)),
-        ("fast 2D", 1.9, 40, 0.1, square, (pi, pi / 2, 0.0)),
-        ("steep 3D", 0.75, 20, 0.11, cube, (pi, pi, pi)),
+        ("steep 2D", 0.9, 40, 0.3, SQUARE, (pi, pi / 2, 0.0)),
+        ("fast 2D", 1.9, 40, 0.1, SQUARE, (pi, pi / 2, 0.0)),
+        ("steep 3D", 0.75, 20, 0.11, CUBE, (pi, pi, pi)),
     ):
-        left = amplitude(*run)
+        # One tiny step shows the wave at the start.
+        start, n_dim = _wave_amplitude(1e-6, 1, *run)
+        if name.endswith("3D") and n_dim < 3:
+            continue
+        if not 0.5 < start < 1.5:
+            return False, f"The {name} wave starts with the amplitude {start:.3f}"
+        left = _wave_amplitude(number, n_step, *run)[0] / start
         text += f", {name} wave {left:.3f}"
         if not left < 0.5:
             return False, text
 
-    def edit(deck):
-        return re.sub(r"(?m)^10( +nMoment)", r"5\1", deck)
-
     for number, n_pass, limit in ((2.05, 6, 2), (1.05, 4, 1), (1.05, 10, 1)):
-        changes = {**line, "dt": number / rate, "nPass": n_pass}
-        out, _ = _rerun(changes, must_stop=True, edit=edit)
+        changes = {**line, "dt": number * PAIR_DX / PAIR_SOUND, "nPass": n_pass}
+        out, _ = _rerun(changes, must_stop=True, edit=_five_moments)
         if f"must not exceed {limit} with nPass" not in out:
             return False, f"The run with {changes} did not stop for its time step"
     return True, text + ", neutral waves limit the time step"
+
+
+def _check_density_contrast(text):
+    """The viscosity must not make the velocity of light cells grow next to dense
+    ones. Density and pressure alternate from cell to cell by 9:1, and a small
+    velocity uz too."""
+    contrast, small = 0.8, 1e-6 * PAIR_SOUND
+    saved = os.path.join(RUN_DIR, "rerun_restart")
+
+    def sign(index):
+        return 1.0 - 2.0 * (index.sum(axis=0) % 2)
+
+    def alternate(index, values):
+        values[..., [0, 4]] *= 1.0 + contrast * sign(index)[..., np.newaxis]
+        values[..., 3] = small * sign(index)
+
+    def save(folder):
+        shutil.copytree(_restart_out(folder), saved)
+
+    found = []
+
+    def read(folder):
+        for species in (0, 1):
+            boxes = _fluid_boxes(_restart_out(folder), species)
+            wave = [np.mean(v[..., 3] * sign(index)) for index, v in boxes]
+            found.append(abs(np.mean(wave)) / small)
+
+    def edit(deck):
+        return _save_restart(_five_moments(deck), 1)
+
+    changes = {**CUBE, "pert": 0.0, "dt": 0.55 * PAIR_DX / PAIR_SOUND}
+    shutil.rmtree(saved, ignore_errors=True)
+    try:
+        _rerun({**changes, "MaxIter": 1}, edit=edit, read=save)
+        for species in (0, 1):
+            _fluid_boxes(saved, species, alternate)
+        _rerun({**changes, "MaxIter": 2}, edit=edit, read=read, restart=saved)
+    finally:
+        shutil.rmtree(saved, ignore_errors=True)
+    text += f", velocity in a density contrast {max(found):.3f}"
+    # Without the wave in the restart files the velocity would be zero.
+    return bool(min(found) > 0.1 and max(found) < 1.0), text
 
 
 def _check_charge_two(text):
@@ -860,7 +949,11 @@ def _validate(pic_diags, test_name):
             omega,
         )
         is_good, text = _check_error(fit / omega - 1.0, text)
-        for check in (_check_neutral_waves, _check_charge_two):
+        for check in (
+            _check_neutral_waves,
+            _check_density_contrast,
+            _check_charge_two,
+        ):
             if is_good:
                 is_good, text = check(text)
         if not is_good:
