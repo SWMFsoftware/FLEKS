@@ -909,7 +909,7 @@ Diffusion adds a real part to $M$. It is largest for a wave that alternates from
 \begin{equation}
 h\left(\sum_d\frac{\kappa_d}{\Delta x_d^2} + \max_d\frac{\kappa_d}{\Delta x_d^2}\right) \le \min(1, C^{-2}),
 \end{equation}
-with $C$ from the cells around the node. This keeps the modulus at most 1 for $n = 2$ and 6. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
+with $C$ from the cells around the node. This keeps the modulus at most 1 for $n = 2$ and 6. The viscous force also contains the density of the node, and the cell divides it by its own. This density is the mean of the cells around the node, but at most $\min(1, C^{-2})/b$ times the smallest one, where $b$ is the left-hand side after the reduction. The limit then holds for any density contrast. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
 
 \subsection{Fluids together with particles}
 

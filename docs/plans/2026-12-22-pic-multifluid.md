@@ -475,7 +475,7 @@ $$
   Add $\bar J^d$ to the fluid current in Ampère's law. The same nodal flux then moves the charge and appears in the field equation, so Gauss's law holds exactly.
 - **The neutral part $S$.** What remains of $L_\kappa$ is an exchange among the cells on the **same** side, with weight $\langle\bar\rho\rangle_{\rm own}-\bar\rho_i$. It is absent in 1D. The lightest charged species does not use its own density here. It moves the number of particles that cancels the charge moved by the other species, so this part carries no current. The density is the one from the last pass, which makes the exchange implicit. Each pair of cells exchanges its mean momentum, and the kinetic energy lost becomes heat. With a single charged species no neutral exchange exists, so $S=0$. Where charges are strongly separated, the exchange of the lightest species can also drain a cell that holds few of its own particles. Step E detects this, but no repair of the density exists.
 
-**Step D. Diffuse momentum and pressure** with $L$ and the diffusivity $\kappa_s$ of each species. Let $V\mathbf v$ be the exchange $L$ of $\mathbf v$ with $\kappa_s$ weighted by the mean $\tilde\rho$ of the cells around the node of each pair. Add the following to the equations of Sections 2.6 and 2.7.
+**Step D. Diffuse momentum and pressure** with $L$ and the diffusivity $\kappa_s$ of each species. Let $V\mathbf v$ be the exchange $L$ of $\mathbf v$ with $\kappa_s$ weighted by a density $\tilde\rho_g$ of the node of each pair: the mean $\tilde\rho$ of the cells around the node, but at most $\min(1,C^{-2})/b_s$ times the smallest of them, with the limited $b_s$ of Step B. "Time step" below gives the reason. Add the following to the equations of Sections 2.6 and 2.7.
 
 - In $N(\mathbf v)$, add $A_g(\tilde{\mathbf M}^d,\mathbf v)-V\mathbf v$, where $\tilde{\mathbf M}^d=-\kappa\nabla_g\tilde\rho$.
 - In the pressure equation, add $\tfrac h2(L_{\kappa_s}\bar P+H)$. $H$ is the viscous heat of each pair, half to each cell. For ten moments it is the outer product of the velocity difference at $t^n$ with itself, which is never negative definite.
@@ -559,7 +559,21 @@ So the code allows $C\le2$ for 2 and 6 passes and $C\le1$ for all other numbers.
 
 Runs of a pair plasma agree. A short wave grows from $C=2.05$ on and does not grow at 1.95. Steep waves decay in 1D at $C=1.5$, in 2D at 0.9 and 1.9, and in 3D at 0.75 and 1.
 
-The scan assumes a uniform density. The viscosity of a node uses the mean density of its cells, so a light cell next to a dense one gets a larger $b$. In FLEKS a sharp density step at uniform pressure with small random velocities stayed quiet for ratios up to 10 between neighboring cells, in 1D and 2D and up to $C=0.98$. At a ratio of 100 the velocities grew in the first step and decayed afterwards, and in 2D at $C=0.98$ the code stopped because of a negative density.
+**Density contrasts.** The scan assumes a uniform density. For the velocity the viscous force of a node is divided by $\tilde\rho_i$ of the cell, so $b$ grows by up to $\tilde\rho_g/\tilde\rho_i$ in a light cell. The first version used the mean density for $\tilde\rho_g$. A 2D checkerboard with density and pressure 9:1 and a small alternating $u_z$ at $C=2/3$ then has $M=-1.85$, and FLEKS amplified $u_z$ by 21 in one step. An earlier statement here, that ratios up to 10 are harmless, was wrong. It came from tests of a single density step only.
+
+With the bound of Step D, $b_s\tilde\rho_g/\min\tilde\rho\le\min(1,C^{-2})$ at every node, so $\tilde\rho^{-1}V$ keeps the limit for any density. Where $b_s$ is small enough nothing changes. FLEKS runs with small random velocities, growth of $(\sum\rho u_z^2)^{1/2}$ in the first step:
+
+| Density, uniform pressure | $C$ | Mean density | With the bound |
+|---|---:|---:|---:|
+| Random up to 10:1, 2D | 0.98 | 6.0 | 0.58 |
+| Random up to 100:1, 2D | 0.98 | 1,200 | 0.83 |
+| Random up to 10:1, 3D | 0.66 | 38 | 0.60 |
+| Random up to 100:1, 3D | 0.3 | 67,000 | 0.89 |
+| One step of 30:1, 1D | 0.98 | 7.9 | 0.98 |
+| One step of 100:1, 1D | 0.8 | 500 | 5.0 |
+| One step of 100:1, 1D | 0.98 | 9,500 | 47 |
+
+So one limit remains: next to a single step of 100:1 between neighboring cells, noise still grows in the first step at $C\ge0.8$ and decays afterwards.
 
 **Unconverged field solves.** Mass, charge, and Gauss's law do not depend on the solver tolerance, but the energy error of a step is proportional to the residual of the last pass. Later passes correct the residuals of earlier ones. Before it accepts a step, the code computes the residual of the final $\bar E$ directly, not from the GMRES estimate. It warns above the tolerance and stops above 100 times the tolerance. The estimate and the direct value agreed to 0.02% in all test decks, except where both are far below the tolerance. In tests with a fixed step and 1 to 8 GMRES iterations, runs that continued regardless changed the total energy by factors up to 7,000. With the stop, the energy error of every accepted step stayed below 1e-10.
 

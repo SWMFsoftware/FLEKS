@@ -1316,8 +1316,9 @@ code stops if the input of the restart does not agree.
 
 This command should only exist in the restart file FLEKSX_restart.H. A run that has had
 a fluid keeps writing it after all species have become particles, because old fluid
-files can remain in the restart directory. Files without it hold particles, or come
-from a version that did not write it.
+files can remain in the restart directory. Files without it hold particles. Files of
+fluids or PIC regions from development versions that did not write this command are not
+supported: the code cannot recognize them and would lose the fluid outside the region.
 </command>
 
 <command name="PICREGION" alias="PICREGION_FLEKS0,PICREGION_FLEKS1,PICREGION_FLEKS2"
