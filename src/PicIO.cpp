@@ -1,4 +1,7 @@
+#include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
 
 #include <AMReX_PlotFileUtil.H>
 #include <AMReX_RealVect.H>
@@ -874,18 +877,34 @@ void Pic::save_restart_data() {
     }
     ParallelDescriptor::ReduceRealSum(tallyBuf.data(), tallyBuf.size(),
                                       ParallelDescriptor::IOProcessorNumber());
+    const std::string tallyPath = prefix + "_tallies.dat";
+    int writeOk = 1;
     if (ParallelDescriptor::IOProcessor()) {
-      std::ofstream tf(prefix + "_tallies.dat");
-      tf << "FLEKS_TALLIES_V1 " << nSpecies << " " << kNum << "\n";
-      tf << std::setprecision(17) << std::scientific;
-      for (int i = 0; i < nSpecies; ++i) {
-        for (int j = 0; j < kNum; ++j) {
-          if (j > 0)
-            tf << " ";
-          tf << tallyBuf[static_cast<size_t>(i) * kNum + j];
+      std::ofstream tf(tallyPath);
+      if (!tf.is_open()) {
+        writeOk = 0;
+      } else {
+        tf << "FLEKS_TALLIES_V1 " << nSpecies << " " << kNum << "\n";
+        tf << std::setprecision(17) << std::scientific;
+        for (int i = 0; i < nSpecies; ++i) {
+          for (int j = 0; j < kNum; ++j) {
+            if (j > 0)
+              tf << " ";
+            tf << tallyBuf[static_cast<size_t>(i) * kNum + j];
+          }
+          tf << "\n";
         }
-        tf << "\n";
+        tf.flush();
+        const bool okBeforeClose = tf.good();
+        tf.close();
+        writeOk = (okBeforeClose && !tf.fail()) ? 1 : 0;
       }
+    }
+    ParallelDescriptor::Bcast(&writeOk, 1,
+                              ParallelDescriptor::IOProcessorNumber());
+    if (writeOk == 0) {
+      Abort("Pic::save_restart_data: failed to write restart tally file '" +
+            tallyPath + "'.");
     }
   }
 
@@ -1028,29 +1047,63 @@ void Pic::read_restart() {
   if (usePIC && !parts.empty()) {
     constexpr int kNum = PicParticles::kNumRestartTallies;
     Vector<Real> tallyBuf(static_cast<size_t>(nSpecies) * kNum, 0.0);
-    int loaded = 0;
+    const std::string tallyPath = prefix + "_tallies.dat";
+    int status = 0; // 0 = absent (legacy checkpoint), 1 = valid, -1 = invalid
     if (ParallelDescriptor::IOProcessor()) {
-      std::ifstream tf(prefix + "_tallies.dat");
-      if (tf.is_open()) {
-        std::string tag;
-        int fSpec = 0, fNum = 0;
-        if ((tf >> tag >> fSpec >> fNum) && tag == "FLEKS_TALLIES_V1" &&
-            fSpec == nSpecies && fNum == kNum) {
-          bool ok = true;
-          for (size_t idx = 0; idx < tallyBuf.size(); ++idx) {
-            if (!(tf >> tallyBuf[idx])) {
-              ok = false;
-              break;
+      std::error_code ec;
+      const bool exists = std::filesystem::exists(tallyPath, ec);
+      if (ec) {
+        status = -1;
+        Print() << "Pic::read_restart: cannot stat restart tally file '"
+                << tallyPath << "': " << ec.message() << "\n";
+      } else if (!exists) {
+        status = 0;
+        Print() << "  restart: no tally file '" << tallyPath
+                << "' found; continuing with fresh diagnostic tallies.\n";
+      } else {
+        std::ifstream tf(tallyPath);
+        if (!tf.is_open()) {
+          status = -1;
+          Print() << "Pic::read_restart: cannot open restart tally file '"
+                  << tallyPath << "'.\n";
+        } else {
+          std::string tag;
+          int fSpec = 0, fNum = 0;
+          bool ok = (tf >> tag >> fSpec >> fNum) && tag == "FLEKS_TALLIES_V1" &&
+                    fSpec == nSpecies && fNum == kNum;
+          if (!ok) {
+            Print() << "Pic::read_restart: invalid header in restart tally "
+                    << "file '" << tallyPath << "'.\n";
+          } else {
+            for (size_t idx = 0; idx < tallyBuf.size(); ++idx) {
+              if (!(tf >> tallyBuf[idx]) || !std::isfinite(tallyBuf[idx])) {
+                ok = false;
+                Print() << "Pic::read_restart: truncated or non-finite value "
+                        << "in restart tally file '" << tallyPath << "'.\n";
+                break;
+              }
             }
           }
-          if (ok)
-            loaded = 1;
+          if (ok) {
+            std::string extra;
+            if (tf >> extra) {
+              ok = false;
+              Print() << "Pic::read_restart: unexpected trailing token '"
+                      << extra << "' in restart tally file '" << tallyPath
+                      << "'.\n";
+            }
+          }
+          status = ok ? 1 : -1;
         }
       }
     }
-    ParallelDescriptor::Bcast(&loaded, 1,
+    ParallelDescriptor::Bcast(&status, 1,
                               ParallelDescriptor::IOProcessorNumber());
-    if (loaded == 1) {
+    if (status == -1) {
+      Abort("Pic::read_restart: invalid or unreadable restart tally file '" +
+            tallyPath + "'.");
+    }
+    if (status == 1) {
       for (int i = 0; i < nSpecies && i < static_cast<int>(parts.size()); ++i) {
         parts[i]->set_restart_tallies(
             ParallelDescriptor::IOProcessor()

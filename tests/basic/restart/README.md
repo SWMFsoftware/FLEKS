@@ -5,7 +5,7 @@ trajectory continuity across all three FLEKS field solvers:
 
 | Variant | Input Deck | Field Solver | Key Exercised Restart State |
 | :--- | :--- | :--- | :--- |
-| Body Implicit (3D) | `PARAM.in.body_implicit` | `#FIELDSOLVER implicit` + `#BODY` (`ambipolar`, `linetied`) | Nodal `E`/`B`, cell-centered `B`, `bodyNetCharge`, cumulative body tallies (`FLEKS1_tallies.dat`), multi-species particles |
+| Body Implicit (3D) | `PARAM.in.body_implicit` | `#FIELDSOLVER implicit` + `#BODY` (`ambipolar`, `linetied`) + `absorb` on `x-/x+` | Nodal `E`/`B`, cell-centered `B`, `bodyNetCharge`, cumulative body & face tallies (`FLEKS1_tallies.dat`), multi-species particles |
 | Implicit | `PARAM.in.implicit` | `#FIELDSOLVER implicit` | Nodal `E`/`B`, cell-centered `B`, multi-species particles |
 | Explicit | `PARAM.in.explicit` | `#FIELDSOLVER explicit` (`leapfrog`) | Nodal `E`/`B`, cell-centered `B`, multi-species particles |
 | Hybrid | `PARAM.in.hybrid` | `#FIELDSOLVER hybrid` (`rk4` + `#HALLTERM` + `#ELECTRONPRESSURE`) | Nodal `E`/`B`, cell-centered `B`, `nodePlasmaPrev`, smoothed moments, `centerPeState`, ion particles |
@@ -24,7 +24,11 @@ to `#STOP 10` with `#SAVERESTART F`). `validate.py` then:
    cycle 10 (matching the initial run's MPI rank count).
 3. Asserts relative difference `< 1e-10` between the restarted and uninterrupted
    runs across overlapping diagnostic log energies (`Etot`, `Eb`, `Ee`, `Epart`)
-   and any present cumulative tally columns (`nBodyAbsorb`, `qBodyAbsorb`,
+   and the union of cumulative tally columns (`nBodyAbsorb`, `qBodyAbsorb`,
    `mBodyAbsorb`, `nBodyInject`, `mBodyInject`, `mIn_*`, `mOut_*`, `qBodyS*`)
-   for cycles `5..10`, plus every field/moment variable in the cycle-10
-   `real8` plot output.
+   for cycles `5..10`, requiring nonzero body and `x-` face-absorption tallies,
+   deterministically round-tripping all 35×2 `FLEKS1_tallies.dat` slots through
+   a seeded 1-step restart (verifying untouched `bodyInject*`, `faceInMass`, and
+   `y/z` face slots as well as exact body-absorb deltas and `x-` accumulation),
+   and rejecting a truncated `FLEKS1_tallies.dat` in `body_implicit`, plus
+   every field/moment variable in the cycle-10 `real8` plot output.

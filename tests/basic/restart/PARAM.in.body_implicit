@@ -1,8 +1,9 @@
 #DESCRIPTION
 Restart regression test (Semi-Implicit Full PIC with #BODY ambipolar and
-periodic outer boundaries). Verifies checkpoint-restart persistence of
-bodyNetCharge and cumulative body diagnostic tallies (nBodyAbsorb, qBodyAbsorb,
-mBodyAbsorb, qBodyS*) alongside energies and real8 plot fields.
+absorbing x-/x+ face boundaries, periodic in y/z). Verifies checkpoint-restart
+persistence of bodyNetCharge and cumulative body/face diagnostic tallies
+(nBodyAbsorb, qBodyAbsorb, mBodyAbsorb, qBodyS*, mOut_xm_*) alongside energies
+and real8 plot fields.
 
 #INITFROMSWMF
 F                       initFromSWMF
@@ -26,7 +27,7 @@ F                       initFromSWMF
 6                       maxBlockSizeZ
 
 #PERIODICITY
-T                       isPeriodicX
+F                       isPeriodicX
 T                       isPeriodicY
 T                       isPeriodicZ
 
@@ -40,6 +41,22 @@ sphere                  type
 #BODYBOUNDARY
 ambipolar               particleBoundary
 linetied                fieldBoundary
+
+#FIELDBOXBOUNDARY
+absorb                  fieldBoxBoundaryLo x-
+absorb                  fieldBoxBoundaryHi x+
+periodic                fieldBoxBoundaryLo y-
+periodic                fieldBoxBoundaryHi y+
+periodic                fieldBoxBoundaryLo z-
+periodic                fieldBoxBoundaryHi z+
+
+#PARTICLEBOXBOUNDARY
+absorb                  particleBoxBoundaryLo x-
+absorb                  particleBoxBoundaryHi x+
+periodic                particleBoxBoundaryLo y-
+periodic                particleBoxBoundaryHi y+
+periodic                particleBoxBoundaryLo z-
+periodic                particleBoxBoundaryHi z+
 
 #FIELDSOLVER
 implicit

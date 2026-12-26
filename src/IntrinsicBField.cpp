@@ -17,9 +17,9 @@ using namespace amrex;
 
 namespace {
 constexpr Real cDegToRad = dPI / 180.0;
-// The recurrence divides by sin(theta); below this the azimuthal component is
-// set to zero instead, exactly as the reference implementation does.
-constexpr Real cThetaSinMin = 1.0e-6;
+// Below this sin(theta), switch to the exact phi-independent polar limit in
+// Cartesian GEO (close to double-precision rotation roundoff).
+constexpr Real cThetaSinMin = 1.0e-12;
 // nanotesla -> tesla, the unit of #DIPOLE / #CRUSTALFIELD input.
 constexpr Real cNTToT = 1.0e-9;
 } // namespace
@@ -36,11 +36,15 @@ void IntrinsicBField::read_dipole(Real bEqNT, Real thetaDeg, Real phiDeg,
 }
 
 //==========================================================
-void IntrinsicBField::read_crustal(const std::string &fileName, int nMax,
-                                   Real meridianGeoDeg, Real rotAxisThetaDeg,
-                                   Real rotAxisPhiDeg, Real rRefSI) {
+void IntrinsicBField::read_crustal(const std::string &fileName, int nMax) {
   fileName_ = fileName;
   nMax_ = nMax;
+}
+
+//==========================================================
+void IntrinsicBField::set_crustal_orientation(Real meridianGeoDeg,
+                                              Real rotAxisThetaDeg,
+                                              Real rotAxisPhiDeg, Real rRefSI) {
   meridianGeoDeg_ = meridianGeoDeg;
   rotAxisThetaDeg_ = rotAxisThetaDeg;
   rotAxisPhiDeg_ = rotAxisPhiDeg;
@@ -252,22 +256,17 @@ void IntrinsicBField::rescale_coefficients(Real si2NoB) {
   const int n = nMax_;
   const Real unit = cNTToT * si2NoB;
 
-  Real power = crustalRRefCode_ * crustalRRefCode_; // n+2 with n = 0
-  for (int iDeg = 0; iDeg < n; ++iDeg) {
-    const Real scale = power * unit;
-    for (int m = 0; m < n; ++m) {
-      coefC_[iDeg * n + m] *= scale;
-      coefD_[iDeg * n + m] *= scale;
-    }
-    power *= crustalRRefCode_;
+  for (long i = 0; i < static_cast<long>(n) * n; ++i) {
+    coefC_[i] *= unit;
+    coefD_[i] *= unit;
   }
 }
 
 //==========================================================
 // Schmidt semi-normalized spherical harmonics and the (Br, Btheta, Bphi) of
 // the crustal part, for a position given in code units. This is a direct port
-// of ModUserMars::set_mars_b0, adapted to take r in code units (the powers of
-// the planetary radius are already folded into the coefficients).
+// of ModUserMars::set_mars_b0, applying the dimensionless ratio rRef / rEff
+// per point (<= 1) to avoid overflow when rRef is large in code units.
 //==========================================================
 void IntrinsicBField::eval_crustal(Real x, Real y, Real z, Real b[3]) const {
   const int n = nMax_;
@@ -301,8 +300,9 @@ void IntrinsicBField::eval_crustal(Real x, Real y, Real z, Real b[3]) const {
       (crustalRRefCode_ > 0.0) ? std::max(r, crustalRRefCode_) : r;
 
   // Colatitude and longitude of the point in GEO; theta is in [0, pi].
+  // Use hypot(xg, yg) / r to avoid cancellation in sqrt(1 - cos^2(theta)).
   const Real xtcos = zg / r;
-  const Real xtsin = std::sqrt(std::max(Real(0.0), Real(1.0) - xtcos * xtcos));
+  const Real xtsin = std::hypot(xg, yg) / r;
 
   // Scratch, grown once and then reused: the fill loop runs on the host, so a
   // per-point allocation would dominate the cost.
@@ -319,7 +319,8 @@ void IntrinsicBField::eval_crustal(Real x, Real y, Real z, Real b[3]) const {
   Real *const xpcos = aorn + nAorn;
   Real *const xpsin = xpcos + n;
 
-  const Real invR = 1.0 / rEff;
+  const Real invR =
+      (crustalRRefCode_ > 0.0) ? (crustalRRefCode_ / rEff) : (Real(1.0) / rEff);
   aorn[0] = 1.0;
   for (int k = 1; k <= NN + 2; ++k)
     aorn[k] = invR * aorn[k - 1];

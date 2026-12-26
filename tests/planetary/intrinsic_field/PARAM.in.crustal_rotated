@@ -66,10 +66,12 @@ F                       useHybridPIC
 #CRUSTALFIELD
 crustal_nm2_signed.txt         fileName
 3                       nMax
-135.0                   rotAxisPhi
-9.5e4                   rRef
+
+#CRUSTALORIENTATION
 180.0                   meridianGeo
 25.19                   rotAxisTheta
+135.0                   rotAxisPhi
+9.5e4                   rRef
 
 #TIMESTEPPING
 F                       useFixedDt

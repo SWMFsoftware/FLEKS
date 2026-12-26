@@ -203,7 +203,7 @@ def crustal_b0(coeffs, x, y, z=0.0, r_planet=R_PLANET,
     if r <= 0.0:
         return (0.0, 0.0, 0.0)
     ct = zg / r
-    st = math.sqrt(max(0.0, 1.0 - ct * ct))
+    st = math.hypot(xg, yg) / r
 
     # Amplitude radius clamped to r_ref; angles use the true position.
     arr = r_ref_eff / max(r, r_ref_eff)
@@ -211,7 +211,7 @@ def crustal_b0(coeffs, x, y, z=0.0, r_planet=R_PLANET,
     for n in range(1, n_max + 3):
         aorn.append(arr * aorn[-1])
 
-    if st <= 1.0e-6:
+    if st <= 1.0e-12:
         z_sign = 1.0 if ct >= 0.0 else -1.0
         bx_g = by_g = bz_g = 0.0
         for (n, mm), (g, h) in coeffs.items():
@@ -250,6 +250,69 @@ def crustal_b0(coeffs, x, y, z=0.0, r_planet=R_PLANET,
         bx_g = br * st * cp + bth * ct * cp - bph * sp
         by_g = br * st * sp + bth * ct * sp + bph * cp
         bz_g = br * ct - bth * st
+
+    if use_rot:
+        return (
+            m[0][0] * bx_g + m[1][0] * by_g + m[2][0] * bz_g,
+            m[0][1] * bx_g + m[1][1] * by_g + m[2][1] * bz_g,
+            m[0][2] * bx_g + m[1][2] * by_g + m[2][2] * bz_g,
+        )
+    return (bx_g, by_g, bz_g)
+
+
+def _crustal_nm2_cartesian_b0(x, y, z, meridian_geo_deg=0.0,
+                               rot_axis_theta_deg=0.0, rot_axis_phi_deg=0.0,
+                               r_ref=None):
+    """Exact algebraic Cartesian gradient reference for CRUSTAL_NM2.
+
+    Evaluates B_geo = -grad(V) directly in Cartesian GEO without any
+    spherical-coordinate sin(theta) division or polar cutoff, where:
+      g(1,0) = 100, g(2,0) = -18, g(2,1) = 6.25, h(2,1) = 3.5.
+    """
+    r_ref_eff = R_PLANET if r_ref is None else r_ref
+    use_rot = (meridian_geo_deg != 0.0 or rot_axis_theta_deg != 0.0
+               or rot_axis_phi_deg != 0.0)
+    if use_rot:
+        m = _geo_from_sim(meridian_geo_deg, rot_axis_theta_deg, rot_axis_phi_deg)
+        xg = m[0][0] * x + m[0][1] * y + m[0][2] * z
+        yg = m[1][0] * x + m[1][1] * y + m[1][2] * z
+        zg = m[2][0] * x + m[2][1] * y + m[2][2] * z
+    else:
+        xg, yg, zg = x, y, z
+
+    r2 = xg * xg + yg * yg + zg * zg
+    if r2 <= 0.0:
+        return (0.0, 0.0, 0.0)
+    r = math.sqrt(r2)
+    # Direction unit vector (uses true position); amplitude uses max(r, r_ref).
+    ux, uy, uz = xg / r, yg / r, zg / r
+    s = r_ref_eff / max(r, r_ref_eff)
+    s3 = s ** 3
+    s4 = s ** 4
+
+    # Degree n=1, m=0: g10 * z / r^3
+    g10 = 100.0
+    bx_g = s3 * (3.0 * g10 * uz * ux)
+    by_g = s3 * (3.0 * g10 * uz * uy)
+    bz_g = s3 * (g10 * (3.0 * uz * uz - 1.0))
+
+    # Degree n=2, m=0: g20 * (3 z^2 - r^2) / (2 r^5)
+    #   Br = 3 g20 P2, Bth = 3 g20 cos sin => grad in Cartesian:
+    g20 = -18.0
+    p2 = 0.5 * (3.0 * uz * uz - 1.0)
+    bx_g += s4 * g20 * (1.5 * (5.0 * uz * uz - 1.0) * ux)
+    by_g += s4 * g20 * (1.5 * (5.0 * uz * uz - 1.0) * uy)
+    bz_g += s4 * g20 * (1.5 * (5.0 * uz * uz - 3.0) * uz)
+    _ = p2
+
+    # Degree n=2, m=1: sqrt(3) * z * (g21 x + h21 y) / r^5
+    #   -grad(z*(g*x+h*y)/r^5) = [5*z*(g*x+h*y)*r_hat - (g*z, h*z, g*x+h*y)] / r^5
+    g21, h21 = 6.25, 3.5
+    c3 = math.sqrt(3.0)
+    gh = g21 * ux + h21 * uy
+    bx_g += s4 * c3 * (5.0 * uz * gh * ux - g21 * uz)
+    by_g += s4 * c3 * (5.0 * uz * gh * uy - h21 * uz)
+    bz_g += s4 * c3 * (5.0 * uz * gh * uz - gh)
 
     if use_rot:
         return (
@@ -799,11 +862,12 @@ def _check_crustal(cols, rows, test_name):
                       "exterior, clamped amplitude radius)")
 
     if test_name == "intrinsic_field_crustal_rotated":
-        # BATSRUS-consistent 3D orientation + distinct rRef = 0.95 rPlanet.
+        # BATSRUS-consistent 3D orientation + distinct rRef = 0.95 rPlanet,
+        # verified against the exact algebraic Cartesian gradient reference.
         return _compare_regions(
             cols, rows,
-            lambda x, y, z: crustal_b0(
-                CRUSTAL_NM2, x, y, z,
+            lambda x, y, z: _crustal_nm2_cartesian_b0(
+                x, y, z,
                 meridian_geo_deg=180.0,
                 rot_axis_theta_deg=25.19,
                 rot_axis_phi_deg=135.0,
@@ -813,10 +877,11 @@ def _check_crustal(cols, rows, test_name):
 
     if test_name == "intrinsic_field_crustal_pole":
         # y=0 slice with meridianGeo = 180 deg and rotAxisTheta = 0 deg:
-        # verifies both meridian rotation and exact nonzero m=1 polar limits
-        # at (0, 0, +/-1).
+        # verifies both meridian rotation and exact nonzero m=1 limits on
+        # and near the north/south geographic poles (0, 0, +/-1) against the
+        # singularity-free Cartesian gradient reference.
         def ref_pole(x, y, z):
-            return crustal_b0(CRUSTAL_NM2, x, y, z, meridian_geo_deg=180.0)
+            return _crustal_nm2_cartesian_b0(x, y, z, meridian_geo_deg=180.0)
 
         ok, msg = _compare_regions(
             cols, rows, ref_pole, 1e-7, "polar crustal field")
@@ -836,7 +901,21 @@ def _check_crustal(cols, rows, test_name):
                 n_poles += 1
         if n_poles < 2:
             return False, f"Expected >=2 geographic pole nodes on y=0 slice, found {n_poles}"
-        return True, f"{msg}; {n_poles} polar nodes verified nonzero"
+        # Off-axis continuity check against the exact Cartesian formula.
+        n_off = 0
+        for i, _ in enumerate(rows):
+            x, y, z = _xyz(cols, i)
+            if 0.1 < abs(x) < 0.6 and abs(y) < 1e-6 and abs(abs(z) - 1.0) < 0.6:
+                sim = _field(cols, "B0", i)
+                ban = ref_pole(x, y, z)
+                err = _mag(tuple(sim[k] - ban[k] for k in range(3))) / max(_mag(ban), 1e-12)
+                if err > 1e-7:
+                    return False, (f"Near-pole off-axis check failed at ({x},{y},{z}): "
+                                   f"sim={sim}, ref={ban}, rel={err:.3e}")
+                n_off += 1
+        if n_off == 0:
+            return False, "No off-axis near-pole nodes found on y=0 slice"
+        return True, f"{msg}; {n_poles} polar + {n_off} near-pole off-axis nodes verified"
 
     # General case: compare with the independent Python evaluation, which
     # clamps the amplitude radius like the code; interior and exterior apart.

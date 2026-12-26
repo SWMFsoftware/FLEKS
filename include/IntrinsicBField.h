@@ -31,8 +31,9 @@ struct B0Params {
   bool useDipole = false;
   bool isLine2D = false;
 
-  // Crustal coefficients, flat layout coef[n * nMax + m], already rescaled to
-  // code units. Null when the crustal field is off.
+  // Crustal coefficients, flat layout coef[n * nMax + m], scaled to code B
+  // units (radial ratio rRef / r is applied per point in eval_crustal() to
+  // avoid power-of-rRef overflow). Null when the crustal field is off.
   const amrex::Real *coefC = nullptr;
   const amrex::Real *coefD = nullptr;
 
@@ -168,10 +169,11 @@ public:
   // Raw SI input filled by #DIPOLE and #CRUSTALFIELD parameter parsing.
   void read_dipole(amrex::Real bEqNT, amrex::Real thetaDeg, amrex::Real phiDeg,
                    amrex::Real rRefSI, bool isLine2D = false);
-  void read_crustal(const std::string &fileName, int nMax,
-                    amrex::Real meridianGeoDeg = 0.0,
-                    amrex::Real rotAxisThetaDeg = 0.0,
-                    amrex::Real rotAxisPhiDeg = 0.0, amrex::Real rRefSI = -1.0);
+  void read_crustal(const std::string &fileName, int nMax);
+  void set_crustal_orientation(amrex::Real meridianGeoDeg,
+                               amrex::Real rotAxisThetaDeg,
+                               amrex::Real rotAxisPhiDeg,
+                               amrex::Real rRefSI = -1.0);
 
   // True when #DIPOLE asked for its own reference radius.
   bool has_reference_radius_si() const { return rRefSI_ > 0.0; }
