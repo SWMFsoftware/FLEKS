@@ -38,6 +38,8 @@ plasma must stay within 5% and the pressure within 10%, inside and outside the r
 reruns must give the same energies to 1e-10: one with another number of processes, and one
 with two processes that balances the load in every step. A rerun of `region` with six
 moments and `p_perp = 4 p_par` must give this ratio in the output up to the edge.
+Another one on two processes has the region in the lower half of the domain only. Both
+processes must get about half of the particles and half of the cells.
 
 Every case checks that total energy and the mass of each species are conserved
 and, without a PIC region, that a fluid species has no particles. NaN in a log or plot, a missing plot and a

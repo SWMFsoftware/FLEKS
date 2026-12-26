@@ -746,6 +746,26 @@ def _check_region(rows, text):
     return True, text
 
 
+def _check_region_split(text):
+    """Two processes share the cells and the particles of a region in the lower half of
+    the domain. A split of the cells alone gives all particles to one of them."""
+
+    def edit(deck):
+        # Without the upper box, and with a report of the load in every step.
+        deck = deck.replace("+low +high", "+low")
+        return deck.replace("dnReport\n", "dnReport\n1\t\tdnReportLB\n")
+
+    changes = {"maxBlockSizeX": 8, "maxBlockSizeY": 8, "MaxIter": 1}
+    out, _ = _rerun(changes, 2, edit=edit)
+    even = []
+    for name in ("Cells", "Parts"):
+        # Minimum, average and maximum.
+        row = re.search(rf"\|{name}  # of all levs\|(.*)", out)[1].split("|")
+        even.append(float(row[0]) / float(row[2]))
+    text += f", least/most cells {even[0]:.2f} and particles {even[1]:.2f} of a process"
+    return min(even) > 0.7, text
+
+
 def _check_region_six(text):
     """Six moments with p_perp = 4 p_par and B along x keep this ratio in the output
     next to the region. It fell where the cells of the region had no velocity."""
@@ -890,6 +910,8 @@ def _validate(pic_diags, test_name):
         is_good, text = _check_region(pic_diags, text)
         if is_good and case == "region":
             is_good, text = _check_region_six(text)
+            if is_good:
+                is_good, text = _check_region_split(text)
         return is_good, text
     if case != "region_edge" and last.get("nParticles", 0) != 0:
         return False, "Particles were created"

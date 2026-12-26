@@ -1200,6 +1200,7 @@ public:
         !momentFluidParam.picRegion.empty()) {
       regionShapes = shapes;
     }
+    grid.set_pic_region(Regions(shapes, momentFluidParam.picRegion));
   }
   void init_regional_fields();
   void init_regional_fields(int iLev);

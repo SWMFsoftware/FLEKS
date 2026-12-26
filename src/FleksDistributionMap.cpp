@@ -1,4 +1,8 @@
 
+#include <algorithm>
+#include <numeric>
+#include <vector>
+
 #include <AMReX_MultiFab.H>
 
 #include "FleksDistributionMap.h"
@@ -6,9 +10,8 @@
 using namespace amrex;
 
 namespace {
-Vector<Long> gather_weights_fleks(const MultiFab& weight) {
-  BL_PROFILE("gather_weights_fleks");
-
+// Sum of the weights of every box.
+Vector<Real> gather_box_sums(const MultiFab& weight) {
   LayoutData<Real> costld(weight.boxArray(), weight.DistributionMap());
   for (MFIter mfi(weight); mfi.isValid(); ++mfi) {
     costld[mfi] = weight[mfi].sum<RunOn::Device>(mfi.validbox(), 0);
@@ -18,6 +21,13 @@ Vector<Long> gather_weights_fleks(const MultiFab& weight) {
       costld, rcost, ParallelContext::IOProcessorNumberSub());
   ParallelDescriptor::Bcast(rcost.data(), rcost.size(),
                             ParallelContext::IOProcessorNumberSub());
+  return rcost;
+}
+
+Vector<Long> gather_weights_fleks(const MultiFab& weight) {
+  BL_PROFILE("gather_weights_fleks");
+
+  const Vector<Real> rcost = gather_box_sums(weight);
   Real wmax = *std::max_element(rcost.begin(), rcost.end());
   Real scale = (wmax == 0) ? 1.e9_rt : 1.e9_rt / wmax;
   Vector<Long> lcost(rcost.size());
@@ -74,4 +84,57 @@ DistributionMapping FleksDistributionMap::make_balanced_map(
   }
 
   return DistributionMapping(pmapNew);
+}
+
+// A step alternates between loops over the particles and loops over all cells,
+// and the processes wait for each other after both. So a process with many
+// particles and few cells would wait as long as one with the reverse, even if
+// the sum of their work is the same. Every process gets an equal part of both
+// instead: first the boxes with particles, then the others to fill up the
+// number of cells. Both follow the space-filling curve of AMReX.
+DistributionMapping FleksDistributionMap::make_two_load_map(
+    const MultiFab& cost, int nprocs) {
+  BL_PROFILE("make_two_load_map");
+
+  const BoxArray& ba = cost.boxArray();
+  const Vector<Real> boxCost = gather_box_sums(cost);
+  const std::vector<int> curve = makeSFC(ba, true, 1)[0];
+  Vector<int> pmap(ba.size(), 0);
+
+  // Cut the listed boxes into one piece per process with loads in proportion to
+  // share. A box belongs to the piece that contains its center.
+  auto assign = [&](const std::vector<int>& boxes, auto&& load,
+                    const std::vector<Real>& share) {
+    Real total = 0.0;
+    for (int i : boxes)
+      total += load(i);
+    const Real scale =
+        total / std::accumulate(share.begin(), share.end(), Real(0.0));
+    int proc = 0;
+    Real done = 0.0, end = scale * share[0];
+    for (int i : boxes) {
+      const Real center = done + 0.5 * load(i);
+      while (center > end && proc + 1 < nprocs)
+        end += scale * share[++proc];
+      pmap[i] = proc;
+      done += load(i);
+    }
+  };
+
+  std::vector<int> withCost, others;
+  for (int i : curve)
+    (boxCost[i] > 0.0 ? withCost : others).push_back(i);
+  assign(
+      withCost, [&](int i) { return boxCost[i]; },
+      std::vector<Real>(nprocs, 1.0));
+
+  auto n_cell = [&](int i) { return static_cast<Real>(ba[i].numPts()); };
+  std::vector<Real> room(nprocs, static_cast<Real>(ba.numPts()) / nprocs);
+  for (int i : withCost)
+    room[pmap[i]] -= n_cell(i);
+  for (Real& r : room)
+    r = std::max(r, Real(0.0));
+  assign(others, n_cell, room);
+
+  return DistributionMapping(pmap);
 }

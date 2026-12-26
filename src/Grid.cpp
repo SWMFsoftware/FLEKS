@@ -91,6 +91,12 @@ Vector<DistributionMapping> Grid::calc_balanced_maps(bool doSplitLevs) {
 
   Vector<DistributionMapping> dmap(n_lev_max());
 
+  if (!picRegion.empty()) {
+    // There is no mesh refinement.
+    dmap[0] = calc_pic_region_map(&cellCost[0]);
+    return dmap;
+  }
+
   Vector<int> rankStart(n_lev(), 0);
   Vector<int> nProcEachLev(n_lev(), ParallelDescriptor::NProcs());
 
@@ -134,6 +140,30 @@ Vector<DistributionMapping> Grid::calc_balanced_maps(bool doSplitLevs) {
   }
 
   return dmap;
+}
+
+//==========================================================
+DistributionMapping Grid::calc_pic_region_map(const MultiFab* cellCost) const {
+  const Geometry& gm = Geom(0);
+  MultiFab cost(boxArray(0), DistributionMap(0), 1, 0);
+  HostFabCache hostCost;
+  for (MFIter mfi(cost); mfi.isValid(); ++mfi) {
+    const Array4<Real const> cell =
+        cellCost ? hostCost.array(*cellCost, mfi) : Array4<Real const>();
+    host_fill_fab(
+        cost, mfi, mfi.validbox(),
+        [&](const MFIter&, int i, int j, int k, const Array4<Real>& arr) {
+          const IntVect ijk{ AMREX_D_DECL(i, j, k) };
+          Real xyz[nDim];
+          for (int d = 0; d < nDim; ++d)
+            xyz[d] = gm.CellCenter(ijk[d], d);
+          arr(i, j, k) = !picRegion.is_inside(xyz) ? 0.0
+                         : cell                    ? cell(i, j, k)
+                                                   : 1.0;
+        });
+  }
+  return FleksDistributionMap::make_two_load_map(cost,
+                                                 ParallelDescriptor::NProcs());
 }
 
 //==========================================================
@@ -254,6 +284,9 @@ void Grid::finish_regrid() {
     ClearBoxArray(iLev);
     ClearDistributionMap(iLev);
   }
+
+  if (!isGridEmpty && !picRegion.empty())
+    SetDistributionMap(0, calc_pic_region_map());
 
   calc_node_grids();
 
