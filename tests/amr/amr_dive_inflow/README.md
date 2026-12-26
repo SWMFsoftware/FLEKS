@@ -48,6 +48,18 @@ and `#COMOVING` are active together:
     spherical `#BODY` (`r = 0.45`), `#DIPOLE` `30 nT`, solar wind `n = 2 /cc`,
     `u = (-300, 0, 0) km/s`, `By = 1.5 nT` (`Ez = +450 uV/m`), `50` steps
     (`TimeMax = 5.0`).
+- **`PARAM.in.comoving_b0_single` (`amr_dive_inflow.comoving_b0_single`)**:
+  - Same setup as `comoving_b0` with `#DIVE` `useSingleSolve = T`.
+- **`PARAM.in.comoving_b0_implicit1` (`amr_dive_inflow.comoving_b0_implicit1`)**:
+  - `#FIELDSOLVER implicit1` (`theta = 0.5`), `#CMAXE -1.0`, `#UPWINDB` `curl`
+    with `fixedUpwindVel = 0.0`, `#DIVE` `useSingleSolve = T`, `#DIVB`
+    `alwaysComputeDivB = T`, `#DIPOLE 0.0` (so `div(B)` is tested strictly to
+    machine zero without the coarse 3.6-cell dipole truncation ring), and
+    `TimeMax = 10.0` (`100` steps) so the evacuated wake behind `#BODY` sweeps
+    across the nightside `L0/L1` refinement boundary at `x = -1.0`.
+  - Validates machine-zero `|divB| * h / |B| < 1e-10`, genuine wake evacuation
+    (`min(ne) < 0.1 /cc`), bounded nightside `L0/L1` seam `|B1|` and `|divBc|`,
+    and clean dayside body-adjacent `|Ex|` on both `z=0` and `y=0`.
 
 ## Running
 

@@ -33,6 +33,10 @@ def _is_comoving_b0(test_name):
     return bool(test_name and "comoving_b0" in test_name)
 
 
+def _is_comoving_b0_implicit1(test_name):
+    return bool(test_name and "comoving_b0_implicit1" in test_name)
+
+
 def _load_frame(path):
     """Parse one PostIDL ASCII .out frame with upper-cased column keys."""
     with open(path, "r", encoding="latin-1") as f:
@@ -234,9 +238,145 @@ def _validate_plot_comoving_b0(frame):
     )
 
 
+def _validate_plot_comoving_b0_implicit1(plots_dir):
+    """Validate implicit1 wake-interface stabilization on z=0 and y=0 slices."""
+    required = (
+        "X",
+        "RHOS0",
+        "RHOS1",
+        "BX",
+        "BY",
+        "BZ",
+        "EX",
+        "EY",
+        "EZ",
+        "DIVB",
+        "DIVBC",
+        "QC",
+        "BODY",
+    )
+    summaries = []
+    for cut in ("z=0", "y=0"):
+        out_files = sorted(glob.glob(os.path.join(plots_dir, f"{cut}*.out")))
+        if not out_files:
+            return False, f"No {cut}*.out plot files found in {plots_dir}"
+        frame = _load_frame(out_files[-1])
+        if frame is None:
+            return False, f"Failed to parse plot frame {out_files[-1]}"
+        missing = [k for k in required if k not in frame]
+        if missing:
+            return False, f"Missing {cut} plot columns: {', '.join(missing)}"
+        ykey = "Z" if (cut == "y=0" and "Z" in frame) else "Y"
+        if ykey not in frame:
+            return False, f"Missing {cut} transverse coordinate column {ykey}"
+        for col in (*required, ykey):
+            if not np.all(np.isfinite(frame[col])):
+                return False, f"{cut}: non-finite values in column {col}"
+
+        x = frame["X"]
+        y = frame[ykey]
+        r = np.hypot(x, y)
+        ne = frame["RHOS0"] / ME
+        ni = frame["RHOS1"] / MI
+        body = frame["BODY"]
+        emag = np.sqrt(frame["EX"] ** 2 + frame["EY"] ** 2 + frame["EZ"] ** 2)
+        bmag = np.sqrt(frame["BX"] ** 2 + frame["BY"] ** 2 + frame["BZ"] ** 2)
+        b1mag = np.sqrt(
+            frame["BX"] ** 2 + (frame["BY"] - 1.5) ** 2 + frame["BZ"] ** 2
+        )
+        divb = np.abs(frame["DIVB"])
+        divbc = np.abs(frame["DIVBC"])
+        qc = frame["QC"]
+
+        inside = body > 0.5
+        if not np.any(inside):
+            return False, f"{cut}: no points inside #BODY mask"
+        if (
+            np.max(np.abs(ne[inside])) > 1e-10
+            or np.max(np.abs(ni[inside])) > 1e-10
+            or np.max(emag[inside]) > 1e-8
+        ):
+            return False, f"{cut}: non-zero plasma/E inside #BODY"
+
+        dx = x[:, None] - x[None, :]
+        dy = y[:, None] - y[None, :]
+        d2 = dx * dx + dy * dy
+        d2 = np.where(d2 > 1e-18, d2, np.inf)
+        h_raw = np.sqrt(np.min(d2, axis=1))
+        if not np.all(np.isfinite(h_raw)):
+            return False, f"{cut}: unable to determine finite cell spacing"
+        h = np.where(h_raw < 0.17, 0.125, 0.25)
+        divb_norm = divb * h / np.maximum(bmag, 1e-4)
+
+        ext = (r > 0.55) & (np.abs(x) < 1.75) & (np.abs(y) < 1.75)
+        if not np.any(ext):
+            return False, f"{cut}: no exterior interior points"
+        max_divb_norm = float(np.max(divb_norm[ext]))
+        if not (max_divb_norm < 1e-10):
+            return False, (
+                f"{cut}: |divB|*h/|B|={max_divb_norm:.3e} exceeds 1e-10"
+            )
+
+        wake = (x >= -1.05) & (x <= -0.55) & (np.abs(y) < 0.35)
+        if not np.any(wake):
+            return False, f"{cut}: no nightside wake points"
+        min_ne_wake = float(np.min(ne[wake]))
+        if not (min_ne_wake < 0.1):
+            return False, (
+                f"{cut}: nightside wake not evacuated (min_ne={min_ne_wake:.3f} >= 0.1)"
+            )
+
+        seam = (np.abs(x + 1.0) < 0.03) & (np.abs(y) < 0.60)
+        if not np.any(seam):
+            return False, f"{cut}: no nightside L0/L1 seam points at x=-1.0"
+        max_b1_seam = float(np.max(b1mag[seam]))
+        max_divbc_seam = float(np.max(divbc[seam]))
+        if not (max_b1_seam < 3.0 and max_divbc_seam < 2.0):
+            return False, (
+                f"{cut}: nightside L0/L1 seam artifact at x=-1.0: "
+                f"max|B1|={max_b1_seam:.2f} nT (limit 3.0), "
+                f"max|divBc|={max_divbc_seam:.2f} (limit 2.0)"
+            )
+
+        day = (r >= 0.48) & (r <= 0.70) & (x > 0)
+        if not np.any(day):
+            return False, f"{cut}: no dayside body-adjacent points"
+        max_ex_day = float(np.max(np.abs(frame["EX"][day])))
+        if not (max_ex_day < 3000.0):
+            return False, (
+                f"{cut}: dayside body-adjacent max|Ex|={max_ex_day:.1f} uV/m "
+                f"(limit 3000.0)"
+            )
+
+        ext_qc = float(np.max(np.abs(qc[ext])))
+        if not (ext_qc < 8.0e4):
+            return False, f"{cut}: excessive exterior |QC|={ext_qc:.2e}"
+
+        if cut == "z=0":
+            up_ez = (x >= 1.15) & (x <= 1.75) & (np.abs(y) <= 0.50)
+            if not np.any(up_ez):
+                return False, "z=0: no upstream convection band"
+            mean_ez = float(np.mean(frame["EZ"][up_ez]))
+            if not (350.0 <= mean_ez <= 550.0):
+                return False, (
+                    f"z=0: upstream convection EZ={mean_ez:.1f} uV/m outside [350, 550]"
+                )
+
+        summaries.append(
+            f"{cut}: divB={max_divb_norm:.1e}, wake_min_ne={min_ne_wake:.4f}, "
+            f"seam_B1={max_b1_seam:.2f}, seam_divBc={max_divbc_seam:.2f}, "
+            f"day_Ex={max_ex_day:.0f}uV/m"
+        )
+
+    return True, "Implicit1 wake-interface verified (" + "; ".join(summaries) + ")"
+
+
 def validate_plot(test_name=None):
     """Verify upstream L0 collar PPC, boundary density, and L0/L1 smoothness."""
     plots_dir = os.path.join(RUN_DIR, "PC", "plots")
+    if _is_comoving_b0_implicit1(test_name):
+        return _validate_plot_comoving_b0_implicit1(plots_dir)
+
     out_files = sorted(glob.glob(os.path.join(plots_dir, "z=0*.out")))
     if not out_files:
         return False, f"No z=0*.out plot files found in {plots_dir}"
