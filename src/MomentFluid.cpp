@@ -425,17 +425,21 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE IntVect corner_node(IntVect const& c,
 
 constexpr int nCorner = 1 << nDim;
 
-// Mean of a cell array over the cells around a node.
+// Density of the viscosity at a node: the mean of the cells around it, but at
+// most room times the smallest one. A pass divides the viscous force by the
+// density of the cell, so with the mean alone the velocity of a light cell
+// next to a dense one would grow. See MomentFluid::limit_diffusion().
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
-node_mean(Array4<Real const> const& a, IntVect const& node) {
-  Real sum = 0.0;
+visc_density(Array4<Real const> const& rho, IntVect const& node, Real room) {
+  Real sum = 0.0, low = rho(node);
   for (int corner = 0; corner < nCorner; ++corner) {
     IntVect c = node;
     for (int t = 0; t < nDim; ++t)
       c[t] -= (corner >> t) & 1;
-    sum += a(c);
+    sum += rho(c);
+    low = amrex::min(low, rho(c));
   }
-  return sum / nCorner;
+  return amrex::min(sum / nCorner, room * low);
 }
 
 // Fluid state with nP pressure components from the mass, momentum and momentum
@@ -559,7 +563,7 @@ void MomentFluid::define(const BoxArray& ba, const DistributionMapping& dm,
     if (nP == 2)
       distribute_FabArray(gyration[s], ba, dm, 2, 1, false);
     if (param.useDissipation)
-      distribute_FabArray(ownDiff[s], nodeBA, dm, 3, 0, false);
+      distribute_FabArray(ownDiff[s], nodeBA, dm, 4, 0, false);
   }
   distribute_FabArray(cellB, ba, dm, 3, 1, false);
   distribute_FabArray(cellDB, ba, dm, 3, 1, false);
@@ -927,8 +931,10 @@ void MomentFluid::calc_sensor() {
 //   b <= dt * (sum of kappa_d / dx_d^2 + the largest of them).
 // The step is stable up to C = 1 if b <= 1, and with 2 or 6 passes up to C = 2
 // if b <= 1 / C^2. The bound holds for any diffusivities if it holds at every
-// node, because every node exchanges among its own cells only. See Section 2.9
-// of the plan.
+// node, because every node exchanges among its own cells only. The viscosity
+// also contains the ratio of the density at the node to the one of the cell.
+// The last component of ownDiff is the room that b leaves for this ratio, see
+// visc_density(). See Section 2.9 of the plan.
 void MomentFluid::limit_diffusion() {
   const Real h = dt;
   const InvDx inv = invDx;
@@ -962,16 +968,19 @@ void MomentFluid::limit_diffusion() {
     }
     // The mass diffusion first, then the one of every species.
     for (int s = -1; s < n_species(); ++s) {
-      FArrayBox& diffFab = s < 0 ? nodeMassDiff[mfi] : ownDiff[s][mfi];
+      const bool hasRoom = s >= 0;
+      FArrayBox& diffFab = hasRoom ? ownDiff[s][mfi] : nodeMassDiff[mfi];
       const Array4<Real> diff = diffFab.array();
-      parallel_for_omp(nodeBox,
-                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                         const Real b = diffusion_number(diff, i, j, k, inv, h);
-                         const Real c = amrex::max(number(i, j, k), Real(1.0));
-                         if (b * c * c > 1.0)
-                           for (int d = 0; d < 3; ++d)
-                             diff(i, j, k, d) /= b * c * c;
-                       });
+      parallel_for_omp(nodeBox, [=] AMREX_GPU_DEVICE(int i, int j,
+                                                     int k) noexcept {
+        const Real c = amrex::max(number(i, j, k), Real(1.0));
+        const Real b = diffusion_number(diff, i, j, k, inv, h) * c * c;
+        if (b > 1.0)
+          for (int d = 0; d < 3; ++d)
+            diff(i, j, k, d) /= b;
+        if (hasRoom)
+          diff(i, j, k, 3) = (b > 0.0) ? amrex::max(Real(1.0), 1.0 / b) : 1.0;
+      });
     }
   }
 }
@@ -1191,7 +1200,7 @@ void MomentFluid::add_transport_diffusion(int s, const MFIter& mfi,
         const Real kf = pair * kap(node, d);
         if (kf <= 0.0)
           continue;
-        const Real visc = kf * node_mean(rs, node);
+        const Real visc = kf * visc_density(rs, node, kap(node, 3));
         for (int m = 0; m < nTrans; ++m) {
           const IntVect c2 = c1 + side_cell(corner, d, m, true);
           Real jump[3];
@@ -1892,7 +1901,7 @@ template <int nP> void MomentFluid::candidate_species(int s) {
             const Real kf = pair * kap(node, d);
             if (kf <= 0.0)
               continue;
-            const Real visc = kf * node_mean(rs, node);
+            const Real visc = kf * visc_density(rs, node, kap(node, 3));
             for (int m = 0; m < nTrans; ++m) {
               const IntVect c2 = c1 + side_cell(corner, d, m, true);
               for (int c = 0; c < 3; ++c) {

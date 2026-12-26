@@ -281,7 +281,8 @@ private:
   amrex::Vector<amrex::MultiFab> gradState;
   // Momentum transport of the last pass.
   amrex::Vector<amrex::MultiFab> slowForce;
-  // Nodal diffusivity of momentum and pressure in every direction.
+  // Nodal diffusivity of momentum and pressure in every direction, and the room
+  // that its limit leaves for density contrasts.
   amrex::Vector<amrex::MultiFab> ownDiff;
   // Six moments: magnetization and relaxation rate, see calc_gyration.
   amrex::Vector<amrex::MultiFab> gyration;
