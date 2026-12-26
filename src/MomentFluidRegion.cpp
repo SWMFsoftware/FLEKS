@@ -29,7 +29,6 @@ void MomentFluid::define_mask(const BoxArray& ba,
     return;
   }
 
-  const Box domain = geom.Domain();
   Long nPIC = 0;
   for (MFIter mfi(mask); mfi.isValid(); ++mfi) {
     // The region has no edges at the periodic boundaries, and every box can
@@ -40,13 +39,7 @@ void MomentFluid::define_mask(const BoxArray& ba,
     const Array4<int> inside = insideFab.array();
     LoopOnCpu(wide, [&](int i, int j, int k) {
       const IntVect cell{ AMREX_D_DECL(i, j, k) };
-      Real xyz[nDim];
-      for (int d = 0; d < nDim; ++d) {
-        const int n = domain.length(d);
-        const int m = (cell[d] - domain.smallEnd(d)) % n;
-        xyz[d] = geom.CellCenter(domain.smallEnd(d) + (m < 0 ? m + n : m), d);
-      }
-      inside(i, j, k) = picRegion.is_inside(xyz) ? 1 : 0;
+      inside(i, j, k) = picRegion->is_inside(cell) ? 1 : 0;
       if (inside(i, j, k) && mfi.validbox().contains(cell))
         ++nPIC;
     });

@@ -28,6 +28,7 @@
 #include "BC.h"
 #include "Constants.h"
 #include "InnerBody.h"
+#include "PicRegionMap.h"
 #include "RefineRegions.h"
 #include "TimeCtr.h"
 
@@ -69,7 +70,7 @@ protected:
   RefineRegions refineRegions;
 
   // The cells with particles (#PICREGION). Empty: all cells.
-  Regions picRegion;
+  PicRegionMap picRegion;
 
   bool isNewGrid = true;
 
@@ -169,7 +170,8 @@ public:
     return vol;
   }
 
-  void set_pic_region(const Regions& in) { picRegion = in; }
+  void set_pic_region(const Regions& in) { picRegion.define(in, Geom(0)); }
+  const PicRegionMap& pic_region() const { return picRegion; }
 
   const RefineRegions* get_refine_regions() const { return &refineRegions; }
 

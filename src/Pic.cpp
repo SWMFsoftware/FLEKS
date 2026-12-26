@@ -513,7 +513,7 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
   }
 
   if (has_pic_region())
-    momentFluid->set_region_shapes(regionShapes);
+    momentFluid->set_region(grid.pic_region());
   if (momentFluid)
     momentFluid->define(boxArray(0), DistributionMap(0), Geom(0));
 

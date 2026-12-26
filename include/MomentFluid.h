@@ -11,7 +11,7 @@
 #include <AMReX_Vector.H>
 
 #include "Constants.h"
-#include "Regions.h"
+#include "PicRegionMap.h"
 
 class FluidInterface;
 class InitialCondition;
@@ -70,9 +70,7 @@ public:
               const amrex::Geometry& geomIn);
 
   // With #PICREGION, call this before define().
-  void set_region_shapes(const amrex::Vector<std::shared_ptr<Shape> >& shapes) {
-    picRegion.define(shapes, param.picRegion);
-  }
+  void set_region(const PicRegionMap& regionIn) { picRegion = &regionIn; }
   bool has_region() const { return hasRegion; }
 
   // Parameters of a later session. The arrays and the state keep their layout,
@@ -330,7 +328,7 @@ private:
   amrex::LayoutData<int> isBoxNearRegion;
 
   // Fixed PIC region.
-  Regions picRegion;
+  const PicRegionMap* picRegion = nullptr;
   bool hasRegion = false;
   bool isExchanged = false;
   amrex::Vector<amrex::MultiFab> totalFlux, extraFlux, gain;

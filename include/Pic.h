@@ -1199,8 +1199,7 @@ public:
   void refresh_intrinsic_fields(amrex::Real tCode);
   // Regional resistivity / hyper-resistivity setup and update methods.
   void set_region_shapes(const amrex::Vector<std::shared_ptr<Shape> > &shapes) {
-    if ((useHybridPIC && (hasRegionalResistivity_ || hasRegionalHyper_)) ||
-        !momentFluidParam.picRegion.empty()) {
+    if (useHybridPIC && (hasRegionalResistivity_ || hasRegionalHyper_)) {
       regionShapes = shapes;
     }
     grid.set_pic_region(Regions(shapes, momentFluidParam.picRegion));
