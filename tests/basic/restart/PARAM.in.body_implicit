@@ -1,0 +1,145 @@
+#DESCRIPTION
+Restart regression test (Semi-Implicit Full PIC with #BODY ambipolar and
+absorbing x-/x+ face boundaries, periodic in y/z). Verifies checkpoint-restart
+persistence of bodyNetCharge and cumulative body/face diagnostic tallies
+(nBodyAbsorb, qBodyAbsorb, mBodyAbsorb, qBodyS*, mOut_xm_*) alongside energies
+and real8 plot fields.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-3.0                    xMin
+ 3.0                    xMax
+-3.0                    yMin
+ 3.0                    yMax
+-3.0                    zMin
+ 3.0                    zMax
+
+#NCELL
+12                      nCellX
+12                      nCellY
+12                      nCellZ
+
+#MAXBLOCKSIZE
+6                       maxBlockSizeX
+6                       maxBlockSizeY
+6                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#BODY
+sphere                  type
+1.0                     radius
+0.0                     center x
+0.0                     center y
+0.0                     center z
+
+#BODYBOUNDARY
+ambipolar               particleBoundary
+linetied                fieldBoundary
+
+#FIELDBOXBOUNDARY
+absorb                  fieldBoxBoundaryLo x-
+absorb                  fieldBoxBoundaryHi x+
+periodic                fieldBoxBoundaryLo y-
+periodic                fieldBoxBoundaryHi y+
+periodic                fieldBoxBoundaryLo z-
+periodic                fieldBoxBoundaryHi z+
+
+#PARTICLEBOXBOUNDARY
+absorb                  particleBoxBoundaryLo x-
+absorb                  particleBoxBoundaryHi x+
+periodic                particleBoxBoundaryLo y-
+periodic                particleBoxBoundaryHi y+
+periodic                particleBoxBoundaryLo z-
+periodic                particleBoxBoundaryHi z+
+
+#FIELDSOLVER
+implicit
+
+#DISCRETIZATION
+0.50                    theta
+0.0                     coefDiff
+
+#EFIELDSOLVER
+1e-12                   EFieldTol
+200                     EFieldIter
+amrex                   solverType
+auto                    precondType
+
+#DIVE
+F                       doCorrectDivE
+
+#PLASMA
+2                       nSpecies
+0.04                    mass        Species 0: electron
+-1.0                    charge
+1.0                     mass        Species 1: ion
+1.0                     charge
+
+#UNIFORMSTATE
+5.0                     rho [/cc]   Species 0: electron
+-200.0                  ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+10000.0                 T [K]
+5.0                     rho [/cc]   Species 1: ion
+-200.0                  ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+10000.0                 T [K]
+0.0                     bx [T]
+5.0e-9                  by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+1.0e-3                  ez [V/m]
+
+#TIMESTEPPING
+T                       useFixedDt
+0.05                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#MONITOR
+5                       dnReport
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#PARTICLES
+2                       nParticle per cell in X
+2                       nParticle per cell in Y
+2                       nParticle per cell in Z
+
+#SAVEPLOT
+1                       nPlot
+z=0 fluid real8 pic     plotString
+5                       dn
+-1.0                    dt
+1                       dx
+
+#SAVERESTART
+T                       doSaveRestart
+5                       dnSaveRestart
+-1.0                    dtSaveRestart
+
+#STOP
+5                       MaxIter
+-1.0                    TimeMax
+
+#RUN
+
+#SAVERESTART
+F                       doSaveRestart
+
+#STOP
+10                      MaxIter
+-1.0                    TimeMax

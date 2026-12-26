@@ -19,6 +19,17 @@ description = "Intrinsic magnetic field: crustal field from a spherical harmonic
 [cases.crustal_nm2_signed]
 description = "Intrinsic magnetic field: crustal field from a spherical harmonic file"
 
+[cases.crustal_pole]
+description = "Intrinsic magnetic field: crustal field on y=0 verifying MeridianGeo=180 and m=1 pole limits."
+exclude_dim = ["2d"]
+# Cross-platform libm/FMA shifts boundary-grazing/resampling particle count by ~1-2.
+count_atol = 10
+
+[cases.crustal_rotated]
+description = "Intrinsic magnetic field: BATSRUS-oriented crustal field with oblique rotation axis and rRef."
+# Cross-platform libm/FMA shifts boundary-grazing/resampling particle count by ~1-2.
+count_atol = 10
+
 [cases.dipole_crustal]
 description = "Intrinsic magnetic field: dipole and crustal field together, the crustal part"
 # Cross-platform libm/FMA shifts boundary-grazing/resampling particle count by ~1-2.

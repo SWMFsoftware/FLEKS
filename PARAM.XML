@@ -2336,13 +2336,44 @@ three header lines (skipped by the reader), followed by one 'n m value' triple
 per coefficient (for each degree i = 1..n, g(i,0) followed by g/h pairs for
 m = 1..i).
 
-The expansion is written for the radius measured in planetary radii and returns
-nanotesla, so the coefficients are converted with #PLANETRADIUS (the radial
-unit) and with the magnetic normalization of #NORMALIZATION. When
-#PLANETRADIUS is absent the planetary radius defaults to lNormSI, so one code
-length unit is then one planetary radius.
+To rotate the planet-fixed harmonic frame into the simulation frame or override
+the expansion reference radius, use #CRUSTALORIENTATION (recommended for
+CheckParam.pl-validated decks). For backward-compatible convenience, FLEKS also
+accepts optional keyed lines (meridianGeo/MeridianGeo, rotAxisTheta/RotAxisTheta,
+rotAxisPhi/RotAxisPhi, rRef) directly after nMax.
+
+The expansion returns nanotesla, so the coefficients are converted with rRef
+(from #CRUSTALORIENTATION, or #PLANETRADIUS when rRef is negative) and with the
+magnetic normalization of #NORMALIZATION. When #PLANETRADIUS is absent it
+defaults to lNormSI, so one code length unit is then one planetary radius.
 
 Only rank zero reads the file and the coefficients are then broadcast.
+</command>
+
+<command name="CRUSTALORIENTATION" alias="CRUSTALORIENTATION_FLEKS0,CRUSTALORIENTATION_FLEKS1,CRUSTALORIENTATION_FLEKS2" multiple="T">
+  <parameter name="meridianGeo" type="real" default="0.0"/>
+  <parameter name="rotAxisTheta" type="real" default="0.0"/>
+  <parameter name="rotAxisPhi" type="real" default="0.0"/>
+  <parameter name="rRef" type="real" default="-1.0"/>
+
+#CRUSTALORIENTATION
+180.0                   meridianGeo    [deg E]
+25.19                   rotAxisTheta   [deg]
+0.0                     rotAxisPhi     [deg]
+3393500.0               rRef           [m; negative uses #PLANETRADIUS]
+
+Sets the planet-fixed orientation and optional expansion reference radius for
+#CRUSTALFIELD, matching SWMF/BATSRUS #MERIDIAN and #ROTATIONAXIS via CON_axes.
+This command may appear before or after #CRUSTALFIELD.
+
+- meridianGeo: East longitude [deg] of the subsolar point (+x) in planet-fixed
+  GEO coordinates (default 0.0).
+- rotAxisTheta: colatitude [deg] of the planet rotation axis (+Z_GEO) from
+  simulation +z (GSE/MSO; default 0.0).
+- rotAxisPhi: azimuth [deg] of the planet rotation axis from simulation +x
+  towards +y (default 0.0).
+- rRef: reference radius [m] of the harmonic expansion (e.g. 3393500.0 for
+  mars_morsch.txt). When negative, #PLANETRADIUS (or lNormSI) is used.
 </command>
 
 <command name="COIL" alias="COIL_FLEKS0,COIL_FLEKS1,COIL_FLEKS2" multiple="T">
