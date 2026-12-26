@@ -702,17 +702,13 @@ void Pic::update_E_M_dot_E(const MultiFab& inMF, MultiFab& outMF, int iLev) {
   std::string nameFunc = "Pic::update_E_M_dot_E";
   timing_func(nameFunc);
 
-  if (!momentFluid) {
+  if (has_particle_species())
     apply_mass_matrix(inMF, outMF, iLev);
-    return;
-  }
-  const Real c0 = fourPI * fsolver.theta * tc->get_dt();
-  momentFluid->apply_response(inMF, outMF, c0);
-  if (has_particle_species()) {
-    MultiFab particleMF(outMF.boxArray(), outMF.DistributionMap(), nDim3, 0);
-    apply_mass_matrix(inMF, particleMF, iLev);
-    MultiFab::Add(outMF, particleMF, 0, 0, nDim3, 0);
-  }
+  else
+    outMF.setVal(0.0);
+  if (momentFluid)
+    momentFluid->add_response(inMF, outMF,
+                              fourPI * fsolver.theta * tc->get_dt());
 }
 
 //==========================================================

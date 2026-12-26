@@ -110,30 +110,33 @@ public:
     // sufficient for the passes to converge.
     amrex::Real bound = 0.0;
   };
+  // The ghost cells of the state must be filled, as after fill_node_moments().
   TransportRate max_transport_rate();
 
-  // Step 1: known quantities at the start of the step.
-  void begin_step(const amrex::MultiFab& nodeB, amrex::Real dtIn);
+  // Step 1: known quantities at the start of the step. Returns
+  // max_transport_rate().
+  TransportRate begin_step(const amrex::MultiFab& nodeB, amrex::Real dtIn);
   // Dissipation and everything that depends on it. Call again for a retry.
   void prepare();
 
   // One pass: transport with the last state and the magnetic field change of
   // nodeE, then add the current for E = 0 to nodeJ.
   void transport(const amrex::MultiFab& nodeE, amrex::MultiFab& nodeJ);
-  // out = coef * (current caused by the electric field nodeE).
-  void apply_response(const amrex::MultiFab& nodeE, amrex::MultiFab& out,
-                      amrex::Real coef) const;
-  // Norm of the currents that the species carry at their flow plus sound speed,
-  // without their cancellation. It sets the roundoff of the total current.
-  amrex::Real current_scale() const;
+  // Add coef * (current caused by the electric field nodeE) to outMF.
+  void add_response(const amrex::MultiFab& nodeE, amrex::MultiFab& outMF,
+                    amrex::Real coef) const;
+  // Local sum over cells and species of the squared current that a species
+  // carries at its flow plus sound speed, without the cancellation among the
+  // species. It sets the roundoff of the total current.
+  amrex::Real sum_current2() const;
   // End of a pass: add the velocity caused by the solved field.
   void add_field_kick(const amrex::MultiFab& nodeE);
 
   // Conservative update for the solved field, without storing it. Returns the
   // number of cells whose density or internal energy is not positive.
   amrex::Long make_candidate(const amrex::MultiFab& nodeE);
-  // Switch the dissipation on in nLayer cells around the bad cells.
-  void force_dissipation(int nLayer);
+  // Switch the dissipation on in nWide cells around the bad cells.
+  void force_dissipation(int nWide);
   // Move internal energy into the bad cells from a region around them, which
   // grows until it holds enough. Returns false and the reason if that fails.
   bool borrow_energy(std::string& reason);
@@ -172,7 +175,8 @@ public:
 
   // ---------------- Fixed PIC region (#PICREGION) -----------------
   // Component 0: 1 in the fluid cells and 0 in the PIC cells. Component 1: the
-  // distance from the PIC cells, counted in cells up to nLayer + 1.
+  // distance from the PIC cells, counted in cells up to nLayer + 1. Without a
+  // region all cells are fluid cells.
   const amrex::MultiFab& fluid_mask() const { return mask; }
   // Set the state of the PIC cells to the moments of the particles. Same input
   // as set_from_moments().
@@ -216,25 +220,42 @@ public:
 
   // The functions below are parts of the steps above. They are public because
   // CUDA does not allow device lambdas in private member functions.
-  template <int nP> void prepare_species(int iSpecies);
+  //
+  // MomentFluid.cpp
+  template <int nP> void predict_density(int iSpecies);
   template <int nP> void transport_species(int iSpecies);
-  template <int nP> void candidate_species(int iSpecies);
-  template <int nP> void accept_species(int iSpecies);
   template <int nP>
-  void interface_divergence(int iSpecies, const amrex::MFIter& mfi,
-                            bool useNewVelocity,
-                            amrex::FArrayBox& divFab) const;
-  void define_region(const amrex::BoxArray& ba,
-                     const amrex::DistributionMapping& dm);
-  void add_interface_diffusion();
+  void candidate_velocity(int iSpecies, const amrex::MultiFab& nodeE);
+  template <int nP> void accept_species(int iSpecies);
   void average_B(const amrex::MultiFab& nodeB);
-  void calc_sensor();
-  void limit_diffusion();
   void calc_gyration(int iSpecies);
+  void calc_relaxation(int iSpecies);
+  void add_species_response(int iSpecies);
+  void calc_diffusion_work(const amrex::MultiFab& nodeE);
+  void candidate_energy(int iSpecies);
+  amrex::Long count_bad_cells(int iSpecies) const;
+  void pressure_tensor(int iSpecies, const amrex::MFIter& mfi,
+                       const amrex::Array4<amrex::Real const>& y, bool useMidB,
+                       amrex::FArrayBox& tensorFab) const;
+  void update_ghosts_and_gyration(int iSpecies, const amrex::MultiFab& nodeB);
+  // MomentFluidDissipation.cpp
+  void calc_sensor();
+  void raise_switch(int iSpecies);
+  void calc_diffusivity(const amrex::MFIter& mfi);
+  void limit_diffusion(const amrex::MFIter& mfi);
+  void set_viscosity_density();
   void add_transport_diffusion(int iSpecies, const amrex::MFIter& mfi,
                                amrex::FArrayBox& diffFab) const;
   void fill_neutral_density(int iSpecies, const amrex::MFIter& mfi,
                             amrex::FArrayBox& rhoFab) const;
+  bool borrow_species_energy(int iSpecies);
+  // MomentFluidRegion.cpp
+  void define_mask(const amrex::BoxArray& ba,
+                   const amrex::DistributionMapping& dm);
+  void add_interface_diffusion(const amrex::MFIter& mfi);
+  void interface_divergence(int iSpecies, const amrex::MFIter& mfi,
+                            bool useNewVelocity,
+                            amrex::FArrayBox& divFab) const;
 
 private:
   struct Species {
@@ -247,8 +268,6 @@ private:
     int nP = 1;
   };
 
-  // Components of a fluid state.
-  static constexpr int iR_ = 0, iU_ = 1, iP_ = 4;
   // Width of the dissipation next to the PIC cells, in nodes.
   static constexpr int nLayer = 4;
 
@@ -265,13 +284,20 @@ private:
   // True if any species has six moments.
   bool hasGyrotropic = false;
 
+  amrex::Real cell_volume() const {
+    amrex::Real volume = 1.0;
+    for (int d = 0; d < nDim; ++d)
+      volume *= geom.CellSize(d);
+    return volume;
+  }
+
   amrex::Geometry geom;
   amrex::GpuArray<amrex::Real, nDim3> invDx = { 0.0, 0.0, 0.0 };
   // False for a direction with a single cell (fake 2D).
   amrex::GpuArray<bool, nDim3> isActive = { false, false, false };
 
-  // Fluid state (rho, u, pressure components) at t_n: state[iSpecies][iLev =
-  // 0].
+  // Fluid state at t_n, see MomentFluidKernels.h for its components:
+  // state[iSpecies][iLev = 0].
   amrex::Vector<amrex::Vector<amrex::MultiFab> > state;
   // Midpoint state of the last pass, and the new state.
   amrex::Vector<amrex::MultiFab> midState, newState;
@@ -281,11 +307,15 @@ private:
   amrex::Vector<amrex::MultiFab> gradState;
   // Momentum transport of the last pass.
   amrex::Vector<amrex::MultiFab> slowForce;
-  // Nodal diffusivity of momentum and pressure in every direction, and the room
-  // that its limit leaves for density contrasts.
+  // rho c^2 of the fastest wave at t_n, from max_transport_rate().
+  amrex::Vector<amrex::MultiFab> stiff;
+  // Nodal diffusivity of momentum and pressure in every direction, and the
+  // density of the viscosity.
   amrex::Vector<amrex::MultiFab> ownDiff;
-  // Six moments: magnetization and relaxation rate, see calc_gyration.
+  // Six moments: how well the gyration ties the pressure to the magnetic field.
   amrex::Vector<amrex::MultiFab> gyration;
+  // Six and ten moments: relaxation of the anisotropy, see calc_gyration().
+  amrex::Vector<amrex::MultiFab> relaxation;
 
   amrex::MultiFab cellB, cellDB;
   amrex::MultiFab response; // 3x3 current response to E
@@ -294,13 +324,15 @@ private:
   amrex::MultiFab forced;       // 1 where a retry forces the dissipation
   amrex::MultiFab cellWork;     // work of E on the diffusive current
 
+  // Fluid cells and the distance from the PIC cells, see fluid_mask().
+  amrex::MultiFab mask;
+  // True for the boxes that touch the dissipative layer around the PIC region.
+  amrex::LayoutData<int> isBoxNearRegion;
+
   // Fixed PIC region.
   Regions picRegion;
   bool hasRegion = false;
   bool isExchanged = false;
-  amrex::MultiFab mask;
-  // True for the boxes that touch the dissipative layer.
-  amrex::LayoutData<int> isBoxNearRegion;
   amrex::Vector<amrex::MultiFab> totalFlux, extraFlux, gain;
   amrex::Vector<amrex::Vector<amrex::MultiFab> > memory;
 

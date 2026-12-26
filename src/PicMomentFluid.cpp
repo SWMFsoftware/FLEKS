@@ -394,53 +394,12 @@ void Pic::update_moment_fluid() {
   const bool hasRegion = has_pic_region();
   if (hasRegion)
     fill_pic_cells();
-
-  // The passes converge fast if the bound is at most 1. It uses the extremes
-  // over the neighbors of a cell and is often twice the actual number, for
-  // example in noise next to a PIC region. So a larger bound is allowed as long
-  // as the passes converge and the actual number keeps all waves stable.
-  const auto rate = fluid.max_transport_rate();
-  const Real actual = dt * rate.actual, courant = dt * rate.bound;
-  const Real maxActual = max_transport_number();
-  if (!(actual <= maxActual))
-    Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
-          "(flow + sound speed) / dx = " + std::to_string(actual) +
-          " must not exceed " + std::to_string(static_cast<int>(maxActual)) +
-          " with nPass = " + std::to_string(momentFluidParam.nPass) + ".");
-  constexpr Real maxCourant = 3.0;
-  if (!(courant <= maxCourant))
-    Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
-          "(flow + sound speed) / dx with the extreme values of neighbor " +
-          "cells = " + std::to_string(courant) + " must not exceed 3.");
-  if (courant > 1.0 && doReport)
-    Print() << printPrefix
-            << " #MOMENTFLUID: dt * (flow + sound speed) / dx = " << actual
-            << ", and " << courant
-            << " with the extreme values of neighbor cells, is above 1. The "
-               "passes may converge slowly.\n";
-
   nodeB[iLev].FillBoundary(period);
   nodeE[iLev].FillBoundary(period);
-  fluid.begin_step(nodeB[iLev], dt);
-
-  if (hasRegion && doReport) {
-    // The particles that leave the region do not return after half a gyration.
-    // If a step takes many gyrations, the noise of this exchange feeds the
-    // electric field at the interface.
-    Real qomMax = 0.0, b2 = 0.0;
-    for (int i = 0; i < nSpecies; ++i)
-      qomMax = std::max(qomMax, std::abs(fi->get_species_charge(i) /
-                                         fi->get_species_mass(i)));
-    for (int c = 0; c < nDim3; ++c)
-      b2 += std::pow(nodeB[iLev].norm0(c), 2);
-    const Real angle = dt * qomMax * std::sqrt(b2);
-    constexpr Real maxAngle = 5.0;
-    if (angle > maxAngle)
-      Print() << printPrefix << " #PICREGION: warning: the time step times the "
-              << "largest gyrofrequency is up to " << angle << ". Above "
-              << maxAngle
-              << " the edge of the region is not stable in long runs.\n";
-  }
+  const Real courant =
+      check_transport_number(fluid.begin_step(nodeB[iLev], dt));
+  if (hasRegion && doReport)
+    check_gyration_number();
 
   // Right-hand side of the field equation with the current of the particles
   // only. The passes use jHat for the current of the fluids.
@@ -451,28 +410,7 @@ void Pic::update_moment_fluid() {
     jHat[iLev].setVal(0.0);
   update_E_rhs(rhsMF, iLev);
 
-  // A retry repeats the step with dissipation around the failed cells. Without
-  // dissipation it would only repeat the same step.
-  const bool useRetry = momentFluidParam.useDissipation;
-  const int nTryMax = useRetry ? 4 : 1;
-  Real tolerance = 0.0;
-  std::string reason;
-  for (int iTry = 0; iTry < nTryMax; ++iTry) {
-    fluid.prepare();
-    tolerance = solve_moment_fluid_passes(rhsMF, iLev);
-    if (fluid.make_candidate(nodeEth[iLev]) == 0)
-      break;
-    if (iTry + 1 < nTryMax) {
-      fluid.force_dissipation(2 + iTry);
-    } else if (!hasRegion && !fluid.borrow_energy(reason)) {
-      // With a region the final step below repairs the energy.
-      Abort(printPrefix + " #MOMENTFLUID: " + reason +
-            (useRetry ? " after three retries. Reduce"
-                      : ". Set useDissipation to T, reduce") +
-            " the time step or refine the grid.");
-    }
-  }
-
+  const Real tolerance = solve_moment_fluid(rhsMF, iLev);
   constexpr Real maxPassChange = 0.01;
   if (courant > 1.0 && !(lastESolverMaxRelErr <= maxPassChange))
     Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
@@ -483,36 +421,14 @@ void Pic::update_moment_fluid() {
   // energy error of a step is proportional to it.
   MultiFab& residual = solverRhsNode1[iLev];
   calc_moment_fluid_residual(rhsMF, residual, iLev);
-  const Real norm = set_moment_fluid_solver_rhs(residual, iLev);
-  // The negated comparisons also catch NaN.
-  lastESolverFailed = !(norm <= tolerance);
-  if (lastESolverFailed) {
-    const std::string text = " the residual of the E solver is " +
-                             std::to_string(norm / tolerance) +
-                             " times its tolerance.";
-    constexpr Real maxRatio = 100.0;
-    if (!(norm <= maxRatio * tolerance))
-      Abort(printPrefix +
-            " #MOMENTFLUID: the E solver did not converge:" + text +
-            " Increase the number of iterations in #EFIELDSOLVER or reduce the "
-            "time step.");
-    Print() << printPrefix << " #MOMENTFLUID: warning:" << text << "\n";
-  }
-  if (hasRegion) {
-    // The mass flux of every species through the interface is the one in the
-    // solved field equation.
-    for (int s = 0; s < fluid.n_species(); ++s) {
-      MultiFab nodeFlux(nodeE[iLev].boxArray(), nodeE[iLev].DistributionMap(),
-                        nDim3, 1);
-      nodeFlux.setVal(0.0);
-      parts[fluid.species_id(s)]->add_interface_flux(
-          nodeFlux, fluid.fluid_mask(), nodeEth[iLev], nodeB[iLev], dt, iLev);
-      nodeFlux.SumBoundary(period);
-      fluid.set_particle_flux(s, nodeFlux);
-    }
-  } else {
+  Real norm2 = load_moment_fluid_rhs(residual, iLev);
+  ParallelDescriptor::ReduceRealSum(norm2);
+  check_moment_fluid_residual(std::sqrt(norm2), tolerance);
+
+  if (hasRegion)
+    set_interface_flux();
+  else
     fluid.accept();
-  }
 
   // Ampere's law with the accepted current. Its right-hand side, not the
   // iterative solution, sets the new E, so the solver tolerance does not enter
@@ -541,6 +457,124 @@ void Pic::update_moment_fluid() {
   fluid.record_pass_change(lastESolverMaxRelErr);
   if (doReport)
     fluid.report(printPrefix);
+}
+
+//==========================================================
+// Stop if the fluids cross too many cells in this step. Returns the number of
+// cells with the extreme values of the neighbors.
+Real Pic::check_transport_number(const MomentFluid::TransportRate& rate) const {
+  const Real dt = tc->get_dt();
+  // The passes converge fast if the bound is at most 1. It uses the extremes
+  // over the neighbors of a cell and is often twice the actual number, for
+  // example in noise next to a PIC region. So a larger bound is allowed as long
+  // as the passes converge and the actual number keeps all waves stable.
+  const Real actual = dt * rate.actual, courant = dt * rate.bound;
+  const Real maxActual = max_transport_number();
+  if (!(actual <= maxActual))
+    Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
+          "(flow + sound speed) / dx = " + std::to_string(actual) +
+          " must not exceed " + std::to_string(static_cast<int>(maxActual)) +
+          " with nPass = " + std::to_string(momentFluidParam.nPass) + ".");
+  constexpr Real maxCourant = 3.0;
+  if (!(courant <= maxCourant))
+    Abort(printPrefix + " #MOMENTFLUID: the time step is too large. dt * " +
+          "(flow + sound speed) / dx with the extreme values of neighbor " +
+          "cells = " + std::to_string(courant) + " must not exceed 3.");
+  if (courant > 1.0 && doReport)
+    Print() << printPrefix
+            << " #MOMENTFLUID: dt * (flow + sound speed) / dx = " << actual
+            << ", and " << courant
+            << " with the extreme values of neighbor cells, is above 1. The "
+               "passes may converge slowly.\n";
+  return courant;
+}
+
+//==========================================================
+// Warn if a step takes many gyrations at the edge of the PIC region.
+void Pic::check_gyration_number() const {
+  const int iLev = 0;
+  const Real dt = tc->get_dt();
+  // The particles that leave the region do not return after half a gyration.
+  // If a step takes many gyrations, the noise of this exchange feeds the
+  // electric field at the interface.
+  Real qomMax = 0.0, b2 = 0.0;
+  for (int i = 0; i < nSpecies; ++i)
+    qomMax = std::max(
+        qomMax, std::abs(fi->get_species_charge(i) / fi->get_species_mass(i)));
+  for (int c = 0; c < nDim3; ++c)
+    b2 += std::pow(nodeB[iLev].norm0(c), 2);
+  const Real angle = dt * qomMax * std::sqrt(b2);
+  constexpr Real maxAngle = 5.0;
+  if (angle > maxAngle)
+    Print() << printPrefix << " #PICREGION: warning: the time step times the "
+            << "largest gyrofrequency is up to " << angle << ". Above "
+            << maxAngle
+            << " the edge of the region is not stable in long runs.\n";
+}
+
+//==========================================================
+// Solve for E at the midpoint together with the fluids. Returns the tolerance
+// of the residual.
+Real Pic::solve_moment_fluid(const MultiFab& rhsMF, int iLev) {
+  MomentFluid& fluid = *momentFluid;
+  // A retry repeats the step with dissipation around the failed cells. Without
+  // dissipation it would only repeat the same step.
+  const bool useRetry = momentFluidParam.useDissipation;
+  const int nTryMax = useRetry ? 4 : 1;
+  Real tolerance = 0.0;
+  std::string reason;
+  for (int iTry = 0; iTry < nTryMax; ++iTry) {
+    fluid.prepare();
+    tolerance = solve_moment_fluid_passes(rhsMF, iLev);
+    if (fluid.make_candidate(nodeEth[iLev]) == 0)
+      break;
+    if (iTry + 1 < nTryMax) {
+      fluid.force_dissipation(2 + iTry);
+    } else if (!has_pic_region() && !fluid.borrow_energy(reason)) {
+      // With a region the final step below repairs the energy.
+      Abort(printPrefix + " #MOMENTFLUID: " + reason +
+            (useRetry ? " after three retries. Reduce"
+                      : ". Set useDissipation to T, reduce") +
+            " the time step or refine the grid.");
+    }
+  }
+  return tolerance;
+}
+
+//==========================================================
+void Pic::check_moment_fluid_residual(Real norm, Real tolerance) {
+  // The negated comparisons also catch NaN.
+  lastESolverFailed = !(norm <= tolerance);
+  if (lastESolverFailed) {
+    const std::string text = " the residual of the E solver is " +
+                             std::to_string(norm / tolerance) +
+                             " times its tolerance.";
+    constexpr Real maxRatio = 100.0;
+    if (!(norm <= maxRatio * tolerance))
+      Abort(printPrefix +
+            " #MOMENTFLUID: the E solver did not converge:" + text +
+            " Increase the number of iterations in #EFIELDSOLVER or reduce the "
+            "time step.");
+    Print() << printPrefix << " #MOMENTFLUID: warning:" << text << "\n";
+  }
+}
+
+//==========================================================
+// The mass flux of every species through the interface is the one in the solved
+// field equation.
+void Pic::set_interface_flux() {
+  const int iLev = 0;
+  MomentFluid& fluid = *momentFluid;
+  for (int s = 0; s < fluid.n_species(); ++s) {
+    MultiFab nodeFlux(nodeE[iLev].boxArray(), nodeE[iLev].DistributionMap(),
+                      nDim3, 1);
+    nodeFlux.setVal(0.0);
+    parts[fluid.species_id(s)]->add_interface_flux(nodeFlux, fluid.fluid_mask(),
+                                                   nodeEth[iLev], nodeB[iLev],
+                                                   tc->get_dt(), iLev);
+    nodeFlux.SumBoundary(Geom(iLev).periodicity());
+    fluid.set_particle_flux(s, nodeFlux);
+  }
 }
 
 //==========================================================
@@ -642,16 +676,15 @@ void Pic::calc_moment_fluid_residual(const MultiFab& rhsMF, MultiFab& residual,
 }
 
 //==========================================================
-// Load the solver with a vector. Returns the norm of the vector, which counts
-// every node once.
-Real Pic::set_moment_fluid_solver_rhs(const MultiFab& rhsMF, int iLev) {
+// Load the solver with a vector. Returns the local sum of its squares, which
+// counts every node once.
+Real Pic::load_moment_fluid_rhs(const MultiFab& rhsMF, int iLev) {
   eSolver.reset(get_local_node_or_cell_number(nodeE[iLev]));
   convert_3d_to_1d(rhsMF, eSolver.rhs, iLev);
   Real sum = 0.0;
   for (int i = 0; i < eSolver.get_nSolve(); ++i)
     sum += eSolver.rhs[i] * eSolver.rhs[i];
-  ParallelDescriptor::ReduceRealSum(sum);
-  return std::sqrt(sum);
+  return sum;
 }
 
 //==========================================================
@@ -666,10 +699,15 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
   lastESolverMaxIter = 0;
   lastESolverMaxRelErr = 0.0;
 
+  // Local sums of squares, which one reduction per pass adds up.
+  enum { iResidual, iCurrent, iRhs, iFlow, nSum };
+  Real sums[nSum];
+  sums[iRhs] = load_moment_fluid_rhs(rhsMF, iLev);
+
   // The largest term of the equation sets the roundoff of the residual. The
   // current can be much larger than the right-hand side: the response of the
   // fluid to E balances it.
-  Real maxTerm = set_moment_fluid_solver_rhs(rhsMF, iLev);
+  Real maxTerm = 0.0;
   const Real jCoef = fourPI * fsolver.theta * tc->get_dt();
 
   // The first residual is usually the largest, but it can vanish: the currents
@@ -680,19 +718,24 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
   for (int iPass = 0; iPass < momentFluidParam.nPass; ++iPass) {
     jHat[iLev].setVal(0.0);
     momentFluid->transport(nodeEmid, jHat[iLev]);
-    maxTerm = std::max(maxTerm,
-                       jCoef * set_moment_fluid_solver_rhs(jHat[iLev], iLev));
-
+    sums[iCurrent] = load_moment_fluid_rhs(jHat[iLev], iLev);
     MultiFab& residual = solverRhsNode1[iLev];
     calc_moment_fluid_residual(rhsMF, residual, iLev);
-    const Real norm = set_moment_fluid_solver_rhs(residual, iLev);
+    sums[iResidual] = load_moment_fluid_rhs(residual, iLev);
+    // If the currents of the species cancel, the total current is only
+    // roundoff, so the first pass adds the currents without the cancellation.
+    if (iPass == 0)
+      sums[iFlow] = momentFluid->sum_current2();
+    ParallelDescriptor::ReduceRealSum(sums, iPass == 0 ? nSum : iRhs);
+    const Real norm = std::sqrt(sums[iResidual]);
     maxNorm = std::max(maxNorm, norm);
+    maxTerm = std::max(maxTerm, jCoef * std::sqrt(sums[iCurrent]));
+    if (iPass == 0)
+      maxTerm = std::max(
+          { maxTerm, std::sqrt(sums[iRhs]), jCoef * std::sqrt(sums[iFlow]) });
 
     // Solve to an absolute error relative to the largest residual so far, but
-    // not below roundoff. The relative tolerance is never less than tol. If the
-    // currents of the species cancel, the total current is only roundoff.
-    if (iPass == 0)
-      maxTerm = std::max(maxTerm, jCoef * momentFluid->current_scale());
+    // not below roundoff. The relative tolerance is never less than tol.
     tolerance = std::max(tol * maxNorm, 100.0 * eps * maxTerm);
     if (norm > tolerance) {
       eSolver.set_tol(tolerance / norm);

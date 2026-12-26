@@ -72,6 +72,8 @@ description = "Drift across B through a fixed PIC region at the periodic boundar
 
 [cases.region_edge]
 description = "Noise at the edges of PIC regions in a plasma at rest, ten-moment fluids."
+# Roundoff grows in the noise of the particles: one and two processes differ by 4e-6.
+rtol = 2e-5
 
 [cases.region3d]
 description = "Flow through a fixed PIC region in three dimensions."

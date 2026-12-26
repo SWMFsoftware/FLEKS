@@ -39,6 +39,7 @@ LAUNCHERS = (
     "ParticleToMesh",
     "MeshToParticle",
     "ParReduce",
+    "count_cells",
     "AMREX_HOST_DEVICE_PARALLEL_FOR_1D",
     "AMREX_HOST_DEVICE_PARALLEL_FOR_3D",
     "AMREX_HOST_DEVICE_PARALLEL_FOR_4D",

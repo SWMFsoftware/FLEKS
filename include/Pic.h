@@ -1348,10 +1348,16 @@ public:
   void update_moment_fluid_charge();
   // Warn if the initial state violates Gauss's law.
   void check_moment_fluid_charge();
-  // Returns the tolerance of the residual.
+  // Parts of update_moment_fluid(). The two solve functions return the
+  // tolerance of the residual.
+  amrex::Real check_transport_number(
+      const MomentFluid::TransportRate &rate) const;
+  void check_gyration_number() const;
+  amrex::Real solve_moment_fluid(const amrex::MultiFab &rhsMF, int iLev);
   amrex::Real solve_moment_fluid_passes(const amrex::MultiFab &rhsMF, int iLev);
-  amrex::Real set_moment_fluid_solver_rhs(const amrex::MultiFab &rhsMF,
-                                          int iLev);
+  void check_moment_fluid_residual(amrex::Real norm, amrex::Real tolerance);
+  void set_interface_flux();
+  amrex::Real load_moment_fluid_rhs(const amrex::MultiFab &rhsMF, int iLev);
   void calc_moment_fluid_residual(const amrex::MultiFab &rhsMF,
                                   amrex::MultiFab &residual, int iLev);
 
