@@ -492,12 +492,25 @@ def validate_log(pic_diags=None, test_name=None):
                     f"Unexpected tally table shape in {c5_path}: {c5_spec}x{c5_num}",
                 )
             for s in range(c5_spec):
-                if not (c5_vals[s][11] > 0.0 and c5_vals[s][17] > 0.0):
+                qom_sign = -1.0 if s == 0 else 1.0
+                if not (
+                    c5_vals[s][11] > 0.0
+                    and c5_vals[s][17] > 0.0
+                    and c5_vals[s][29] > 0.0
+                    and qom_sign * c5_vals[s][23] > 0.0
+                ):
                     return (
                         False,
-                        f"Expected positive x- faceOutMass (slot 11) and "
-                        f"absorbTallyCount (slot 17) for species {s} at cycle 5, "
-                        f"got {c5_vals[s][11]}, {c5_vals[s][17]}",
+                        f"Unexpected x- tally sign for species {s} at cycle 5: "
+                        f"faceOutMass={c5_vals[s][11]}, count={c5_vals[s][17]}, "
+                        f"charge={c5_vals[s][23]}, mass={c5_vals[s][29]}",
+                    )
+                if not _rel_close(c5_vals[s][29], c5_vals[s][11], rtol=1e-12, atol=1e-12):
+                    return (
+                        False,
+                        f"Cycle-5 x- absorbTallyMass (slot 29) mismatch vs "
+                        f"faceOutMass (slot 11) for species {s}: "
+                        f"{c5_vals[s][29]:.15e} vs {c5_vals[s][11]:.15e}",
                     )
 
         try:
@@ -658,38 +671,65 @@ def validate_log(pic_diags=None, test_name=None):
                         f"Body absorb count/mass decreased for species {s}: "
                         f"({o_vals[s][0]}, {o_vals[s][2]}) < ({seeded[s][0]}, {seeded[s][2]})",
                     )
-                # x- absorbing face must accumulate strictly on cycle 6 for both species.
-                # Note: pre-existing absorb_tally() omits qomSign on absorbTallyMass
-                # (include/Particles.h:1217,1223), so electron (s=0) slot 29 decreases.
+                # x- absorbing face must accumulate strictly on cycle 6 for both
+                # species, with negative electron charge and positive mass matching
+                # faceOutMass.
                 qom_sign = -1.0 if s == 0 else 1.0
-                for j in (11, 17, 23):
+                for j in (11, 17, 29):
                     if not (o_vals[s][j] > seeded[s][j]):
                         return (
                             False,
                             f"Expected x- tally slot ({s}, {j}) to increase above seeded "
                             f"{seeded[s][j]:.15e}, got {o_vals[s][j]:.15e}",
                         )
-                if not (qom_sign * (o_vals[s][29] - seeded[s][29]) > 0.0):
+                if not (qom_sign * (o_vals[s][23] - seeded[s][23]) > 0.0):
                     return (
                         False,
-                        f"Expected x- absorbTallyMass slot ({s}, 29) to move by sign "
-                        f"{qom_sign:+.0f} from seeded {seeded[s][29]:.15e}, "
-                        f"got {o_vals[s][29]:.15e}",
+                        f"Expected x- absorbTallyCharge slot ({s}, 23) to move by sign "
+                        f"{qom_sign:+.0f} from seeded {seeded[s][23]:.15e}, "
+                        f"got {o_vals[s][23]:.15e}",
                     )
-                # x+ absorbing face must remain monotonic relative to seeded.
-                for j in (12, 18, 24):
+                if not _rel_close(
+                    o_vals[s][29] - seeded[s][29],
+                    o_vals[s][11] - seeded[s][11],
+                    rtol=1e-12,
+                    atol=1e-12,
+                ):
+                    return (
+                        False,
+                        f"x- absorbTallyMass delta (slot 29) mismatch vs "
+                        f"faceOutMass delta (slot 11) for species {s}: "
+                        f"{o_vals[s][29] - seeded[s][29]:.15e} vs "
+                        f"{o_vals[s][11] - seeded[s][11]:.15e}",
+                    )
+                # x+ absorbing face must remain monotonic relative to seeded, with
+                # charge signed by qomSign and mass delta matching faceOutMass.
+                for j in (12, 18, 30):
                     if not (o_vals[s][j] >= seeded[s][j]):
                         return (
                             False,
                             f"Expected x+ tally slot ({s}, {j}) >= seeded "
                             f"{seeded[s][j]:.15e}, got {o_vals[s][j]:.15e}",
                         )
-                if not (qom_sign * (o_vals[s][30] - seeded[s][30]) >= 0.0):
+                if not (qom_sign * (o_vals[s][24] - seeded[s][24]) >= 0.0):
                     return (
                         False,
-                        f"Expected x+ absorbTallyMass slot ({s}, 30) to move monotonically "
-                        f"by sign {qom_sign:+.0f} from seeded {seeded[s][30]:.15e}, "
-                        f"got {o_vals[s][30]:.15e}",
+                        f"Expected x+ absorbTallyCharge slot ({s}, 24) to move monotonically "
+                        f"by sign {qom_sign:+.0f} from seeded {seeded[s][24]:.15e}, "
+                        f"got {o_vals[s][24]:.15e}",
+                    )
+                if not _rel_close(
+                    o_vals[s][30] - seeded[s][30],
+                    o_vals[s][12] - seeded[s][12],
+                    rtol=1e-12,
+                    atol=1e-12,
+                ):
+                    return (
+                        False,
+                        f"x+ absorbTallyMass delta (slot 30) mismatch vs "
+                        f"faceOutMass delta (slot 12) for species {s}: "
+                        f"{o_vals[s][30] - seeded[s][30]:.15e} vs "
+                        f"{o_vals[s][12] - seeded[s][12]:.15e}",
                     )
 
             # Summed body-absorb deltas over step 5->6 must match uninterrupted log deltas.
