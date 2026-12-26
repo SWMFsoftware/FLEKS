@@ -130,7 +130,7 @@ T                       useDynamicRegion
 0.0                     uzRegion [km/s]
 ```
 
-`nCellBlock` must divide the size of the grid boxes. The other limits are those of `#PICREGION`: one periodic grid level, CPUs, and no coupling. A region that covers all cells or none is allowed here.
+`nCellBlock` must divide the number of cells of the domain in each direction. A block can lie in several grid boxes. The other limits are those of `#PICREGION`: one periodic grid level, CPUs, and no coupling. A region that covers all cells or none is allowed here.
 
 The log gets the PIC share, the number of converted blocks, and the largest change of the electron density in a conversion.
 
@@ -171,6 +171,23 @@ The region moves with a given velocity through a plasma that needs no PIC, so ev
 | 1, 2, and 4 processes, load balance, restart in the middle | Same result, to roundoff |
 
 **Decision 1.** If a moving edge heats the plasma or loses mass beyond these limits, stop and solve this first. Triggers would only hide it.
+
+**Results of stages 1 and 2 (2026-12-26).** Stage 1 passes: 224 of 226 cases in 2D and 220 of 226 in 3D give the same bytes as before, and the others stop with both programs. For Stage 2, the plasma is that of the GEM inflow with 100 particles per cell.
+
+| Test | Result | Pass |
+|---|---|---|
+| Quiet plasma, 2,000 steps, 2D | Density and temperatures within 0.8% (10 moments) and 0.9% (5 moments) in the region, within 1.1% behind it | Yes |
+| Flow along $\mathbf B$, across $\mathbf B$ | Within 0.5%, 0.8% | Yes |
+| 3D, 400 steps, compared with a fixed region | Density and pressure within 0.5%, velocity within 1.7% | Yes |
+| Property A; property B with parts that merge and split about 60 times | $10^{-14}$; $10^{-15}$ | Yes |
+| Mass; energy | $10^{-14}$; $10^{-12}$ | Yes |
+| 1, 2, and 4 processes, load balance, restart | Same energies to $3\times10^{-14}$; the restart to $10^{-10}$ | Yes |
+| Electric noise | No burst after a conversion. $E^2$ in the region is 0.55 of full PIC, in a fixed region 0.62 | Not within 25%, but lower |
+| Alfvén pulse, 1,200 steps, three seeds | The largest loss of height is 2.0 ± 0.3% if the region holds the whole pulse, and 3.8 ± 0.6% if the front of the pulse leaves it | At the limit; no |
+
+The pulse has $\delta B/B=0.3$ and a plasma beta above one, so ions and electrons that stream along $\mathbf B$ matter, and outside the region the fluid replaces them. The loss is therefore not an error of the conversion alone. The projection of the magnetic field on full PIC has less noise than the height. At the end it is 3.5% low for a moving region of 104 cells, 2.4% for one of 152 cells, 1.4% for a fixed one of 215 cells that holds the pulse all the time without any conversion, and 3.2% for a fixed one of 104 cells that the pulse leaves. So a region must hold the whole structure with a margin, which the buffer of Stage 3 has to provide.
+
+For Stage 3: every process looks at all cells of the domain to find the blocks inside the shapes. The triggers must work on the own cells only.
 
 ### Stage 3 — Triggers
 
