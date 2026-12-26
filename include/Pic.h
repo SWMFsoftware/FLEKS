@@ -364,6 +364,7 @@ private:
   amrex::Vector<amrex::MultiFab> uBg;
   amrex::Vector<amrex::MultiFab> uUpwindE;
   amrex::Vector<amrex::MultiFab> aVacUpwindB;
+  amrex::Vector<amrex::MultiFab> nodeChiP;
   amrex::Vector<amrex::MultiFab> eBg;
 
   // Mach number: u/v_th
@@ -1526,6 +1527,7 @@ public:
 
   void update_B();
 
+  void prepare_node_chi_p();
   void prepare_upwind_E_speed();
   void prepare_curl_upwind_vac_speed();
   void add_curl_upwind_E(amrex::MultiFab &nodeEmf, int iLev);

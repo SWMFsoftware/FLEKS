@@ -3191,9 +3191,9 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
   const bool useChiPWeight =
       (vacRelaxWeight >= Real(0.0)) && (vacRelaxWeight < relaxWeight) &&
       !useHybridPIC && !useExplicitPIC &&
-      (iLev < static_cast<int>(nodeMM.size())) && !nodeMM[iLev].empty() &&
-      nodeMM[iLev].boxArray() == node_box_array(iLev) &&
-      nodeMM[iLev].DistributionMap() == B.DistributionMap();
+      (iLev < static_cast<int>(nodeChiP.size())) && !nodeChiP[iLev].empty() &&
+      nodeChiP[iLev].boxArray() == node_box_array(iLev) &&
+      nodeChiP[iLev].DistributionMap() == B.DistributionMap();
 
   const bool bzFree = is_bz_div_free();
   // Number of cell components taking part in the relaxation.
@@ -3339,13 +3339,9 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
   // r = w_cell * (avg(Bf) - Bc) on the covered cells, zero elsewhere. The
   // components not taking part in the relaxation stay zero, so the adjoint
   // never drives their potential components.
-  const Real c0 = fourPI * fsolver.theta * tc->get_dt();
-  const Real susceptScale = (nDim > 2) ? Real(3.375) : Real(2.25);
 #if (AMREX_SPACEDIM == 2)
-  constexpr int idx0MM = 4 * 9;
   constexpr int kOffMM = 0;
 #else
-  constexpr int idx0MM = 13 * 9;
   constexpr int kOffMM = 1;
 #endif
   r.setVal(0.0);
@@ -3355,9 +3351,9 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
     const auto& bMut = B[mfi].array();
     const auto& t = target[mfi].const_array();
     const auto& st = cell_status(iLev)[mfi].const_array();
-    const Array4<RealMM const> mmArr = useChiPWeight
-                                           ? nodeMM[iLev][mfi].const_array()
-                                           : Array4<RealMM const>();
+    const Array4<Real const> chiArr = useChiPWeight
+                                          ? nodeChiP[iLev][mfi].const_array()
+                                          : Array4<Real const>();
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
       if (bit::is_refined(st(i, j, k))) {
         Real wCell = relaxWeight;
@@ -3366,12 +3362,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
           for (int ok = 0; ok <= kOffMM; ++ok) {
             for (int oj = 0; oj <= 1; ++oj) {
               for (int oi = 0; oi <= 1; ++oi) {
-                const Real* const M_I =
-                    &(mmArr(i + oi, j + oj, k + ok)[idx0MM]);
-                const Real trM = (M_I[0] + M_I[4] + M_I[8]) / Real(3.0);
-                const Real chiCorner =
-                    amrex::max(Real(0.0), susceptScale * c0 * trM);
-                minChiP = amrex::min(minChiP, chiCorner);
+                minChiP = amrex::min(minChiP, chiArr(i + oi, j + oj, k + ok));
               }
             }
           }

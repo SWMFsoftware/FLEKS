@@ -240,8 +240,6 @@ def _validate_plot_comoving_b0(frame):
 
 def _validate_plot_comoving_b0_implicit1(plots_dir):
     """Validate implicit1 wake-interface stabilization on z=0 and y=0 slices."""
-    from scipy.spatial import cKDTree
-
     required = (
         "X",
         "RHOS0",
@@ -271,6 +269,9 @@ def _validate_plot_comoving_b0_implicit1(plots_dir):
         ykey = "Z" if (cut == "y=0" and "Z" in frame) else "Y"
         if ykey not in frame:
             return False, f"Missing {cut} transverse coordinate column {ykey}"
+        for col in (*required, ykey):
+            if not np.all(np.isfinite(frame[col])):
+                return False, f"{cut}: non-finite values in column {col}"
 
         x = frame["X"]
         y = frame[ykey]
@@ -297,9 +298,13 @@ def _validate_plot_comoving_b0_implicit1(plots_dir):
         ):
             return False, f"{cut}: non-zero plasma/E inside #BODY"
 
-        pts = np.column_stack((x, y))
-        dists, _ = cKDTree(pts).query(pts, k=min(8, len(pts)))
-        h_raw = np.where(dists[:, 1:] > 1e-9, dists[:, 1:], np.inf).min(axis=1)
+        dx = x[:, None] - x[None, :]
+        dy = y[:, None] - y[None, :]
+        d2 = dx * dx + dy * dy
+        d2 = np.where(d2 > 1e-18, d2, np.inf)
+        h_raw = np.sqrt(np.min(d2, axis=1))
+        if not np.all(np.isfinite(h_raw)):
+            return False, f"{cut}: unable to determine finite cell spacing"
         h = np.where(h_raw < 0.17, 0.125, 0.25)
         divb_norm = divb * h / np.maximum(bmag, 1e-4)
 
@@ -307,7 +312,7 @@ def _validate_plot_comoving_b0_implicit1(plots_dir):
         if not np.any(ext):
             return False, f"{cut}: no exterior interior points"
         max_divb_norm = float(np.max(divb_norm[ext]))
-        if max_divb_norm >= 1e-10:
+        if not (max_divb_norm < 1e-10):
             return False, (
                 f"{cut}: |divB|*h/|B|={max_divb_norm:.3e} exceeds 1e-10"
             )
@@ -316,7 +321,7 @@ def _validate_plot_comoving_b0_implicit1(plots_dir):
         if not np.any(wake):
             return False, f"{cut}: no nightside wake points"
         min_ne_wake = float(np.min(ne[wake]))
-        if min_ne_wake >= 0.1:
+        if not (min_ne_wake < 0.1):
             return False, (
                 f"{cut}: nightside wake not evacuated (min_ne={min_ne_wake:.3f} >= 0.1)"
             )
@@ -326,7 +331,7 @@ def _validate_plot_comoving_b0_implicit1(plots_dir):
             return False, f"{cut}: no nightside L0/L1 seam points at x=-1.0"
         max_b1_seam = float(np.max(b1mag[seam]))
         max_divbc_seam = float(np.max(divbc[seam]))
-        if max_b1_seam >= 3.0 or max_divbc_seam >= 2.0:
+        if not (max_b1_seam < 3.0 and max_divbc_seam < 2.0):
             return False, (
                 f"{cut}: nightside L0/L1 seam artifact at x=-1.0: "
                 f"max|B1|={max_b1_seam:.2f} nT (limit 3.0), "
@@ -337,14 +342,14 @@ def _validate_plot_comoving_b0_implicit1(plots_dir):
         if not np.any(day):
             return False, f"{cut}: no dayside body-adjacent points"
         max_ex_day = float(np.max(np.abs(frame["EX"][day])))
-        if max_ex_day >= 3000.0:
+        if not (max_ex_day < 3000.0):
             return False, (
                 f"{cut}: dayside body-adjacent max|Ex|={max_ex_day:.1f} uV/m "
                 f"(limit 3000.0)"
             )
 
         ext_qc = float(np.max(np.abs(qc[ext])))
-        if ext_qc >= 8.0e4:
+        if not (ext_qc < 8.0e4):
             return False, f"{cut}: excessive exterior |QC|={ext_qc:.2e}"
 
         if cut == "z=0":
