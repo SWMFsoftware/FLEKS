@@ -1213,14 +1213,14 @@ public:
     if (tally) {
       tally->faceOutMass[face] += qomSign * weight * mass;
       tally->absorbCount[face] += 1.0;
-      tally->absorbCharge[face] += weight * charge;
-      tally->absorbMass[face] += weight * mass;
+      tally->absorbCharge[face] += qomSign * weight * charge;
+      tally->absorbMass[face] += qomSign * weight * mass;
       tally->active = true;
     } else {
       faceOutMass[face] += qomSign * weight * mass;
       absorbTallyCount[face] += 1.0;
-      absorbTallyCharge[face] += weight * charge;
-      absorbTallyMass[face] += weight * mass;
+      absorbTallyCharge[face] += qomSign * weight * charge;
+      absorbTallyMass[face] += qomSign * weight * mass;
     }
   }
 
