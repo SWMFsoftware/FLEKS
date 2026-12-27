@@ -1008,7 +1008,7 @@ The code finds the new edge of the region and the nodes with the additional diff
 
 \subsubsection{Choice of the parameters}
 
-In reconnection runs with $m_i/m_e = 25$ and 100 particles per cell, the triggers \texttt{maxDrift} $= 0.3$ and \texttt{maxTe} of 1.5 times the inflow value gave a mean reconnection rate that differs from full PIC by less than 1\%, with 25\% PIC cells. Limits twice as high, 0.6 and 2 times the inflow value, gave the same agreement with 20\% PIC cells. The drift trigger is needed: with the temperature alone, the reconnection started among fluids and the rate was 29\% too low. The script \texttt{replay\_pic\_region.py} in the folder \texttt{tools} shows the region for the plots of a finished run.
+In reconnection runs with $m_i/m_e = 25$ and 100 particles per cell, the triggers \texttt{maxDrift} $= 0.3$ and \texttt{maxTe} of 1.5 times the inflow value gave a mean reconnection rate that differs from full PIC by less than 1\%, with 25\% PIC cells. Limits twice as high, 0.6 and 2 times the inflow value, also met the criteria of 5\% for the rate and 0.05 for the share of the electrons in the heating, with 20\% to 22\% PIC cells. The drift trigger is needed: with the temperature alone, the reconnection started among fluids and the rate was 29\% too low. The script \texttt{replay\_pic\_region.py} in the folder \texttt{tools} shows the region for the plots of a finished run.
 
 \section{Miscellaneous}
 \subsection{Calculate total pressure tensor from sub groups}
