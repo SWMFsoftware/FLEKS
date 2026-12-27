@@ -81,11 +81,11 @@ void Particles<NStructReal, NStructInt>::sum_to_center(MultiFab& netChargeMF,
             }
           }
 
-          interp.ParticleToMesh(
-              p, chargeArr, 0, 0, 1,
-              [=] AMREX_GPU_DEVICE(const ParticleType& part, int /*comp*/) {
-                return part.rdata(iqp) * invV;
-              });
+          // Plain host lambda: deposit_cell_tiles_colored runs on CPU only.
+          interp.ParticleToMesh(p, chargeArr, 0, 0, 1,
+                                [=](const ParticleType& part, int /*comp*/) {
+                                  return part.rdata(iqp) * invV;
+                                });
 
           if (!doNetChargeOnly) {
             const RealVect dShift(

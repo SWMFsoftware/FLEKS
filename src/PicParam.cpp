@@ -1206,6 +1206,17 @@ void Pic::post_process_param() {
   // the input deck describes.
   if (nSubcycle < 1)
     Abort("Invalid #FIELDSUBCYCLE: nSubcycle must be at least 1.");
+  if (fleksUseGpu) {
+    if (usePIC && !useHybridPIC)
+      Abort("GPU builds currently support only the standalone Hybrid PIC "
+            "solver (#FIELDSOLVER hybrid). Full PIC and explicit full PIC are "
+            "not ported yet.");
+    if (is_body_ionosphere())
+      Abort("GPU builds do not support #IONOSPHERE MI coupling yet.");
+    if (fi && fi->is_init_from_swmf())
+      Abort("GPU builds currently support standalone Hybrid PIC runs only "
+            "(#INITFROMSWMF F).");
+  }
   if (usePIC && pInfo.isRelativistic && solveEM)
     Abort("Error: relativistic #PARTICLEPUSHER is not supported with "
           "#FIELDSOLVER implicit; use explicit, hybrid, none, or "

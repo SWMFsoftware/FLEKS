@@ -349,7 +349,7 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
     for (MFIter mfi(cellStatus[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.fabbox();
       const auto& cellArr = cellStatus[iLev][mfi].array();
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
+      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         bit::set_lev_boundary(cellArr(i, j, k));
         bit::set_not_domain_boundary(cellArr(i, j, k));
       });
@@ -358,7 +358,7 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
     for (MFIter mfi(cellStatus[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<int>& cellArr = cellStatus[iLev][mfi].array();
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
+      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         // Not boundary cell
         bit::set_not_lev_boundary(cellArr(i, j, k));
 
@@ -370,9 +370,9 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
         for (int b = 0, nb = cGridsOld[iLev].size(); b < nb; ++b) {
           const Box isect = box & cGridsOld[iLev][b];
           if (isect.ok()) {
-            ParallelFor(isect, [&](int i, int j, int k) noexcept {
-              bit::set_not_new(cellArr(i, j, k));
-            });
+            ParallelFor(isect,
+                        [=] AMREX_GPU_DEVICE(int i, int j, int k)
+                            noexcept { bit::set_not_new(cellArr(i, j, k)); });
           }
         }
       }
@@ -388,7 +388,7 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
         const Box& box = mfi.validbox();
         const Array4<int>& cellArr = cellStatus[iLev][mfi].array();
         const auto& iRef = iRefine[mfi].array();
-        ParallelFor(box, [&](int i, int j, int k) noexcept {
+        ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
           if (iRef(i, j, k) == iRefined) {
             bit::set_refined(cellArr(i, j, k));
           }
@@ -410,47 +410,48 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
 
     for (MFIter mfi(cellStatus[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.fabbox();
-      const Array4<int>& cellArr = cellStatus[iLev][mfi].array();
       // Find every active-region box that overlaps the coarsened version of
       // this fab.
       const auto isects =
           activeRegion.intersections(amrex::coarsen(box, ratioToLev0));
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
-        if (bit::is_lev_boundary(cellArr(i, j, k))) {
-          IntVect iv0 =
-              amrex::coarsen(IntVect(AMREX_D_DECL(i, j, k)), ratioToLev0);
-          // A ghost cell beyond a periodic face is the image of a cell on the
-          // other side of the domain. Without the wrap, the ghost cells of a
-          // refined level that are outside the level and beyond a periodic
-          // face were marked as domain boundary, and the particles moving
-          // into them were deleted.
-          bool isWrapped = false;
-          for (int iDim = 0; iDim < nDim; ++iDim) {
-            if (!Geom(0).isPeriodic(iDim))
-              continue;
-            const int lo0 = Geom(0).Domain().smallEnd(iDim);
-            const int n0 = Geom(0).Domain().length(iDim);
-            if (iv0[iDim] < lo0 || iv0[iDim] >= lo0 + n0) {
-              iv0[iDim] = lo0 + (((iv0[iDim] - lo0) % n0) + n0) % n0;
-              isWrapped = true;
-            }
-          }
-          bool isInside = false;
-          if (isWrapped) {
-            isInside = activeRegion.contains(iv0);
-          } else {
-            for (const auto& isect : isects) {
-              if (isect.second.contains(iv0)) {
-                isInside = true;
-                break;
+      host_fill_fab(
+          cellStatus[iLev], mfi, box,
+          [&](MFIter&, int i, int j, int k, const Array4<int>& cellArr) {
+            if (bit::is_lev_boundary(cellArr(i, j, k))) {
+              IntVect iv0 =
+                  amrex::coarsen(IntVect(AMREX_D_DECL(i, j, k)), ratioToLev0);
+              // A ghost cell beyond a periodic face is the image of a cell on
+              // the other side of the domain. Without the wrap, the ghost cells
+              // of a refined level that are outside the level and beyond a
+              // periodic face were marked as domain boundary, and the particles
+              // moving into them were deleted.
+              bool isWrapped = false;
+              for (int iDim = 0; iDim < nDim; ++iDim) {
+                if (!Geom(0).isPeriodic(iDim))
+                  continue;
+                const int lo0 = Geom(0).Domain().smallEnd(iDim);
+                const int n0 = Geom(0).Domain().length(iDim);
+                if (iv0[iDim] < lo0 || iv0[iDim] >= lo0 + n0) {
+                  iv0[iDim] = lo0 + (((iv0[iDim] - lo0) % n0) + n0) % n0;
+                  isWrapped = true;
+                }
+              }
+              bool isInside = false;
+              if (isWrapped) {
+                isInside = activeRegion.contains(iv0);
+              } else {
+                for (const auto& isect : isects) {
+                  if (isect.second.contains(iv0)) {
+                    isInside = true;
+                    break;
+                  }
+                }
+              }
+              if (!isInside) {
+                bit::set_domain_boundary(cellArr(i, j, k));
               }
             }
-          }
-          if (!isInside) {
-            bit::set_domain_boundary(cellArr(i, j, k));
-          }
-        }
-      });
+          });
     }
 
     // Mark the cells that belong to the absorbing inner body (see #BODY).
@@ -482,7 +483,7 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
       for (MFIter mfi(cellStatus[iLev]); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<int>& cellArr = cellStatus[iLev][mfi].array();
-        ParallelFor(box, [&](int i, int j, int k) noexcept {
+        ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
           if (!bit::is_body(cellArr(i, j, k))) {
             bit::set_not_body_interior(cellArr(i, j, k));
             return;
@@ -553,7 +554,7 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
     for (MFIter mfi(cellStatus[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<int>& cellArr = cellStatus[iLev][mfi].array();
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
+      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         const int kmin = nDim > 2 ? k - 1 : k;
         const int kmax = nDim > 2 ? k + 1 : k;
         const bool notRefined = !bit::is_refined(cellArr(i, j, k));
@@ -586,7 +587,7 @@ void Grid::update_cell_status(const Vector<BoxArray>& cGridsOld) {
         for (MFIter mfi(cellStatus[iLev]); mfi.isValid(); ++mfi) {
           const Box& box = mfi.fabbox();
           const Array4<int>& cellArr = cellStatus[iLev][mfi].array();
-          ParallelFor(box, [&](int i, int j, int k) noexcept {
+          ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
             if (k < -1 || k > 1)
               cellArr(i, j, k) = cellArr(i, j, 0);
           });
@@ -608,7 +609,7 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
     for (MFIter mfi(nodeStatus[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.fabbox();
       const auto& nodeArr = nodeStatus[iLev][mfi].array();
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
+      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         bit::set_lev_boundary(nodeArr(i, j, k));
         bit::set_not_domain_boundary(nodeArr(i, j, k));
         bit::set_not_refined(nodeArr(i, j, k));
@@ -625,7 +626,7 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
     for (MFIter mfi(nodeStatus[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const auto& nodeArr = nodeStatus[iLev][mfi].array();
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
+      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         // Not boundary cell
         bit::set_not_lev_boundary(nodeArr(i, j, k));
 
@@ -637,9 +638,9 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
         for (int b = 0, nb = nodeBAOld.size(); b < nb; ++b) {
           const Box isect = box & nodeBAOld[b];
           if (isect.ok()) {
-            ParallelFor(isect, [&](int i, int j, int k) noexcept {
-              bit::set_not_new(nodeArr(i, j, k));
-            });
+            ParallelFor(isect,
+                        [=] AMREX_GPU_DEVICE(int i, int j, int k)
+                            noexcept { bit::set_not_new(nodeArr(i, j, k)); });
           }
         }
       }
@@ -650,17 +651,18 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
     // Find domain boundary cells
     for (MFIter mfi(nodeStatus[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.fabbox();
-      const Array4<int>& nodeArr = nodeStatus[iLev][mfi].array();
 
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
-        if (bit::is_lev_boundary(nodeArr(i, j, k))) {
-          Real xyz[nDim];
-          Geom(iLev).LoNode({ AMREX_D_DECL(i, j, k) }, xyz);
-          if (!is_inside_domain(xyz)) {
-            bit::set_domain_boundary(nodeArr(i, j, k));
-          }
-        }
-      });
+      host_fill_fab(
+          nodeStatus[iLev], mfi, box,
+          [&](MFIter&, int i, int j, int k, const Array4<int>& nodeArr) {
+            if (bit::is_lev_boundary(nodeArr(i, j, k))) {
+              Real xyz[nDim];
+              Geom(iLev).LoNode({ AMREX_D_DECL(i, j, k) }, xyz);
+              if (!is_inside_domain(xyz)) {
+                bit::set_domain_boundary(nodeArr(i, j, k));
+              }
+            }
+          });
     }
 
     // Mark the nodes inside the absorbing inner body (see #BODY). The
@@ -690,7 +692,7 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
         const Box& box = mfi.validbox();
         const Array4<int>& nodeArr = nodeStatus[iLev][mfi].array();
         const Array4<int const>& cellArr = cellStatus[iLev][mfi].array();
-        ParallelFor(box, [&](int i, int j, int k) noexcept {
+        ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
           if (!bit::is_body(nodeArr(i, j, k))) {
             bit::set_not_body_interior(nodeArr(i, j, k));
             return;
@@ -774,7 +776,8 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
           dkMin = 0;
         }
         // Is the box the owner of this node?
-        auto is_the_box_owner = [&](int i, int j, int k) {
+        const bool isFake2DLoc = isFake2D;
+        auto is_the_box_owner = [=] AMREX_GPU_HOST_DEVICE(int i, int j, int k) {
           for (int dk = dkMax; dk >= dkMin; dk--)
             for (int dj = djMax; dj >= djMin; dj--)
               for (int di = diMax; di >= diMin; di--) {
@@ -792,8 +795,8 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
           return false;
         };
 
-        ParallelFor(box, [&](int i, int j, int k) noexcept {
-          if (!isFake2D || k == lo.z) {
+        ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+          if (!isFake2DLoc || k == lo.z) {
             if (i == lo.x || i == hi.x || j == lo.y || j == hi.y ||
                 (activeDim == 3 && (k == lo.z || k == hi.z))) {
               // Block boundary nodes.
@@ -813,7 +816,7 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
       // Set the 'edge' status
       // Q: But what is the edge node?
       // A: It is a node at the boundary of a level.
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
+      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         const int kmin = nDim > 2 ? k - 1 : k;
         const int kmax = nDim > 2 ? k + 1 : k;
 
@@ -834,7 +837,7 @@ void Grid::update_node_status(const Vector<BoxArray>& cGridsOld) {
 
       // Set the 'refined' status for nodes
       const auto& cell = cellStatus[iLev][mfi].array();
-      ParallelFor(box, [&](int i, int j, int k) noexcept {
+      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         const int kmin = nDim > 2 ? k - 1 : k;
         for (int kk = kmin; kk <= k; ++kk) {
           for (int jj = j - 1; jj <= j; ++jj) {

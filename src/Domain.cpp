@@ -223,6 +223,7 @@ void Domain::init(Real time, const int iDomain, const std::string &paramString,
 void Domain::update(Real timeLimit) {
   std::string funcName = "Domain::update";
   timing_func(funcName);
+  StreamOrderedRegion singleStream;
 
   bool doReport = tc->monitor.is_time_to();
 

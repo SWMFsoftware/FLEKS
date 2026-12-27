@@ -883,7 +883,6 @@ private:
   bool has_active_inductive_E0() const {
     return has_inductive_E0() && intrinsicB_->has_nonzero_inductive_E();
   }
-  void fill_intrinsic_fields_impl(bool fillB, bool fillE);
 
   // select particle params
   bool doSelectParticle = false;
@@ -1895,13 +1894,14 @@ public:
     parts[1]->calculate_particle_quality(particleQuality);
     grid.write_mf(particleQuality, finestLevel(), "particleQuality1");
   }
-  // private methods
-private:
-  bool hasWarnedTargetPPCClearance_ = false;
-  void warn_target_ppc_clearance(int npresplitcells);
   // Sums over this MPI process, reduced in write_log.
   amrex::Real calc_E_field_energy();
   amrex::Real calc_B_field_energy();
+  void fill_intrinsic_fields_impl(bool fillB, bool fillE);
+
+private:
+  bool hasWarnedTargetPPCClearance_ = false;
+  void warn_target_ppc_clearance(int npresplitcells);
 };
 
 void find_output_list_caller(const PlotWriter &writerIn,

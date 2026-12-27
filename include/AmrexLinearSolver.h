@@ -193,10 +193,10 @@ public:
 
   // dst = scaleFactor * D^-1 src with the point (block) diagonal of the level.
   // Also used by AmrexCompositeSolver.
+  void ensure_mask();
   void apply_point_precond(V& dst, V const& src, Real scaleFactor = 1.0) const;
 
 private:
-  void ensure_mask();
   void apply_linear_matvec(V& Ax, V const& x);
 
   Pic* m_pic = nullptr;
@@ -322,11 +322,10 @@ public:
 
   void precond(V& lhs, V const& rhs);
 
+  void ensure_mask();
   const iMultiFab& dot_mask() const { return m_dotMask; }
 
 private:
-  void ensure_mask();
-
   Pic* m_pic = nullptr;
   int m_iLev = -1;
   EPrecondType m_precondType = EPrecondType::None;

@@ -702,7 +702,7 @@ template <class MF, class MakeBox, class MakeKernel>
 AMREX_FORCE_INLINE void parallel_for_mf_omp(const MF& mf, MakeBox&& makeBox,
                                             MakeKernel&& makeKernel) {
 #ifdef AMREX_USE_GPU
-  for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     amrex::ParallelFor(makeBox(mfi), makeKernel(mfi));
   }
 #elif defined(AMREX_USE_OMP)
@@ -733,7 +733,7 @@ AMREX_FORCE_INLINE void parallel_for_mf_omp(const MF& mf, int ncomp,
   if (ncomp <= 0)
     return;
 #ifdef AMREX_USE_GPU
-  for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     amrex::ParallelFor(makeBox(mfi), ncomp, makeKernel(mfi));
   }
 #elif defined(AMREX_USE_OMP)

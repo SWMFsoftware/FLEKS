@@ -1729,6 +1729,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       IntVect(0),
       [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                            int k) noexcept -> GpuTuple<Real> {
+        amrex::ignore_unused(invDxZ);
         Real rate = 0.0;
         if (invDxX > 0.0) {
           const Real u0 = ue_face<ix_>(ueArrays[nb], i, j, k, 0, isFake2D);
@@ -1821,6 +1822,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         const Array4<Real>& arr1 = peAniso1[mfi].array();
         const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          amrex::ignore_unused(invDxZ);
           for (int c = 0; c < 2; ++c) {
             Real divFlux = 0.0;
             Real divUe = 0.0;
@@ -1853,6 +1855,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         const Array4<Real const>& arrB = bTot[mfi].const_array();
 
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          amrex::ignore_unused(invDxZ);
           Real pAdv[2] = { 0.0, 0.0 };
           Real divUeUnused = 0.0;
           for (int c = 0; c < 2; ++c) {
@@ -1960,6 +1963,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
 
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+        amrex::ignore_unused(invDxZ);
         Real divFlux = 0.0;
         Real divUe = 0.0;
         if (invDxX > 0.0) {
@@ -1992,6 +1996,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
 
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+        amrex::ignore_unused(invDxZ);
         Real divFlux1 = 0.0;
         Real divUe = 0.0;
         if (invDxX > 0.0) {

@@ -683,28 +683,29 @@ void Pic::fill_new_node_E(bool fillAll, const int iLevFill) {
     }
 
     int iLev = 0;
+    HostFabCache statusCache;
     for (MFIter mfi(nodeE[iLev]); mfi.isValid(); ++mfi) {
-      FArrayBox& fab = nodeE[iLev][mfi];
       const Box& box = mfi.validbox();
-      const Array4<Real>& arrE = fab.array();
-      const auto& status = node_status(iLev)[mfi].array();
+      const auto status = statusCache.array(node_status(iLev), mfi);
 
-      ParallelFor(box, [&](int i, int j, int k) {
-        IntVect ijk = { AMREX_D_DECL(i, j, k) };
-        if (fillAll || bit::is_new(status(ijk))) {
-          if (ic_ && ic_->is_tophat()) {
-            const Real x =
-                Geom(iLev).CellCenter(i, ix_) - 0.5 * Geom(iLev).CellSize(ix_);
-            if (x > xL && x < xR) {
-              arrE(ijk, iy_) = 1;
+      host_fill_fab(
+          nodeE[iLev], mfi, box,
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrE) {
+            IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (fillAll || bit::is_new(status(ijk))) {
+              if (ic_ && ic_->is_tophat()) {
+                const Real x = Geom(iLev).CellCenter(i, ix_) -
+                               0.5 * Geom(iLev).CellSize(ix_);
+                if (x > xL && x < xR) {
+                  arrE(ijk, iy_) = 1;
+                }
+              } else {
+                arrE(ijk, ix_) = fi->get_ex(mfi, ijk, iLev);
+                arrE(ijk, iy_) = fi->get_ey(mfi, ijk, iLev);
+                arrE(ijk, iz_) = fi->get_ez(mfi, ijk, iLev);
+              }
             }
-          } else {
-            arrE(ijk, ix_) = fi->get_ex(mfi, ijk, iLev);
-            arrE(ijk, iy_) = fi->get_ey(mfi, ijk, iLev);
-            arrE(ijk, iz_) = fi->get_ez(mfi, ijk, iLev);
-          }
-        }
-      });
+          });
     }
   }
   if (iLevFill > 0) {
@@ -735,27 +736,29 @@ void Pic::fill_new_node_B(bool fillAll, const int iLevFill) {
     }
 
     int iLev = 0;
+    HostFabCache statusCache;
     for (MFIter mfi(nodeB[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
-      const Array4<Real>& arrB = nodeB[iLev][mfi].array();
-      const auto& status = node_status(iLev)[mfi].array();
+      const auto status = statusCache.array(node_status(iLev), mfi);
 
-      ParallelFor(box, [&](int i, int j, int k) {
-        IntVect ijk = { AMREX_D_DECL(i, j, k) };
-        if (fillAll || bit::is_new(status(ijk))) {
-          if (ic_ && ic_->is_tophat()) {
-            const Real x =
-                Geom(iLev).CellCenter(i, ix_) - 0.5 * Geom(iLev).CellSize(ix_);
-            if (x > xL && x < xR) {
-              arrB(ijk, iz_) = 1;
+      host_fill_fab(
+          nodeB[iLev], mfi, box,
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrB) {
+            IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (fillAll || bit::is_new(status(ijk))) {
+              if (ic_ && ic_->is_tophat()) {
+                const Real x = Geom(iLev).CellCenter(i, ix_) -
+                               0.5 * Geom(iLev).CellSize(ix_);
+                if (x > xL && x < xR) {
+                  arrB(ijk, iz_) = 1;
+                }
+              } else {
+                arrB(ijk, ix_) = fi->get_bx(mfi, ijk, iLev);
+                arrB(ijk, iy_) = fi->get_by(mfi, ijk, iLev);
+                arrB(ijk, iz_) = fi->get_bz(mfi, ijk, iLev);
+              }
             }
-          } else {
-            arrB(ijk, ix_) = fi->get_bx(mfi, ijk, iLev);
-            arrB(ijk, iy_) = fi->get_by(mfi, ijk, iLev);
-            arrB(ijk, iz_) = fi->get_bz(mfi, ijk, iLev);
-          }
-        }
-      });
+          });
     }
   }
 
@@ -778,20 +781,18 @@ void Pic::fill_new_center_B(bool fillAll, const int iLevFill) {
       const auto& nodeArr = nodeB[iLev][mfi].array();
       const auto& status = cell_status(iLev)[mfi].array();
 
-      ParallelFor(
-          box, centerB[iLev].nComp(), [&](int i, int j, int k, int iVar) {
-            IntVect ijk = { AMREX_D_DECL(i, j, k) };
-
-            if (fillAll || bit::is_new(status(ijk))) {
-              centerArr(ijk, iVar) = 0;
-
-              Box subBox(ijk, ijk + 1);
-              ParallelFor(subBox, [&](int ii, int jj, int kk) {
-                const Real coef = (nDim == 2 ? 0.25 : 0.125);
-                centerArr(ijk, iVar) += coef * nodeArr(ii, jj, kk, iVar);
-              });
-            }
-          });
+      ParallelFor(box, centerB[iLev].nComp(),
+                  [=] AMREX_GPU_DEVICE(int i, int j, int k, int iVar) noexcept {
+                    if (fillAll || bit::is_new(status(i, j, k))) {
+                      Real sum = 0;
+                      const Real coef = (nDim == 2 ? 0.25 : 0.125);
+                      for (int kk = k; kk <= k + (nDim > 2 ? 1 : 0); ++kk)
+                        for (int jj = j; jj <= j + 1; ++jj)
+                          for (int ii = i; ii <= i + 1; ++ii)
+                            sum += coef * nodeArr(ii, jj, kk, iVar);
+                      centerArr(i, j, k, iVar) = sum;
+                    }
+                  });
     }
   }
   if (iLevFill > 0) {
@@ -2722,7 +2723,8 @@ void Pic::calc_mach_number() {
       const Array4<const Real>& moments = momentsMF[mfi].array();
       const Array4<Real>& mach = mMach[iLev][mfi].array();
 
-      ParallelFor(box, [&](int i, int j, int k) {
+      const Real gamma0Loc = gamma0;
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         Real rho = moments(i, j, k, iRho_);
         if (rho <= 0) {
           mach(i, j, k) = 0;
@@ -2739,7 +2741,7 @@ void Pic::calc_mach_number() {
                  3.0;
         // The density is positive here, but the pressure can be zero up to
         // round-off errors of either sign, for example in a cold plasma.
-        Real vth = p > 0 ? sqrt(gamma0 * p / rho) : 0;
+        Real vth = p > 0 ? sqrt(gamma0Loc * p / rho) : 0;
 
         mach(i, j, k) = uBulk / max(vth, 1e-99);
       });
@@ -2772,7 +2774,7 @@ void Pic::calc_cost_per_cell(BalanceStrategy balanceStrategy, int cellWeight,
       const Array4<Real>& cost = grid.cell_cost()[iLev][mfi].array();
       const Array4<int const> status = cell_status(iLev)[mfi].array();
 
-      ParallelFor(box, [&](int i, int j, int k) {
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         if (bit::is_refined(status(i, j, k))) {
           cost(i, j, k) = 0;
         } else if (bit::is_domain_edge(status(i, j, k))) {
@@ -3247,22 +3249,25 @@ void Pic::update_U0_E0() {
     return;
 
   auto fill_uBg_domain_bny = [&](int iLev) {
+    HostFabCache statusCache;
     for (MFIter mfi(uBg[iLev]); mfi.isValid(); ++mfi) {
-      const Array4<Real>& arrU = uBg[iLev][mfi].array();
-      const Array4<const int>& status = node_status(iLev)[mfi].array();
+      const Array4<const int> status =
+          statusCache.array(node_status(iLev), mfi);
 
       // Fill physical outer-domain boundary ghost nodes after coarse-fine
       // interpolation so shared boundary bits retain the domain BC value.
-      ParallelFor(mfi.fabbox(), [&](int i, int j, int k) {
-        IntVect ijk = { AMREX_D_DECL(i, j, k) };
-        if (bit::is_domain_boundary(status(ijk))) {
-          const int iFluid = 0;
-          for (int iDir = 0; iDir < nDim3; iDir++) {
-            arrU(i, j, k, iDir) =
-                get_node_fluid_u(mfi, ijk, iDir, iLev, iFluid);
-          }
-        }
-      });
+      host_fill_fab(
+          uBg[iLev], mfi, mfi.fabbox(),
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrU) {
+            IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (bit::is_domain_boundary(status(ijk))) {
+              const int iFluid = 0;
+              for (int iDir = 0; iDir < nDim3; iDir++) {
+                arrU(i, j, k, iDir) =
+                    get_node_fluid_u(mfi, ijk, iDir, iLev, iFluid);
+              }
+            }
+          });
     }
     uBg[iLev].FillBoundary(Geom(iLev).periodicity());
   };
@@ -3279,41 +3284,44 @@ void Pic::update_U0_E0() {
 
   auto fill_eBg_domain_bny = [&](int iLev) {
     const bool hasB0 = use_intrinsic_B() && !nodeB0[iLev].empty();
+    HostFabCache cache;
     for (MFIter mfi(eBg[iLev]); mfi.isValid(); ++mfi) {
-      const Array4<Real>& arrE = eBg[iLev][mfi].array();
-      const Array4<const Real>& arrU = uBg[iLev][mfi].array();
+      const Array4<const Real> arrU = cache.array(uBg[iLev], mfi);
       const Array4<const Real> arrB0 =
-          hasB0 ? nodeB0[iLev][mfi].const_array() : Array4<const Real>();
-      const Array4<const int>& status = node_status(iLev)[mfi].array();
+          hasB0 ? cache.array(nodeB0[iLev], mfi) : Array4<const Real>();
+      const Array4<const int> status = cache.array(node_status(iLev), mfi);
 
       // Match -uBg x (B1 + B0) at physical outer-domain ghost nodes.
-      ParallelFor(mfi.fabbox(), [&](int i, int j, int k) {
-        IntVect ijk = { AMREX_D_DECL(i, j, k) };
-        if (bit::is_domain_boundary(status(ijk))) {
-          Real ex = get_node_E(mfi, ijk, ix_, iLev);
-          Real ey = get_node_E(mfi, ijk, iy_, iLev);
-          Real ez = get_node_E(mfi, ijk, iz_, iLev);
-          if (hasB0) {
-            const Real b0x = arrB0(i, j, k, ix_);
-            const Real b0y = arrB0(i, j, k, iy_);
-            const Real b0z = arrB0(i, j, k, iz_);
-            const Real ux = arrU(i, j, k, ix_);
-            const Real uy = arrU(i, j, k, iy_);
-            const Real uz = arrU(i, j, k, iz_);
-            ex += -uy * b0z + uz * b0y;
-            ey += -uz * b0x + ux * b0z;
-            ez += -ux * b0y + uy * b0x;
-          }
-          arrE(i, j, k, ix_) = ex;
-          arrE(i, j, k, iy_) = ey;
-          arrE(i, j, k, iz_) = ez;
-        }
-      });
+      host_fill_fab(
+          eBg[iLev], mfi, mfi.fabbox(),
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrE) {
+            IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (bit::is_domain_boundary(status(ijk))) {
+              Real ex = get_node_E(mfi, ijk, ix_, iLev);
+              Real ey = get_node_E(mfi, ijk, iy_, iLev);
+              Real ez = get_node_E(mfi, ijk, iz_, iLev);
+              if (hasB0) {
+                const Real b0x = arrB0(i, j, k, ix_);
+                const Real b0y = arrB0(i, j, k, iy_);
+                const Real b0z = arrB0(i, j, k, iz_);
+                const Real ux = arrU(i, j, k, ix_);
+                const Real uy = arrU(i, j, k, iy_);
+                const Real uz = arrU(i, j, k, iz_);
+                ex += -uy * b0z + uz * b0y;
+                ey += -uz * b0x + ux * b0z;
+                ez += -ux * b0y + uy * b0x;
+              }
+              arrE(i, j, k, ix_) = ex;
+              arrE(i, j, k, iy_) = ey;
+              arrE(i, j, k, iz_) = ez;
+            }
+          });
     }
     eBg[iLev].FillBoundary(Geom(iLev).periodicity());
   };
 
-  auto restrict_covered = [&](Vector<MultiFab>& mf, auto&& fillDomainBny) {
+  auto restrict_covered = [&](Vector<MultiFab>& mf,
+                              const std::function<void(int)>& fillDomainBny) {
     for (int iLev = finestLevel(); iLev >= 1; --iLev) {
       mf[iLev].OverrideSync(Geom(iLev).periodicity());
       mf[iLev].FillBoundary(Geom(iLev).periodicity());
@@ -3371,14 +3379,15 @@ void Pic::update_U0_E0() {
           nodePlasma[nSpecies][iLev][mfi].array();
 
       // Fill in the physical nodes
-      ParallelFor(mfi.validbox(), [&](int i, int j, int k) {
-        const Real rho = arrMoments(i, j, k, iRho_);
-        if (rho > 0) {
-          const Real invRho = 1. / rho;
-          for (int iu = iUx_; iu <= iUz_; iu++)
-            arrU(i, j, k, iu - iUx_) = arrMoments(i, j, k, iu) * invRho;
-        }
-      });
+      ParallelFor(
+          mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const Real rho = arrMoments(i, j, k, iRho_);
+            if (rho > 0) {
+              const Real invRho = 1. / rho;
+              for (int iu = iUx_; iu <= iUz_; iu++)
+                arrU(i, j, k, iu - iUx_) = arrMoments(i, j, k, iu) * invRho;
+            }
+          });
     }
   }
 
@@ -3416,22 +3425,23 @@ void Pic::update_U0_E0() {
 
       // Fill in the physical nodes using total B = B1 + B0 to match
       // ParticlesMassMatrix co-moving frame transformation.
-      ParallelFor(mfi.validbox(), [&](int i, int j, int k) {
-        const Real bx =
-            arrB(i, j, k, ix_) + (hasB0 ? arrB0(i, j, k, ix_) : 0.0);
-        const Real by =
-            arrB(i, j, k, iy_) + (hasB0 ? arrB0(i, j, k, iy_) : 0.0);
-        const Real bz =
-            arrB(i, j, k, iz_) + (hasB0 ? arrB0(i, j, k, iz_) : 0.0);
+      ParallelFor(
+          mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const Real bx =
+                arrB(i, j, k, ix_) + (hasB0 ? arrB0(i, j, k, ix_) : 0.0);
+            const Real by =
+                arrB(i, j, k, iy_) + (hasB0 ? arrB0(i, j, k, iy_) : 0.0);
+            const Real bz =
+                arrB(i, j, k, iz_) + (hasB0 ? arrB0(i, j, k, iz_) : 0.0);
 
-        const Real& ux = arrU(i, j, k, ix_);
-        const Real& uy = arrU(i, j, k, iy_);
-        const Real& uz = arrU(i, j, k, iz_);
+            const Real& ux = arrU(i, j, k, ix_);
+            const Real& uy = arrU(i, j, k, iy_);
+            const Real& uz = arrU(i, j, k, iz_);
 
-        arrE(i, j, k, ix_) = -uy * bz + uz * by;
-        arrE(i, j, k, iy_) = -uz * bx + ux * bz;
-        arrE(i, j, k, iz_) = -ux * by + uy * bx;
-      });
+            arrE(i, j, k, ix_) = -uy * bz + uz * by;
+            arrE(i, j, k, iy_) = -uz * bx + ux * bz;
+            arrE(i, j, k, iz_) = -ux * by + uy * bx;
+          });
     }
   }
 
