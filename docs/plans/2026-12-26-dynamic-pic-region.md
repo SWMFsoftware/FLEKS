@@ -1,6 +1,6 @@
 # A PIC region that follows the plasma
 
-December 26, 2026 · Plan for Phase 4 of [the PIC–fluid project](2026-12-22-pic-multifluid.md). Stages 1 to 3 are implemented.
+December 26, 2026 · Plan for Phase 4 of [the PIC–fluid project](2026-12-22-pic-multifluid.md). Stages 1 to 3 are implemented, and the runs of Stage 4 are done. The region chosen by the triggers meets all limits (Decision 2).
 
 ## 1. Goal
 
@@ -221,6 +221,38 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 | GEM drifting by 12 $d_i$ at 0.3 $v_A$ | Speed: at least 1.5 times faster than a fixed region that covers the path |
 
 **Decision 2.** Keep the dynamic region only if it meets the limits of accuracy in both boxes and the limit of speed in the drifting one. Otherwise the fixed region stays the recommended way.
+
+**Results of Stage 4 (2026-12-27).** All limits are met, so the dynamic region stays. Brackets are 95% intervals from five seeds per case. Every number compares with full PIC of the same problem.
+
+| | Limit | GEM at rest | GEM drifting by 12 $d_i$ |
+|---|---|---:|---:|
+| Reconnection rate | 5% | +0.3% [−0.8, +1.3] | +0.5% [−2.2, +3.2] |
+| Electron share of the heating | 0.05 | −0.014 [−0.025, −0.004] | −0.031 [−0.044, −0.018] |
+| Extent of the hot electrons at the end, full PIC in brackets | – | 4.0 $d_i$ (4.0) | 4.7 $d_i$ (4.5) |
+| Reconnected flux at the end, full PIC in brackets | – | 3.85–3.93 (3.81–3.88) | 4.25–4.38 (4.16–4.24) |
+| Mean PIC share | – | 25% | 25.5% |
+
+- **Better than the fixed region at late times.** At rest, the fixed region of 2.8 $d_i$ gives 4.7 $d_i$ for the hot electrons and a flux of 3.93–4.04.
+- **Speed.** Whole drifting runs side by side on one core each took 1,501 s with triggers, 2,502 s with a fixed region that covers the path (69% PIC) and 2,858 s with full PIC. This is 1.67 times faster than the fixed region (limit 1.5) and 1.9 times faster than full PIC, less than the estimate of 2.2 in Section 2. The factor over full PIC falls from 2.5 in the first quarter to 1.5 in the last, because the region grows from 16% to 36%. The memory is 43% lower than in full PIC.
+
+| Variant at rest | Seeds | Rate | Electron share | Mean PIC share |
+|---|---:|---:|---:|---:|
+| $T_e$ > 1.5 only | 5 | −29% [−31, −28] | −0.075 [−0.083, −0.066] | 14% |
+| Half the limits: drift > 0.15, $T_e$ > 1.25 | 1 | +0.6% | −0.006 | 38% |
+| Twice the limits: drift > 0.6, $T_e$ > 2 | 1 | +1.0% | −0.019 | 20.5% |
+| Two buffer blocks | 1 | +1.3% | −0.010 | 32% |
+
+- **The start needs particles in the sheets.** With $T_e$ alone the run starts as a fluid, reconnects too late and fails both limits.
+- **The limits are not critical, but low ones are expensive.** With half the limits the region spreads into the inflow and covers up to 69% of the box, without a gain. Twice the limits are cheaper. One seed cannot show if they are as accurate.
+- **Buffer.** The code warned that electrons can cross the buffer of 4 cells: 2 to 5 times per run at rest (up to 4.3 cells) and 12 to 14 times per drifting run (up to 5.2 cells). A trigger fired in a fluid block 3 times in ten runs. At rest, two buffer blocks change nothing beyond the scatter of the seeds. They were not tested with drift.
+
+**Known differences from full PIC**
+
+- **Electron heating** is 5% (rest) and 12% (drifting) too low. Most of the missing energy is within 4 $d_i$ of the sheets, where the cells are PIC, and not in the fluid. It is closer to full PIC in the three single runs with more PIC cells: −1% with half the limits, −2% with two buffer blocks, and −4% for the drifting case with the wide fixed region. So the width of the region may matter.
+- **Secondary islands** with a flux above 0.25 $B_0d_i$ form in 18 of 78 sheets with a PIC region, including the runs of the paper, and in 3 of 20 with full PIC. The chance of a difference this large without a cause is 33%, so these runs show no effect.
+- **The sheets fall behind the flow** by 2.5 cells on a path of 60 cells, in full PIC as well. A sheet that crosses the grid loses momentum in the PIC method (5.3% in 10 time units, 5.2% with triggers, none with fluids only). The analysis follows the real position of the sheets.
+
+**Not covered:** other problems than GEM, 3D reconnection, and more than one process for these long runs.
 
 ### Stage 5 — Documentation
 
