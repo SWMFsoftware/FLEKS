@@ -141,6 +141,11 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
   a fluid in a later session.
 - `#PICREGION` keeps particles in a fixed region with the fluids outside. The two
   exchange mass, momentum and energy across the edge.
+- `#DYNAMICREGION` changes this region during the run, in blocks of cells: triggers on
+  the electrons (drift, anisotropy, temperature) or shapes that move.
+  `Pic::update_pic_region` converts the cells at the start of a step. It must keep the
+  charge of every fluid cell and of every connected part of the region equal to
+  div(E)/(4 pi), because nothing later in the step can repair it.
 - Shares the implicit Maxwell operator. `Pic::update_moment_fluid` alternates
   explicit transport and GMRES solves `nPass` times. The fluid response is a 3x3
   matrix per cell, applied in `update_E_M_dot_E`.
@@ -152,9 +157,10 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
   the time levels or the Gauss's law correction for it. Without the command,
   results must stay identical.
 - Key files: `src/MomentFluid*.cpp`, `src/PicMomentFluid.cpp`,
-  `src/ParticlesInterface.cpp`; algorithm in
-  `doc/Algorithm.tex`; design and results in
-  `docs/plans/2026-12-22-pic-multifluid.md`; tests in
+  `src/ParticlesInterface.cpp`, `src/PicRegionMap.cpp`, `src/PicDynamicRegion.cpp`;
+  algorithm in `doc/Algorithm.tex`; design and results in
+  `docs/plans/2026-12-22-pic-multifluid.md` and
+  `docs/plans/2026-12-26-dynamic-pic-region.md`; tests in
   `tests/basic/moment_fluid/`.
 
 ## Algorithm summary

@@ -1,5 +1,6 @@
 // The PIC region that changes during the run (#DYNAMICREGION): cells change
-// from fluid to particles and back at the start of a step. See
+// from fluid to particles and back at the start of a step. The algorithm is in
+// doc/Algorithm.tex, the plan and the results are in
 // docs/plans/2026-12-26-dynamic-pic-region.md.
 //
 // At this time the fluids, E and the velocities of the particles are at t^n and

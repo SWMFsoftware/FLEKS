@@ -1423,6 +1423,12 @@ trigger with the value 0 is off.
   with five moments has no anisotropy, so there this trigger can only keep PIC blocks.
 - maxTe: the temperature. The value depends on the problem.
 
+In simulations of magnetic reconnection, maxDrift=0.3 together with a maxTe of 1.5 times
+the temperature of the inflow agreed with full PIC, and so did 0.6 with 2 times. The
+temperature alone did not: it has no particles in the current sheets at the start, and the
+reconnection was 29\% too slow. Low thresholds select much of the quiet plasma as well and
+make the run slow.
+
 The noise of 100 particles per cell in blocks of 4 x 4 cells gives a drift of up to about
 0.1 and an anisotropy of up to about 0.1. tools/replay_pic_region.py shows the values and
 the region for the plots of a finished run.

@@ -931,9 +931,10 @@ A species can change at the start of a session, when $\mathbf{E}^n$ and $\mathbf
 \end{itemize}
 Both directions conserve mass, momentum and energy of each species to roundoff, because the weights add up to one and the shifts do not change velocities. The error of Gauss's law after the change is at roundoff except for a net charge of the whole domain, which no shift can remove. The new particles have no heat flux and no higher moments.
 
-\subsection{A fixed PIC region inside the fluids}
+\subsection{A PIC region inside the fluids}
+\label{sec:pic_region}
 
-With \texttt{\#PICREGION} all species are particles in the cells of a fixed region and fluids in the other cells. The particle scheme inside is the one of Section~\ref{sec:full_pic}. A particle belongs to the cell of its stored position $\mathbf{x}^{n+1/2}$. One step is:
+With \texttt{\#PICREGION} all species are particles in the cells of a region and fluids in the other cells. The region is fixed unless \texttt{\#DYNAMICREGION} changes it (Section~\ref{sec:dynamic_region}). The particle scheme inside is the one of Section~\ref{sec:full_pic}. A particle belongs to the cell of its stored position $\mathbf{x}^{n+1/2}$. One step is:
 \begin{enumerate}
   \item The particles of each PIC cell give their density, velocity and pressure to the fluid arrays. The fluid uses them only as neighbors in its stencils: these cells have no fluid current and no fluid response.
   \item One set of passes solves the field equation with the particles and the fluid cells.
@@ -951,6 +952,63 @@ Mass, momentum exchange and energy are conserved to roundoff and the tolerance o
 The four nodes next to the region have an additional diffusivity $0.15\,\Delta x\,|\bar u|$, where $\bar u$ is the mean flow around the node. Without it, a flow through the interface feeds a zigzag from cell to cell. For the mass, the thermal speed $\sqrt{p/\rho}$ is added to $|\bar u|$. The noise of the particles that cross slowly pushes the electrons away from the interface, and magnetized electrons cannot flow back across the field. If the fluid leaves the region faster than three thermal speeds, the entering mass is limited to three times the flux of $f$, and the weights take the rest.
 
 A particle that leaves the region does not come back after half a gyration. A new one enters instead. If a step takes many gyrations, this loss of memory feeds the electric field at the interface. For a plasma at rest and 4,000 steps, $\Omega_e h = 6$ is nearly stable and $\Omega_e h = 8$ is not, so $\Omega_e h$ should stay below 5.
+
+\subsection{A PIC region that changes during the run}
+\label{sec:dynamic_region}
+
+\texttt{\#DYNAMICREGION} lets the code choose the PIC cells. The step stays the one of Section~\ref{sec:pic_region}. Only at the start of a step, cells can change from fluid to particles and back. The plan, the tests and the simulations are in \texttt{docs/plans/2026-12-26-dynamic-pic-region.md}.
+
+\subsubsection{The choice of the cells}
+
+The region consists of blocks of \texttt{nCellBlock} cells in each direction. Every process keeps the list of all blocks. In the first step and then every \texttt{dnCheck} steps:
+\begin{enumerate}
+  \item Mark the blocks in which a trigger fires. With $\langle\cdot\rangle$ for the mean over the cells of a block, $e$ for the electrons, and $\mathbf{P}_e$ with the trace $3p_e$ for their pressure tensor, the triggers are
+\begin{gather}
+\frac{|\langle\nabla\times\mathbf{B}\rangle|}{4\pi|a_e|\langle\rho_e\rangle v_e} > \texttt{maxDrift},\\
+\frac{\|\langle\mathbf{P}_e\rangle - \langle p_e\rangle\mathbf{I}\|}{\sqrt3\,\langle p_e\rangle} > \texttt{maxAnisotropy},\qquad
+\frac{m_e v_e^2}{k_B} > \texttt{maxTe},
+\end{gather}
+  where $v_e^2 = \langle p_e\rangle/\langle\rho_e\rangle$ and $\|\cdot\|$ is the Frobenius norm. The moments come from the particles in the PIC cells and from the fluid in the others. The curl of $\mathbf{B}$ has much less noise than the current of the particles.
+  \item Add \texttt{nBuffer} blocks on every side of the marked blocks, and the blocks that touch the shapes of \texttt{\#PICREGION}. These shapes can move with a constant velocity.
+  \item These blocks are PIC blocks from now on. Another PIC block becomes fluid if it has not been needed for \texttt{nHold} steps.
+\end{enumerate}
+The buffer has to be wider than the distance that electrons move between two checks. The code compares it with $(\max_d|\langle u_{e,d}\rangle| + v_e)$ times this interval, for the blocks in which a trigger fires, and prints a warning.
+
+\subsubsection{What a change must conserve}
+
+At the start of a step, the fluids, $\mathbf{E}$ and the particle velocities are at $t^n$ and the particle positions at $t^{n+1/2}$. The fixed region has two properties that a change must keep:
+\begin{itemize}
+  \item[A.] The charge density of a fluid cell is $\nabla\cdot\mathbf{E}/4\pi$.
+  \item[B.] The charge of all particles in a connected part of the region is the sum of $\nabla\cdot\mathbf{E}/4\pi$ over its cells, times the cell volume. Cells that share only a corner are connected.
+\end{itemize}
+The correction of Gauss's law only moves particles inside the region, and the fluid conserves the error of its charge. Neither of them could repair a violation of A or B later.
+
+\subsubsection{Fluid to particles}
+
+A cell gets \texttt{\#PARTICLES} particles from its density, velocity and pressure tensor, in the same way as for the change of a whole species. Their mass, momentum and energy are exactly those of the fluid. Electrons and ions have the same positions, and these are taken as the positions at $t^{n+1/2}$. So no particle leaves its cell, and A and B hold without a correction. The density is late by half a step of the flow.
+
+\subsubsection{Particles to a fluid}
+
+\begin{enumerate}
+  \item Sum the mass, momentum and momentum flux of the particles over each leaving cell. Smooth these moments twice with the weights $\frac14,\frac12,\frac14$ in each direction, with exchanges between leaving cells only. This keeps their sums and reduces the noise that would otherwise become sound waves of the fluid.
+  \item \emph{Restore A.} Multiply the electron density of each leaving cell by $1 + f_c$, so that the charge of the cell is $\nabla\cdot\mathbf{E}/4\pi$. Velocity and temperature stay. The factor has the size of the particle noise. With 100 particles per cell, $|f_c|$ reached about 0.2 in the tests, and the noise of 100 random particles is 0.1.
+  \item \emph{Restore B.} The charge that each part of the remaining region lacks is the opposite of what the leaving cells gained. The weights of its electrons in the cells next to the leaving ones, also across a corner, get a common factor $1 + f_p$.
+  \item These two steps change the momentum and energy of the electrons by $\Delta\mathbf{K}$ and $\Delta W$. The electrons of the leaving cells give it back: with the total electron mass $M$ of these cells, their velocities change by $-\Delta\mathbf{K}/M$, and a common factor of their pressure tensors restores the energy.
+  \item Delete the particles. The fluid keeps the part of the moments that its model has: all of them for ten moments, $p$ and $\Delta$ for six, and $p$ for five.
+\end{enumerate}
+B holds for the parts of the old region. A part can split or merge with others in the same step, so the sums above run over the parts of the union of the old and the new region. The changes of the electron mass in steps 2 and 3 cancel in each of them. The mass of each species, the total momentum and the total energy are therefore conserved to roundoff.
+
+An initial plasma can have a small net charge, for example from densities with few digits in the input. A and B then have an error from the start. The change keeps this error and spreads it evenly over the cells of the part, instead of repairing it with electrons.
+
+The heat flux, beams and all other properties beyond the pressure tensor are lost in this direction. This is why the hold time and the buffer matter.
+
+\subsubsection{After a change}
+
+The code finds the new edge of the region and the nodes with the additional diffusivity. The mass that is owed to the particles at a face (step 5 of Section~\ref{sec:pic_region}) is set to zero where the face is no longer an edge, because the weights of the particles contain it already. The old charge density in the correction of Gauss's law is calculated again. With several processes, the load is balanced if the number of PIC cells on the busiest process, relative to the mean, is more than 20\% larger than after the last balance.
+
+\subsubsection{Choice of the parameters}
+
+In reconnection runs with $m_i/m_e = 25$ and 100 particles per cell, the triggers \texttt{maxDrift} $= 0.3$ and \texttt{maxTe} of 1.5 times the inflow value gave a mean reconnection rate that differs from full PIC by less than 1\%, with 25\% PIC cells. Limits twice as high, 0.6 and 2 times the inflow value, gave the same agreement with 20\% PIC cells. The drift trigger is needed: with the temperature alone, the reconnection started among fluids and the rate was 29\% too low. The script \texttt{replay\_pic\_region.py} in the folder \texttt{tools} shows the region for the plots of a finished run.
 
 \section{Miscellaneous}
 \subsection{Calculate total pressure tensor from sub groups}
