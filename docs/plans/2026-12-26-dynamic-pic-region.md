@@ -1,6 +1,6 @@
 # A PIC region that follows the plasma
 
-December 26, 2026 · Plan for Phase 4 of [the PIC–fluid project](2026-12-22-pic-multifluid.md). Nothing here is implemented yet.
+December 26, 2026 · Plan for Phase 4 of [the PIC–fluid project](2026-12-22-pic-multifluid.md). Stages 1 to 3 are implemented.
 
 ## 1. Goal
 
@@ -108,7 +108,7 @@ The changes in steps 2 and 3 are of the size of the particle noise in a cell. I 
 - Rebuild the mask, the distance to the region, and the dissipation next to it. The dissipation follows the edge.
 - Set the mass that is owed at the converted faces to zero. The weights of the particles already contain it. Keep the counters of the injected particles, so that no random sequence repeats.
 - Recalculate the stored old charge from the new set of particles with `sum_to_center(false)`.
-- If the particle work on the busiest process exceeds the mean by 20%, balance the load with the existing two-load split.
+- Balance the load with the existing two-load split if the share of the busiest process in the PIC cells is 20% larger than after the last balance. A fixed limit would balance again and again when the boxes cannot be spread more evenly.
 
 ## 4. Input
 
@@ -187,12 +187,27 @@ The region moves with a given velocity through a plasma that needs no PIC, so ev
 
 The pulse has $\delta B/B=0.3$ and a plasma beta above one, so ions and electrons that stream along $\mathbf B$ matter, and outside the region the fluid replaces them. The loss is therefore not an error of the conversion alone. The projection of the magnetic field on full PIC has less noise than the height. At the end it is 3.5% low for a moving region of 104 cells, 2.4% for one of 152 cells, 1.4% for a fixed one of 215 cells that holds the pulse all the time without any conversion, and 3.2% for a fixed one of 104 cells that the pulse leaves. So a region must hold the whole structure with a margin, which the buffer of Stage 3 has to provide.
 
-For Stage 3: every process looks at all cells of the domain to find the blocks inside the shapes. The triggers must work on the own cells only.
-
 ### Stage 3 — Triggers
 
 - Replay tool for full PIC runs, so that thresholds can be chosen before a production run.
 - **Pass:** no block converts in a quiet plasma with 100 and with 25 particles per cell in 2,000 steps. The region follows a drifting current sheet and never lets the marked blocks reach its edge.
+
+**Results of Stage 3 (2026-12-26).** Both conditions hold. The region is checked every 10 steps, with one buffer block of 4 cells and a hold time of 100 steps.
+
+| Test | Result |
+|---|---|
+| Quiet plasma of the GEM inflow with a fixed PIC part, 2,000 steps, 100, 30 and 24 particles per cell (24 with five moments). Drift > 0.3, anisotropy > 0.3, $T_e$ > 1.5 of its start value | No trigger fires, no block changes |
+| Two current sheets (25.6 $d_i$ box, 128×128 cells) that drift by 18 cells across $\mathbf B$ at 0.3 $v_A$, 600 steps, start without particles. Drift > 0.3, $T_e$ > 1.5 of its start value | The region follows. No trigger fires in a fluid block after the first step. PIC share 26 to 38%, replay of the plots 33% |
+| Conservation in this run | Mass $3\times10^{-15}$, energy $10^{-10}$ of the total |
+| Drifting sheets in 3D (32×32×16 cells, 80 steps, 20 particles per cell, drift > 0.4) | No trigger fires in a fluid block. Mass $10^{-14}$, energy $5\times10^{-11}$ |
+| 1, 2 and 3 processes, load balance in every step | Same energies to $4\times10^{-14}$ |
+| Time for checks and conversions | 0.4% of the run |
+| Balance of the load after changes of the region, region of 12.5% that crosses the box, 4 processes | 15% less time than without it |
+
+- **What was measured at the edge.** A block where a trigger fires was always inside the region at the next check. It can be the outermost block for a moment, because the buffer is only renewed at a check.
+- **Net charge at the start.** The two densities in the GEM input differ in the seventh digit, so the plasma has a net charge of $2\times10^{-7}$. The first version of the conversion repaired this error of Gauss's law with electrons and changed their mass. Now the error stays and is spread evenly over the part.
+- **Grid boxes.** With triggers, `nCellBlock` must divide the size of every grid box, so that one process owns a whole block.
+- **Not tested yet:** the accuracy of a run whose region the triggers choose (Stage 4), and the cost of the block list on large 3D grids.
 
 ### Stage 4 — Reconnection
 
