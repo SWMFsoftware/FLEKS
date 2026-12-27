@@ -9,6 +9,8 @@
 //   B. The charge of all particles in a connected part of the region is the sum
 //      of div(E) / (4 pi) over its cells. The correction of Gauss's law only
 //      moves particles inside the region, so it cannot repair the total.
+// An initial plasma with a small net charge, for example from rounded input,
+// has an error in both. The conversion keeps this error and spreads it evenly.
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +23,7 @@
 #include "Timer.h"
 
 using namespace amrex;
+using moment_fluid::corner_diff;
 using moment_fluid::sym;
 
 namespace {
@@ -79,8 +82,8 @@ void Pic::define_pic_region(const Vector<std::shared_ptr<Shape> >& shapes) {
   Array<Real, nDim3> speed;
   for (int d = 0; d < nDim3; ++d)
     speed[d] = param.velocity[d] * 1e3 * fi->get_Si2NoV();
-  grid.pic_region().define(Regions(shapes, momentFluidParam.picRegion), Geom(0),
-                           param, speed, tc->get_time());
+  grid.pic_region().define(shapes, momentFluidParam.picRegion, Geom(0), param,
+                           speed, tc->get_time());
 }
 
 //==========================================================
@@ -89,7 +92,7 @@ void Pic::save_restart_region(const std::string& prefix) const {
   if (!region.is_dynamic() || !ParallelDescriptor::IOProcessor())
     return;
   std::ofstream file(prefix + "_picRegion.txt");
-  file << region.to_string();
+  file << region.to_string(tc->get_cycle());
 }
 
 //==========================================================
@@ -105,7 +108,140 @@ void Pic::read_restart_region() {
           name + " is missing.");
   Vector<char> text;
   ParallelDescriptor::ReadAndBcastFile(name, text);
-  region.from_string(text.dataPtr());
+  region.from_string(text.dataPtr(), tc->get_cycle());
+}
+
+//==========================================================
+// Mark the blocks where a trigger fires. The averages over a block have less
+// noise than the cells, and J = curl(B) / (4 pi) has less than the current of
+// the particles.
+Vector<int> Pic::find_pic_triggers() {
+  const PicRegionMap& region = grid.pic_region();
+  const DynamicRegionParam& param = momentFluidParam.dynamicRegion;
+  Vector<int> isMarked(region.n_block(), 0);
+  if (!param.has_trigger())
+    return isMarked;
+
+  const int iLev = 0;
+  const BoxArray& ba = boxArray(iLev);
+  const DistributionMapping& dm = DistributionMap(iLev);
+  MomentFluid& fluid = *momentFluid;
+  // The electrons, or whatever species has the largest charge per mass.
+  const int s = fluid.neutralizer();
+  const int iSpecies = fluid.species_id(s);
+  const Real qom = std::abs(fluid.charge_per_mass(s));
+  const Real toKelvin = std::pow(fi->get_No2SiV(), 2) *
+                        fi->get_species_mass(iSpecies) * cProtonMassSI /
+                        cBoltzmannSI;
+
+  // Density, velocity and pressure tensor of the fluid and the particles.
+  MultiFab state(ba, dm, PicParticles::nFluidState, 0);
+  fluid.get_tensor_state(s, nodeB[iLev], state);
+  if (param.maxAnisotropy > 0.0 && fluid.n_moment(s) == 5) {
+    // The state of a PIC cell has only the mean pressure.
+    MultiFab moments(ba, dm, PicParticles::nFluidState, 0);
+    moments.setVal(0.0);
+    parts[iSpecies]->add_cell_moments(moments, iLev);
+    for (MFIter mfi(state); mfi.isValid(); ++mfi) {
+      const Array4<Real const> m = moments[mfi].const_array();
+      const Array4<Real> a = state[mfi].array();
+      LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
+        if (m(i, j, k, 0) > 0.0)
+          for (int c = 0; c < 3; ++c)
+            for (int d = c; d < 3; ++d)
+              a(i, j, k, 4 + sym(c, d)) =
+                  m(i, j, k, 4 + sym(c, d)) -
+                  m(i, j, k, 1 + c) * m(i, j, k, 1 + d) / m(i, j, k, 0);
+      });
+    }
+  }
+
+  RegionReport& r = regionReport_;
+  Long nFired[3] = { 0, 0, 0 }, nLate = 0;
+  Real maxSpeed = 0.0;
+  const auto invDx = Geom(iLev).InvCellSizeArray();
+  const moment_fluid::InvDx inv = { AMREX_D_DECL(invDx[0], invDx[1],
+                                                 invDx[2]) };
+  const IntVect size = region.block_size();
+  for (MFIter mfi(state); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    const IntVect low = box.smallEnd() - Geom(iLev).Domain().smallEnd();
+    for (int d = 0; d < nDim; ++d)
+      if (low[d] % size[d] != 0 || box.length(d) % size[d] != 0)
+        Abort("#DYNAMICREGION: the size of every grid box must be a multiple "
+              "of nCellBlock. Change nCellBlock or #MAXBLOCKSIZE.");
+    const Array4<Real const> a = state[mfi].const_array();
+    const Array4<Real const> b = nodeB[iLev][mfi].const_array();
+    const Box blocks(IntVect(0), box.length() / size - 1);
+    LoopOnCpu(blocks, [&](int iBlock, int jBlock, int kBlock) {
+      const IntVect first =
+          box.smallEnd() +
+          IntVect{ AMREX_D_DECL(iBlock, jBlock, kBlock) } * size;
+      // Sums over the cells of the block.
+      Real rho = 0.0, m[3] = { 0.0 }, p[6] = { 0.0 }, curl[3] = { 0.0 };
+      LoopOnCpu(Box(first, first + size - 1), [&](int i, int j, int k) {
+        rho += a(i, j, k, 0);
+        for (int c = 0; c < 3; ++c) {
+          const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+          m[c] += a(i, j, k, 0) * a(i, j, k, 1 + c);
+          curl[c] += corner_diff<0>(b, i, j, k, c2, c1, inv) -
+                     corner_diff<0>(b, i, j, k, c1, c2, inv);
+        }
+        for (int c = 0; c < 6; ++c)
+          p[c] += a(i, j, k, 4 + c);
+      });
+      const Real mean = (p[0] + p[1] + p[2]) / 3.0;
+      const Real thermalSpeed = std::sqrt(mean / rho);
+      const Real drift = std::hypot(curl[0], curl[1], curl[2]) / fourPI /
+                         (qom * rho * thermalSpeed);
+      Real norm2 = 2.0 * (p[3] * p[3] + p[4] * p[4] + p[5] * p[5]);
+      for (int c = 0; c < 3; ++c)
+        norm2 += (p[c] - mean) * (p[c] - mean);
+      const Real anisotropy = std::sqrt(norm2 / 3.0) / mean;
+      const Real te = mean / rho * toKelvin;
+
+      const bool isFired[3] = { param.maxDrift > 0.0 && drift > param.maxDrift,
+                                param.maxAnisotropy > 0.0 &&
+                                    anisotropy > param.maxAnisotropy,
+                                param.maxTe > 0.0 && te > param.maxTe };
+      for (int t = 0; t < 3; ++t)
+        nFired[t] += isFired[t];
+      if (!isFired[0] && !isFired[1] && !isFired[2])
+        return;
+      isMarked[region.block_of(first)] = 1;
+      nLate += region.is_checked() && !region.is_inside(first);
+      for (int d = 0; d < nDim; ++d)
+        maxSpeed = std::max(maxSpeed, std::abs(m[d]) / rho + thermalSpeed);
+    });
+  }
+  ParallelDescriptor::ReduceIntMax(isMarked.data(), isMarked.size());
+  ParallelDescriptor::ReduceLongSum(nFired, 3);
+  ParallelDescriptor::ReduceLongSum(nLate);
+  ParallelDescriptor::ReduceRealMax(maxSpeed);
+  for (int t = 0; t < 3; ++t)
+    r.nFired[t] = nFired[t];
+  r.nLate += nLate;
+  const Real interval = param.dnCheck * tc->get_dt();
+  r.nCellHot =
+      std::max(r.nCellHot,
+               maxSpeed * interval * *std::max_element(inv.begin(), inv.end()));
+  return isMarked;
+}
+
+//==========================================================
+// The number of PIC cells on the busiest process over the mean.
+Real Pic::region_imbalance() const {
+  Long nCell = 0;
+  const MultiFab& isFluid = momentFluid->fluid_mask();
+  for (MFIter mfi(isFluid); mfi.isValid(); ++mfi) {
+    const Array4<Real const> on = isFluid[mfi].const_array();
+    LoopOnCpu(mfi.validbox(),
+              [&](int i, int j, int k) { nCell += on(i, j, k) == 0.0; });
+  }
+  Long nMax = nCell;
+  ParallelDescriptor::ReduceLongSum(nCell);
+  ParallelDescriptor::ReduceLongMax(nMax);
+  return nCell > 0 ? Real(nMax) * ParallelDescriptor::NProcs() / nCell : 1.0;
 }
 
 //==========================================================
@@ -113,10 +249,15 @@ void Pic::read_restart_region() {
 // particles.
 void Pic::update_pic_region() {
   PicRegionMap& region = grid.pic_region();
-  if (!region.is_time_to_check(tc->get_cycle()) ||
-      !region.update(tc->get_time() - tc->get_dt()))
+  if (!region.is_time_to_check(tc->get_cycle()))
     return;
   timing_func("Pic::update_pic_region");
+  const bool isParallel = ParallelDescriptor::NProcs() > 1;
+  if (isParallel && balancedLoad_ == 0.0)
+    balancedLoad_ = region_imbalance();
+  Vector<int> isMarked = find_pic_triggers();
+  if (!region.update(tc->get_time() - tc->get_dt(), tc->get_cycle(), isMarked))
+    return;
 
   const int iLev = 0;
   const BoxArray& ba = boxArray(iLev);
@@ -151,6 +292,11 @@ void Pic::update_pic_region() {
   fill_pic_cells();
   // The charge of the particles at the start of the step.
   sum_to_center(false);
+
+  // Spread the work again if this can make it much more even.
+  constexpr Real maxGrowth = 1.2;
+  needsLoadBalance_ =
+      isParallel && region_imbalance() > maxGrowth * balancedLoad_;
 }
 
 //==========================================================
@@ -189,14 +335,14 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
   div_node_to_center(nodeE[iLev], missing, Geom(iLev).InvCellSize());
   missing.mult(1.0 / fourPI);
 
-  // Sums over the parts of the new region: missing charge, and mass, momentum
-  // and energy of the electrons next to the leaving cells.
-  enum { iCharge, iMass, iEnergy = iMass + 4, nPartSum };
+  // Sums over the parts of the new region: missing charge, number of cells, and
+  // mass, momentum and energy of the electrons next to the leaving cells.
+  enum { iCharge, iCell, iMass, iEnergy = iMass + 4, nPartSum };
   const int nPart = region.n_part(), nOldPart = region.n_old_part();
   Vector<Real> partSum(nPart * nPartSum, 0.0);
-  // Sums over the old parts: the error of property B, the charge without signs
-  // and the number of leaving cells.
-  enum { iError, iAbsCharge, iLeaving, nOldSum };
+  // Sums over the old parts: the error of property B, the charge without signs,
+  // the number of cells and the number of leaving cells.
+  enum { iError, iAbsCharge, iAllCell, iLeaving, nOldSum };
   Vector<Real> oldSum(nOldPart * nOldSum, 0.0);
   iMultiFab isEdge(ba, dm, 1, 0);
   isEdge.setVal(0);
@@ -218,12 +364,14 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
         old[iAbsCharge] += std::abs(charge);
       }
       old[iError] += need(cell);
+      old[iAllCell] += 1.0;
       if (sign(cell) < 0) {
         old[iLeaving] += 1.0;
         return;
       }
       Real* sum = &partSum[region.part(cell) * nPartSum];
       sum[iCharge] += need(cell);
+      sum[iCell] += 1.0;
       LoopOnCpu(Box(cell - 1, cell + 1), [&](int i2, int j2, int k2) {
         if (sign(i2, j2, k2) < 0)
           edge(cell) = 1;
@@ -239,8 +387,12 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
   ParallelDescriptor::ReduceRealSum(partSum.data(), partSum.size());
   ParallelDescriptor::ReduceRealSum(oldSum.data(), oldSum.size());
 
+  // The error per cell stays, so the changes add up to zero and no species
+  // gains mass.
+  Vector<Real> error(nOldPart);
   for (int p = 0; p < nOldPart; ++p) {
     const Real* old = &oldSum[p * nOldSum];
+    error[p] = old[iError] / old[iAllCell];
     regionReport_.chargeError = std::max(
         regionReport_.chargeError, std::abs(old[iError]) / old[iAbsCharge]);
   }
@@ -255,7 +407,8 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
     const int iOld = region.old_part_of(p);
     if (oldSum[iOld * nOldSum + iLeaving] == 0.0)
       continue;
-    const Real f = sum[iCharge] / (qomElectron * sum[iMass]);
+    const Real f =
+        (sum[iCharge] - error[iOld] * sum[iCell]) / (qomElectron * sum[iMass]);
     if (!(std::abs(f) < 0.5))
       Abort("#DYNAMICREGION: too few electrons in the PIC region next to the "
             "cells that leave it. Use more particles per cell.");
@@ -278,8 +431,9 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
       if (sign(cell) >= 0)
         return;
       ++nLeft;
-      Real* share = &shares[region.old_part(cell) * nShare];
-      const Real f = need(cell) / (qomElectron * m(cell, 0));
+      const int p = region.old_part(cell);
+      Real* share = &shares[p * nShare];
+      const Real f = (need(cell) - error[p]) / (qomElectron * m(cell, 0));
       maxChange = std::max(maxChange, m(cell, 0) > 0.0 ? std::abs(f) : 1e30);
       for (int c = 0; c < 3; ++c) {
         share[jMomentum + c] += f * m(cell, 1 + c);
@@ -358,11 +512,25 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
 //==========================================================
 void Pic::report_pic_region() {
   RegionReport& r = regionReport_;
+  const DynamicRegionParam& param = momentFluidParam.dynamicRegion;
   Print() << printPrefix << "PIC region: " << std::setprecision(3)
           << 100.0 * grid.pic_region().share() << "% of the cells, "
           << r.nEntered << " cells entered and " << r.nLeft
           << " left, largest change of the electron density "
           << r.electronChange << ", charge error " << r.chargeError
           << std::endl;
+  if (param.has_trigger()) {
+    Print() << printPrefix << "PIC triggers: " << std::setprecision(3)
+            << r.nFired[0] << " blocks with a drift, " << r.nFired[1]
+            << " with an anisotropy, " << r.nFired[2] << " with hot electrons, "
+            << r.nLate << " times in a fluid block, electrons move "
+            << r.nCellHot << " cells between two checks" << std::endl;
+    if (r.nCellHot > param.nBuffer * param.nCellBlock)
+      Print() << printPrefix
+              << "WARNING: the electrons can cross the buffer of the PIC "
+                 "region between two checks. Use a smaller dnCheck or a larger "
+                 "nBuffer in #DYNAMICREGION."
+              << std::endl;
+  }
   r = RegionReport();
 }

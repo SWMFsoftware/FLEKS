@@ -17,7 +17,7 @@ void Pic::init_moment_fluid() {
   if (useRegion && !momentFluidParam.use)
     Abort("#PICREGION needs #MOMENTFLUID.");
   if (!useRegion && momentFluidParam.dynamicRegion.use)
-    Abort("#DYNAMICREGION needs #PICREGION.");
+    Abort("#DYNAMICREGION needs #PICREGION. Its regionStr can be \"none\".");
   if (!momentFluidParam.use) {
     if (!momentFluid)
       return;

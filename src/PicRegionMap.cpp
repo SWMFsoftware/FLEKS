@@ -1,7 +1,9 @@
 #include <cmath>
+#include <limits>
 #include <sstream>
 
 #include <AMReX_Loop.H>
+#include <AMReX_ParallelDescriptor.H>
 #include <AMReX_Print.H>
 
 #include "PicRegionMap.h"
@@ -18,10 +20,12 @@ int positive_mod(int i, int n) {
 } // namespace
 
 //==========================================================
-void PicRegionMap::define(const Regions& shapesIn, const Geometry& geomIn,
+void PicRegionMap::define(const Vector<std::shared_ptr<Shape> >& shapesIn,
+                          const std::string& regionStr, const Geometry& geomIn,
                           const DynamicRegionParam& paramIn,
                           const Array<Real, nDim3>& speedIn, Real time) {
-  shapes = shapesIn;
+  isUsed = !regionStr.empty();
+  shapes.define(shapesIn, regionStr);
   geom = geomIn;
   param = paramIn;
   speed = speedIn;
@@ -38,7 +42,9 @@ void PicRegionMap::define(const Regions& shapesIn, const Geometry& geomIn,
             std::to_string(param.nCellBlock) + ".");
     nBlock[d] = n / blockSize[d];
   }
-  isInside = find_blocks(time);
+  find_shape_blocks(time);
+  isInside = inShapes;
+  lastNeeded.assign(isInside.size(), std::numeric_limits<long>::min() / 2);
 }
 
 //==========================================================
@@ -61,43 +67,89 @@ bool PicRegionMap::is_in_shapes(const IntVect& cell) const {
 //==========================================================
 int PicRegionMap::block_of(const IntVect& cell) const {
   const Box& domain = geom.Domain();
-  int index = 0;
-  for (int d = nDim - 1; d >= 0; --d) {
-    const int i = positive_mod(cell[d] - domain.smallEnd(d), domain.length(d));
-    index = index * nBlock[d] + i / blockSize[d];
-  }
-  return index;
+  IntVect at;
+  for (int d = 0; d < nDim; ++d)
+    at[d] = positive_mod(cell[d] - domain.smallEnd(d), domain.length(d)) /
+            blockSize[d];
+  return index(at);
 }
 
 //==========================================================
-// The blocks with at least one cell in the shapes.
-Vector<char> PicRegionMap::find_blocks(Real time) {
+IntVect PicRegionMap::position(int block) const {
+  IntVect at;
+  for (int d = 0; d < nDim; ++d) {
+    at[d] = block % nBlock[d];
+    block /= nBlock[d];
+  }
+  return at;
+}
+
+//==========================================================
+int PicRegionMap::index(const IntVect& position) const {
+  int block = 0;
+  for (int d = nDim - 1; d >= 0; --d)
+    block = block * nBlock[d] + positive_mod(position[d], nBlock[d]);
+  return block;
+}
+
+//==========================================================
+bool PicRegionMap::is_moving() const {
+  for (int d = 0; d < nDim; ++d)
+    if (speed[d] != 0.0)
+      return true;
+  return false;
+}
+
+//==========================================================
+// The blocks with at least one cell in the shapes. The processes share the
+// work.
+void PicRegionMap::find_shape_blocks(Real time) {
   for (int d = 0; d < nDim; ++d)
     shift[d] = speed[d] * time;
-  Vector<char> blocks(AMREX_D_TERM(nBlock[0], *nBlock[1], *nBlock[2]), 0);
-  LoopOnCpu(geom.Domain(), [&](int i, int j, int k) {
-    const IntVect cell{ AMREX_D_DECL(i, j, k) };
-    char& block = blocks[block_of(cell)];
-    if (!block && is_in_shapes(cell))
-      block = 1;
-  });
-  return blocks;
+  inShapes.assign(AMREX_D_TERM(nBlock[0], *nBlock[1], *nBlock[2]), 0);
+  if (shapes.empty())
+    return;
+  for (int b = ParallelDescriptor::MyProc(); b < inShapes.size();
+       b += ParallelDescriptor::NProcs()) {
+    const IntVect low = geom.Domain().smallEnd() + position(b) * blockSize;
+    LoopOnCpu(Box(low, low + blockSize - 1), [&](int i, int j, int k) {
+      if (!inShapes[b] && is_in_shapes({ AMREX_D_DECL(i, j, k) }))
+        inShapes[b] = 1;
+    });
+  }
+  ParallelDescriptor::ReduceIntMax(inShapes.data(), inShapes.size());
 }
 
 //==========================================================
-bool PicRegionMap::update(Real time) {
-  bool isMoving = false;
-  for (int d = 0; d < nDim; ++d)
-    isMoving = isMoving || speed[d] != 0.0;
-  if (!isMoving)
-    return false;
-  Vector<char> blocks = find_blocks(time);
+void PicRegionMap::add_buffer(Vector<int>& blocks) const {
+  for (int d = 0; d < nDim; ++d) {
+    const Vector<int> old = blocks;
+    for (int b = 0; b < old.size(); ++b)
+      if (old[b])
+        for (int n = -param.nBuffer; n <= param.nBuffer; ++n)
+          blocks[index(position(b) + n * IntVect::TheDimensionVector(d))] = 1;
+  }
+}
+
+//==========================================================
+bool PicRegionMap::update(Real time, long cycle, Vector<int>& isMarked) {
+  isChecked = true;
+  if (is_moving())
+    find_shape_blocks(time);
+  add_buffer(isMarked);
+  Vector<int> blocks(isInside.size());
+  for (int b = 0; b < blocks.size(); ++b) {
+    if (inShapes[b] || isMarked[b])
+      lastNeeded[b] = cycle;
+    blocks[b] =
+        lastNeeded[b] == cycle || cycle - lastNeeded[b] < param.nHold ? 1 : 0;
+  }
   if (blocks == isInside)
     return false;
   wasInside = std::move(isInside);
   isInside = std::move(blocks);
 
-  Vector<char> both(isInside.size());
+  Vector<int> both(isInside.size());
   for (int b = 0; b < both.size(); ++b)
     both[b] = isInside[b] || wasInside[b];
   nPart = find_parts(isInside, parts);
@@ -111,7 +163,7 @@ bool PicRegionMap::update(Real time) {
 
 //==========================================================
 // Number the connected parts. Returns their number.
-int PicRegionMap::find_parts(const Vector<char>& blocks,
+int PicRegionMap::find_parts(const Vector<int>& blocks,
                              Vector<int>& label) const {
   label.assign(blocks.size(), -1);
   int nLabel = 0;
@@ -122,21 +174,13 @@ int PicRegionMap::find_parts(const Vector<char>& blocks,
     label[first] = nLabel;
     stack.push_back(first);
     while (!stack.empty()) {
-      int rest = stack.back();
+      const IntVect at = position(stack.back());
       stack.pop_back();
-      IntVect at;
-      for (int d = 0; d < nDim; ++d) {
-        at[d] = rest % nBlock[d];
-        rest /= nBlock[d];
-      }
       LoopOnCpu(Box(at - 1, at + 1), [&](int i, int j, int k) {
-        const IntVect next{ AMREX_D_DECL(i, j, k) };
-        int index = 0;
-        for (int d = nDim - 1; d >= 0; --d)
-          index = index * nBlock[d] + positive_mod(next[d], nBlock[d]);
-        if (blocks[index] && label[index] < 0) {
-          label[index] = nLabel;
-          stack.push_back(index);
+        const int next = index({ AMREX_D_DECL(i, j, k) });
+        if (blocks[next] && label[next] < 0) {
+          label[next] = nLabel;
+          stack.push_back(next);
         }
       });
     }
@@ -148,24 +192,25 @@ int PicRegionMap::find_parts(const Vector<char>& blocks,
 //==========================================================
 Real PicRegionMap::share() const {
   Real sum = 0.0;
-  for (const char inside : isInside)
+  for (const int inside : isInside)
     sum += inside;
   return sum / isInside.size();
 }
 
 //==========================================================
-std::string PicRegionMap::to_string() const {
+std::string PicRegionMap::to_string(long cycle) const {
   std::stringstream text;
   for (int d = 0; d < nDim; ++d)
     text << nBlock[d] << " ";
   text << "\n";
   for (int b = 0; b < isInside.size(); ++b)
-    text << (isInside[b] ? '1' : '0') << ((b + 1) % nBlock[0] ? "" : "\n");
+    text << (isInside[b] ? cycle - lastNeeded[b] : -1)
+         << ((b + 1) % nBlock[0] ? " " : "\n");
   return text.str();
 }
 
 //==========================================================
-void PicRegionMap::from_string(const std::string& text) {
+void PicRegionMap::from_string(const std::string& text, long cycle) {
   std::stringstream in(text);
   bool isGood = true;
   for (int d = 0; d < nDim; ++d) {
@@ -173,12 +218,15 @@ void PicRegionMap::from_string(const std::string& text) {
     in >> n;
     isGood = isGood && n == nBlock[d];
   }
-  char inside = '0';
-  for (auto& block : isInside) {
-    isGood = isGood && in >> inside && (inside == '0' || inside == '1');
-    block = inside == '1';
+  for (int b = 0; b < isInside.size(); ++b) {
+    long nStep = -1;
+    isGood = isGood && in >> nStep;
+    isInside[b] = nStep >= 0;
+    if (isInside[b])
+      lastNeeded[b] = cycle - nStep;
   }
   if (!isGood)
     Abort("#DYNAMICREGION: the blocks in the restart files do not fit the "
           "grid. A restart needs the same nCellBlock.");
+  isChecked = true;
 }

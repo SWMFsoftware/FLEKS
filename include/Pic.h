@@ -543,7 +543,17 @@ private:
     // Largest difference between the charge of a part of the region and div(E),
     // relative to the charge of its particles without signs.
     amrex::Real chargeError = 0.0;
+    // Blocks where a trigger fired at the last check, for each trigger.
+    amrex::Long nFired[3] = { 0, 0, 0 };
+    // How often a trigger fired in a block of the fluid.
+    amrex::Long nLate = 0;
+    // Largest distance in cells that the electrons of these blocks move between
+    // two checks.
+    amrex::Real nCellHot = 0.0;
   } regionReport_;
+  // region_imbalance() after the last load balance, or 0 if it is not known.
+  amrex::Real balancedLoad_ = 0.0;
+  bool needsLoadBalance_ = false;
   // Input that #MOMENTFLUID replaces, for a later session without fluids.
   amrex::Real thetaInput_ = 0.51, coefDiffInput_ = 0.1;
   // Moments of every species in the restart files, 0 for particles, and if
@@ -1343,6 +1353,11 @@ public:
   // Change the region at the start of a step and convert the cells that enter
   // or leave it.
   void update_pic_region();
+  amrex::Vector<int> find_pic_triggers();
+  amrex::Real region_imbalance() const;
+  // The PIC region has changed so much that the boxes should move to other
+  // processes.
+  bool needs_load_balance() const { return needsLoadBalance_; }
   // Remove the particles of the cells with change < 0. Returns their moments
   // for every fluid.
   amrex::Vector<amrex::MultiFab> take_leaving_cells(

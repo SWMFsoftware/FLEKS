@@ -594,20 +594,30 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     hasUsedFluid_ = true;
   } else if (command == "#PICREGION") {
     param.read_var("regionStr", momentFluidParam.picRegion);
-    if (Regions({}, momentFluidParam.picRegion).empty())
-      Abort("Invalid #PICREGION: name at least one region with a + sign.");
+    if (momentFluidParam.picRegion != "none" &&
+        Regions({}, momentFluidParam.picRegion).empty())
+      Abort("Invalid #PICREGION: name at least one region with a + sign, or "
+            "\"none\" with #DYNAMICREGION.");
   } else if (command == "#DYNAMICREGION") {
     DynamicRegionParam& dr = momentFluidParam.dynamicRegion;
     param.read_var("useDynamicRegion", dr.use);
     if (dr.use) {
       param.read_var("nCellBlock", dr.nCellBlock);
       param.read_var("dnCheck", dr.dnCheck);
+      param.read_var("nBuffer", dr.nBuffer);
+      param.read_var("nHold", dr.nHold);
+      param.read_var("maxDrift", dr.maxDrift);
+      param.read_var("maxAnisotropy", dr.maxAnisotropy);
+      param.read_var("maxTe", dr.maxTe);
       param.read_var("uxRegion", dr.velocity[ix_]);
       param.read_var("uyRegion", dr.velocity[iy_]);
       param.read_var("uzRegion", dr.velocity[iz_]);
       if (dr.nCellBlock < 1 || dr.dnCheck < 1)
         Abort("Invalid #DYNAMICREGION: nCellBlock and dnCheck must be at least "
               "1.");
+      if (dr.nBuffer < 0 || dr.nHold < 0)
+        Abort(
+            "Invalid #DYNAMICREGION: nBuffer and nHold must not be negative.");
     }
   } else if (command == "#COMOVING") {
     param.read_var("solveFieldInCoMov", solveFieldInCoMov);

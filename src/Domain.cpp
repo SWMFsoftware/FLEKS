@@ -228,7 +228,7 @@ void Domain::update(Real timeLimit) {
 
   regrid();
 
-  if (tc->loadBalance.is_time_to()) {
+  if (tc->loadBalance.is_time_to() || pic->needs_load_balance()) {
     load_balance();
   }
 
