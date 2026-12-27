@@ -307,6 +307,8 @@ implementation. Optional sub-parameters include:
   gaussX, gaussY          Width of Gaussian perturbation
   waveLengthX, waveLengthY Wavelengths / domain size for perturbation
   pertType                Perturbation mode ("standard" or "gaussian")
+  uxFlow, uyFlow, uzFlow  Uniform flow of the whole configuration in code units, with
+                          E = -u x B
 </command>
 
 <command name="TESTPARTICLENUMBER">
