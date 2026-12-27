@@ -1,6 +1,6 @@
 # A PIC region that follows the plasma
 
-December 26, 2026 · Plan for Phase 4 of [the PIC–fluid project](2026-12-22-pic-multifluid.md). Stages 1 to 3 are implemented, and the runs of Stage 4 are done. The region chosen by the triggers meets all limits (Decision 2).
+December 26, 2026 · Plan for Phase 4 of [the PIC–fluid project](2026-12-22-pic-multifluid.md). All five stages are done. The region chosen by the triggers meets all limits (Decision 2).
 
 ## 1. Goal
 
@@ -239,17 +239,17 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 |---|---:|---:|---:|---:|
 | $T_e$ > 1.5 only | 5 | −29% [−31, −28] | −0.075 [−0.083, −0.066] | 14% |
 | Half the limits: drift > 0.15, $T_e$ > 1.25 | 1 | +0.6% | −0.006 | 38% |
-| Twice the limits: drift > 0.6, $T_e$ > 2 | 1 | +1.0% | −0.019 | 20.5% |
+| Twice the limits: drift > 0.6, $T_e$ > 2 | 5 | −0.3% [−1.6, +1.0] | −0.017 [−0.028, −0.006] | 20.4% |
 | Two buffer blocks | 1 | +1.3% | −0.010 | 32% |
 
 - **The start needs particles in the sheets.** With $T_e$ alone the run starts as a fluid, reconnects too late and fails both limits.
-- **The limits are not critical, but low ones are expensive.** With half the limits the region spreads into the inflow and covers up to 69% of the box, without a gain. Twice the limits are cheaper. One seed cannot show if they are as accurate.
+- **The limits are not critical, but low ones are expensive.** With half the limits the region spreads into the inflow and covers up to 69% of the box, without a gain. Twice the limits also meet both criteria, with only 20% PIC cells, which is the target of the project. The hot electrons spread to 4.0 $d_i$, and the final flux is 3.90–3.99. These limits were not tested with drift.
 - **Buffer.** The code warned that electrons can cross the buffer of 4 cells: 2 to 5 times per run at rest (up to 4.3 cells) and 12 to 14 times per drifting run (up to 5.2 cells). A trigger fired in a fluid block 3 times in ten runs. At rest, two buffer blocks change nothing beyond the scatter of the seeds. They were not tested with drift.
 
 **Known differences from full PIC**
 
-- **Electron heating** is 5% (rest) and 12% (drifting) too low. Most of the missing energy is within 4 $d_i$ of the sheets, where the cells are PIC, and not in the fluid. It is closer to full PIC in the three single runs with more PIC cells: −1% with half the limits, −2% with two buffer blocks, and −4% for the drifting case with the wide fixed region. So the width of the region may matter.
-- **Secondary islands** with a flux above 0.25 $B_0d_i$ form in 18 of 78 sheets with a PIC region, including the runs of the paper, and in 3 of 20 with full PIC. The chance of a difference this large without a cause is 33%, so these runs show no effect.
+- **Electron heating** is 5% (rest) and 12% (drifting) too low. Most of the missing energy is within 4 $d_i$ of the sheets, where the cells are PIC, and not in the fluid. It is closer to full PIC in the three single runs with more PIC cells: −1% with half the limits, −2% with two buffer blocks, and −4% for the drifting case with the wide fixed region. So the width of the region may matter. But the five runs with twice the limits, which have fewer PIC cells, show the same −5% [−8, −3] as the standard limits.
+- **Secondary islands** with a flux above 0.25 $B_0d_i$ form in 20 of 86 sheets with a PIC region, including the runs of the paper, and in 3 of 20 with full PIC. The chance of a difference at least this large without a cause is 55%, so these runs show no effect.
 - **The sheets fall behind the flow** by 2.5 cells on a path of 60 cells, in full PIC as well. A sheet that crosses the grid loses momentum in the PIC method (5.3% in 10 time units, 5.2% with triggers, none with fluids only). The analysis follows the real position of the sheets.
 
 **Not covered:** other problems than GEM, 3D reconnection, and more than one process for these long runs.
@@ -257,6 +257,8 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 ### Stage 5 — Documentation
 
 `PARAM.XML`, `Algorithm.tex`, the test README files, and a section in the paper.
+
+**Done (2026-12-27).** The algorithm is in Section "A PIC region that changes during the run" of [Algorithm.tex](../../doc/Algorithm.tex). The paper has its own repository, with the section, the scripts that repeat the runs of Stage 4, and their reduced data.
 
 **Computing time on this laptop.** Stages 1 to 3 need test suites and short runs of a few minutes. Stage 4 needs about 30 minutes for five dynamic runs and about an hour for five full PIC runs, in total roughly 4 hours.
 

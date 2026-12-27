@@ -1,6 +1,6 @@
 # A shared Maxwell solver for local PIC and two-fluid regions in FLEKS
 
-Updated December 24, 2026 · Design, reproducible tests, and status of the fluid mode in FLEKS
+Updated December 27, 2026 · Design, reproducible tests, and status of the fluid mode in FLEKS
 
 ## Project goal
 
@@ -21,7 +21,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 
 ## Current status
 
-**Implemented.** FLEKS can replace the particles of some or all species by five-, six-, or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). Particles and fluids can share all cells, and a species can change from one to the other between sessions (Phase 2). With `#PICREGION`, all species are particles inside a fixed region and fluids outside (Phase 3, step 2). The commands are documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
+**Implemented.** FLEKS can replace the particles of some or all species by five-, six-, or ten-moment fluids that use the existing implicit Maxwell solver (Phase 1). Particles and fluids can share all cells, and a species can change from one to the other between sessions (Phase 2). With `#PICREGION`, all species are particles inside a fixed region and fluids outside (Phase 3, step 2). With `#DYNAMICREGION`, the code chooses this region during the run (Phase 4). The commands are documented in [PARAM.XML](../../PARAM.XML). It works on a periodic, uniform, single-level grid in 2D and 3D, with MPI and restart. PIC is unchanged.
 
 | Phase | State |
 |---|---|
@@ -32,13 +32,14 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
 | 2, mixed response, charge correction, conversion | Done for whole species in all cells in FLEKS (Section 6). Fixed regions are in phase 3 |
 | 3, particle exchange across fixed interfaces | Fixed regions run in FLEKS in 2D and 3D (Section 6). The GEM comparison with 21.9% PIC passes. It is 1.9 to 2.3 times faster than full PIC and uses 45% less memory. Strong fields, shocks at the interface, and larger machines are open |
+| 4, region that changes during the run | Done in [a plan of its own](2026-12-26-dynamic-pic-region.md). GEM with sheets at rest and drifting agrees with full PIC with 25% PIC cells. The drifting run is 1.67 times faster than with a fixed region on the path of the sheets, and 1.9 times faster than full PIC. Other problems, 3D reconnection, and long runs on several processes are open |
 
 **Where it is documented.**
 
 | Content | Location |
 |---|---|
 | Algorithm as implemented | Section "Moment fluids" of [Algorithm.tex](../../doc/Algorithm.tex) |
-| Input parameters and limits | `#MOMENTFLUID` and `#PICREGION` in [PARAM.XML](../../PARAM.XML) |
+| Input parameters and limits | `#MOMENTFLUID`, `#PICREGION` and `#DYNAMICREGION` in [PARAM.XML](../../PARAM.XML) |
 | Derivation, prototype tests, results, open items | This plan |
 | Problems found in review and their fixes | Phase 1 in Section 6 |
 | Regression tests | [moment_fluid](../../tests/basic/moment_fluid/README.md) and [restart](../../tests/basic/restart/README.md) |
@@ -1462,6 +1463,8 @@ The second problem was in the fluid code only. Two small arrays per box (`Layout
 **Requirements for step 3.** Test a uniform thermal plasma, normal drift, strong tangential fields, and waves incident from both sides. Require at least 1,000 steps without persistent depletion, interface charge layers, or heating outside the baseline statistical range. Separate physical dispersion mismatch from numerical reflection. Where the models agree on dispersion, target reflected amplitudes below 2% of incident amplitudes. Check convergence with particles per cell, mesh spacing, step size, and buffer width. Require the half-space and return-trajectory tests in Section 5.1 to meet the target transport error budget. If strong-field memory loss dominates, widen the PIC region and re-evaluate the cost. Finish with a fixed-interface GEM comparison against full PIC with about 100 particles per cell and species. Require the scientific targets above, a measured wall-time benefit over that run, and lower peak memory than full PIC before proposing dynamic switching.
 
 ### Future proposal, Phase 4 — Moving and adaptive interfaces
+
+*Done on December 27, 2026. The design, the tests and the comparison with full PIC are in [a plan of its own](2026-12-26-dynamic-pic-region.md). The original proposal follows.*
 
 Translate a prescribed mask before applying the calibrated triggers to GEM reconnection and the target workload. Compare reconnection rate, energy partition, distributions away from the interface, and total wall time with full PIC. Report uncertainty, memory use, the slowest MPI rank, rollback cost, and GL cost. Retain fixed regions if adaptive switching offers no reliable benefit.
 
