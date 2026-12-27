@@ -79,6 +79,10 @@ rtol = 2e-5
 description = "PIC region that moves, splits and merges in a plasma that drifts across B."
 smoke_3d = true
 
+[cases.region_trigger]
+description = "PIC region that finds two drifting current sheets and follows them."
+smoke_3d = true
+
 [cases.region3d]
 description = "Flow through a fixed PIC region in three dimensions."
 dim = "3d"

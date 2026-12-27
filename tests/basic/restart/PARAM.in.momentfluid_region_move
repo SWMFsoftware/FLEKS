@@ -66,10 +66,16 @@ box                     shape
 +mid                    regionStr
 
 The region moves by one cell per step, so cells change before and after the checkpoint.
+Blocks stay for three more steps, which the restart files have to count.
 #DYNAMICREGION
 T                       useDynamicRegion
 2                       nCellBlock
 2                       dnCheck
+0                       nBuffer
+3                       nHold
+0.0                     maxDrift
+0.0                     maxAnisotropy
+0.0                     maxTe [K]
 1000.0                  uxRegion [km/s]
 0.0                     uyRegion [km/s]
 0.0                     uzRegion [km/s]

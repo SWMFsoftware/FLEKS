@@ -29,6 +29,7 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.region_cross` | Drift across B through a PIC region at the periodic boundaries, ten-moment electrons and six-moment ions outside | See below |
 | `PARAM.in.region_edge` | Magnetized plasma at rest along the straight edges of two PIC regions, 25 particles per cell, Debye length of one cell, ten moments | The density of each species at the edges stays within 11% of the density three cells away, so the noise of the particles does not empty the cells there |
 | `PARAM.in.region_move` | Drift across B while the PIC region moves through the plasma and the periodic boundaries, and its two parts merge and split (`#DYNAMICREGION`), ten-moment electrons and six-moment ions outside | See below |
+| `PARAM.in.region_trigger` | Two current sheets that drift across the box. The run starts without particles, and the drift of the electrons selects the PIC region (`#DYNAMICREGION`), ten moments | See below |
 | `PARAM.in.region3d` | Flow along B through a box in 12 x 12 x 12 cells, only in 3D | See below |
 
 The decks `region`, `region_cross`, `region_move` and `region3d` check that the energy changes by less
@@ -46,8 +47,15 @@ In `region_move`, more than 500 cells must change in each direction. The convers
 change the electron density of a cell by up to 30%, and the charge of a part of the region
 must match Gauss's law to 1e-12. Reruns have a region without cells, which must have no
 particles, and a region with all cells, which must give the energies of full PIC to 1e-10.
-Bad input must stop the run. A rerun of `region3d` moves its region in all three directions
+With triggers and a region at rest, no block of this quiet plasma may change. With
+`p_perp = 4 p_par` the anisotropy is 0.471, so a threshold of 0.46 must select all cells and
+0.48 none. Bad input must stop the run. A rerun of `region3d` moves its region in all three directions
 and checks mass, energy and charge to 1e-9.
+
+In `region_trigger`, the region must follow the sheets for 18 cells. No trigger may fire in
+a fluid block after the first step, because then the buffer would be too small. The share of
+the cells in the region must agree with `tools/replay_pic_region.py`. Reruns have another
+number of processes, a temperature threshold that selects all cells, and bad input.
 
 Every case checks that total energy and the mass of each species are conserved
 and, without a PIC region, that a fluid species has no particles. NaN in a log or plot, a missing plot and a

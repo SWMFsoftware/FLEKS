@@ -73,6 +73,11 @@ box                     shape
 T                       useDynamicRegion
 4                       nCellBlock
 5                       dnCheck
+0                       nBuffer
+0                       nHold
+0.0                     maxDrift
+0.0                     maxAnisotropy
+0.0                     maxTe [K]
 30.0                    uxRegion [km/s]
 10.0                    uyRegion [km/s]
 0.0                     uzRegion [km/s]

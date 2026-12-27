@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 import numpy as np
 
@@ -31,6 +32,7 @@ ENERGY_TOL = {
     "sheet6": 1e-7,
     "sheet10": 1e-7,
     "region_edge": 1e-10,
+    "region_trigger": 1e-9,
 }
 
 # Decks with particles: number of particles after the last step of each session.
@@ -683,7 +685,7 @@ def _grid(deck):
 def _pic_cells(deck, step=0):
     """True for the cells with particles after a step. Indices x, y, z."""
     grid = _grid(deck)
-    move = re.search(r"^#DYNAMICREGION\nT.*\n" + r"(\S+).*\n" * 5, deck, re.M)
+    move = re.search(r"^#DYNAMICREGION\nT.*\n" + r"(\S+).*\n" * 10, deck, re.M)
     time, speed = 0.0, [0.0] * 3
     if move:
         # The region changes at the start of a step.
@@ -691,7 +693,7 @@ def _pic_cells(deck, step=0):
         dt = float(re.search(r"^(\S+)\s+dt\n", deck, re.M)[1])
         time = max(step // dn * dn - 1, 0) * dt
         # From km/s to the unit of 100 km/s.
-        speed = [float(v) / 100.0 for v in move.groups()[2:]]
+        speed = [float(v) / 100.0 for v in move.groups()[7:]]
     axes = []
     for (n, low, dx), v in zip(grid, speed):
         x = low + (dx * (np.arange(n) + 0.5) - v * time) % (n * dx)
@@ -808,6 +810,81 @@ def _region_reports(text):
     return entered.sum(), left.sum(), density.max(), charge.max()
 
 
+def _trigger_reports(text):
+    """Rows of the number of blocks that fire each of the three triggers, and how
+    often this happened in a fluid block."""
+    found = re.findall(
+        r"PIC triggers: (\d+) blocks with a drift, (\d+) with an anisotropy, (\d+) with "
+        r"hot electrons, (\d+) times in a fluid block",
+        text,
+    )
+    if not found:
+        raise CheckError("No report of the triggers")
+    return np.array(found, float)
+
+
+def _check_region_trigger(rows, text):
+    """The triggers find the current sheets, and the region follows them."""
+    out = _stdout()
+    entered, left, _, charge = _region_reports(out)
+    share = np.array(re.findall(r"PIC region: (\S+)% of the cells", out), float)
+    fired = _trigger_reports(out)
+    text += (
+        f", {entered:.0f} cells entered and {left:.0f} left, PIC share "
+        f"{share.min():.0f} to {share.max():.0f}%"
+    )
+    # Two or three of the 16 rows of blocks fire per sheet. One row on both sides and the
+    # rows that the sheet has just left are also in the region.
+    if not (entered > 3000 and left > 1000 and 40 < share.min() <= share.max() < 85):
+        return False, text
+    if not (fired[:, 0].min() > 50 and fired[:, 3].max() == 0 and charge < 1e-6):
+        return False, text + ", but a trigger fired outside the region or not at all"
+    n_part = [share[-1] * 4096, rows[-1]["nPart0"], rows[-1]["nPart1"]]
+    if not max(n_part) < 1.2 * min(n_part):
+        return False, f"{n_part[1:]} particles in {share[-1]}% of the cells"
+
+    # The replay of the plots selects about the same cells.
+    root = os.path.dirname(os.path.abspath(__file__))
+    tool = os.path.join(root, "..", "..", "..", "tools", "replay_pic_region.py")
+    plots = glob.glob(os.path.join(RUN_DIR, "PC", "plots", "z=0*.out"))
+    run = subprocess.run(
+        [sys.executable, tool, *plots, "--nHold", "20"], capture_output=True, text=True
+    )
+    found = re.search(r"Mean share of the region: (\S+)%", run.stdout)
+    if not found:
+        raise CheckError(f"The replay failed: {run.stderr[-300:]}")
+    text += f" (replay {found[1]}%)"
+    if not abs(float(found[1]) - share.mean()) < 12.0:
+        return False, text
+
+    # Another number of processes gives the same energies.
+    n_proc = 1 if _n_proc() > 1 else 2
+    _, other = _rerun({"MaxIter": 30}, n_proc=n_proc)
+    change = max(
+        abs(a[k] - b[k]) / b["Epart"]
+        for a, b in zip(other, rows)
+        for k in ("Ee", "Eb", "Epart0", "Epart1")
+    )
+    text += f", {change:.0e} from the run with {n_proc} processes"
+    if not (len(other) == 31 and change < 1e-10):
+        return False, text
+
+    # All electrons are hotter than 8000 K.
+    _, hot = _rerun({"MaxIter": 10, "maxDrift": 0, "maxTe": 8000})
+    if hot[-1]["nPart0"] != 409600:
+        return False, "Hot electrons do not start PIC"
+
+    for changes, message in (
+        ({"nCellBlock": 32}, "grid box must be a multiple of nCellBlock"),
+        ({"nHold": -1}, "must not be negative"),
+        ({"useDynamicRegion": "F"}, "must contain some but not all cells"),
+    ):
+        out, _ = _rerun(changes, must_stop=True)
+        if message not in " ".join(out.split()):
+            return False, f"Bad input did not stop with '{message}'"
+    return True, text + ", bad input stops"
+
+
 def _check_region_move(text):
     """Conversion of cells, the limits of the region, and input that must stop."""
     entered, left, density, charge = _region_reports(_stdout())
@@ -831,6 +908,51 @@ def _check_region_move(text):
     if rows[-1]["nParticles"] != 0:
         return False, "Particles outside an empty region"
     _, region = _rerun(short, edit=boxes((-9, 9, -9, 9, -9, 9)))
+
+    # A quiet plasma fires no trigger in the fluid or in the PIC blocks.
+    quiet = dict(uxRegion=0, uyRegion=0, nBuffer=1, nHold=10)
+    limits = dict(maxDrift=0.3, maxAnisotropy=0.3, maxTe=900)
+    out, _ = _rerun({**quiet, **limits})
+    fired = np.sum(_trigger_reports(out)[:, :3])
+    if any(_region_reports(out)[:2]) or fired:
+        return False, f"{fired:.0f} triggers fired in a quiet plasma"
+
+    # The anisotropy is 0.471 for p_perp = 4 p_par. It starts PIC everywhere. A fluid of
+    # five moments has none, so there it only fires in the PIC blocks.
+    def anisotropic(deck):
+        wave = "#TESTCASE\nConvectionWave\n0.0\t\tfrac\n4.0\t\tanisoTPerpOverTPar\n\n"
+        return deck.replace("#STOP\n", wave + "#STOP\n")
+
+    # A narrow region crosses the boxes of two processes. Without #LOADBALANCE, the code
+    # must move the boxes right after the changes of the region. The particles are spread
+    # unevenly in 9% of the steps, in 29% if it reacts one change later, and in 51% if it
+    # does nothing.
+    def narrow(deck):
+        deck = boxes((-9, 9, -4, 0, -9, 9))(deck).replace("+low +high", "+low")
+        return deck.replace("dnReport\n", "dnReport\n1\t\tdnReportLB\n")
+
+    small = dict(maxBlockSizeX=4, maxBlockSizeY=4, uxRegion=0, uyRegion=60)
+    out, _ = _rerun({**small, "MaxIter": 80}, 2, edit=narrow)
+    rows = [r.split("|") for r in re.findall(r"\|Parts  # of all levs\|(.*)", out)]
+    uneven = np.mean([float(r[0]) < 0.7 * float(r[2]) for r in rows])
+    text += f", particles spread unevenly in {100 * uneven:.0f}% of the steps"
+    if not (len(rows) >= 80 and uneven < 0.18):
+        return False, text
+
+    n_all = 102400
+    for limit, n_moment, is_all in ((0.46, 10, True), (0.48, 10, False), (0.3, 5, False)):
+        out, rows = _rerun(
+            {**quiet, "maxAnisotropy": limit, "MaxIter": 10},
+            edit=lambda d: anisotropic(
+                re.sub(r"(?m)^10( +nMoment)", rf"{n_moment}\1", d)
+            ),
+        )
+        fired = _trigger_reports(out)
+        n_part = rows[-1]["nPart0"]
+        if (n_part == n_all) != is_all or fired[:, 3].any() or (
+            n_moment == 5 and not fired[:, 1].all()
+        ):
+            return False, f"maxAnisotropy = {limit} gives {n_part:.0f} electrons"
 
     def full(deck):
         for name in ("MOMENTFLUID", "PICREGION", "DYNAMICREGION"):
@@ -860,7 +982,8 @@ def _check_region_move(text):
 
 def _check_region_move_3d(text):
     """The region moves by 0.3 cells per step in all directions."""
-    move = "#DYNAMICREGION\nT\t\tuse\n3\t\tnCellBlock\n5\t\tdnCheck\n" + 3 * "30.0\t\tu\n"
+    move = "#DYNAMICREGION\nT\t\tuse\n3\t\tnCellBlock\n5\t\tdnCheck\n"
+    move += 5 * "0\t\tno buffer, no hold time and no triggers\n" + 3 * "30.0\t\tu\n"
     out, rows = _rerun({}, edit=lambda deck: deck.replace("#STOP\n", move + "\n#STOP\n"))
     entered, left, _, charge = _region_reports(out)
     change = max(
@@ -1032,6 +1155,8 @@ def _validate(pic_diags, test_name):
     text = f"energy change {change:.1e}"
     if case in PARTICLES:
         return _check_particles(case, pic_diags, text)
+    if case == "region_trigger":
+        return _check_region_trigger(pic_diags, text)
     if case in REGIONS:
         is_good, text = _check_region(pic_diags, text)
         if is_good and case == "region":
