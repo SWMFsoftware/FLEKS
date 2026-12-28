@@ -103,6 +103,12 @@ public:
 private:
   bool outermost;
   amrex::Gpu::SingleStreamRegion singleStream;
+#else
+public:
+  StreamOrderedRegion() noexcept {}
+  ~StreamOrderedRegion() noexcept {}
+  StreamOrderedRegion(const StreamOrderedRegion&) = delete;
+  StreamOrderedRegion& operator=(const StreamOrderedRegion&) = delete;
 #endif
 };
 

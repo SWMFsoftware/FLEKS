@@ -208,7 +208,6 @@ void WaveIC::set_fields(PicICFields& fields) const {
     B1_ = B1;
 
     const auto& prob_lo = fields.geom(iLev).ProbLo();
-    const auto& dx = fields.geom(iLev).CellSize();
     const amrex::Real Lx = (fields.geom(iLev).ProbHi())[0] - prob_lo[0];
     Lx_ = Lx;
 

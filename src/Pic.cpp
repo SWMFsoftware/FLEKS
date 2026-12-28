@@ -2,6 +2,7 @@
 #include <cctype>
 #include <limits>
 #include <math.h>
+#include <optional>
 #include <vector>
 
 #include <AMReX_Algorithm.H>
@@ -683,6 +684,10 @@ void Pic::fill_new_node_E(bool fillAll, const int iLevFill) {
     }
 
     int iLev = 0;
+    std::optional<HostStaging<FArrayBox> > fluidStage;
+    if (fi && fi->is_node_fluid_ready() && !fi->get_node_fluid(iLev).empty()) {
+      fluidStage.emplace(fi->get_node_fluid(iLev), false);
+    }
     HostFabCache statusCache;
     for (MFIter mfi(nodeE[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
@@ -736,6 +741,10 @@ void Pic::fill_new_node_B(bool fillAll, const int iLevFill) {
     }
 
     int iLev = 0;
+    std::optional<HostStaging<FArrayBox> > fluidStage;
+    if (fi && fi->is_node_fluid_ready() && !fi->get_node_fluid(iLev).empty()) {
+      fluidStage.emplace(fi->get_node_fluid(iLev), false);
+    }
     HostFabCache statusCache;
     for (MFIter mfi(nodeB[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
@@ -3249,6 +3258,10 @@ void Pic::update_U0_E0() {
     return;
 
   auto fill_uBg_domain_bny = [&](int iLev) {
+    std::optional<HostStaging<FArrayBox> > fluidStage;
+    if (fi && fi->is_node_fluid_ready() && !fi->get_node_fluid(iLev).empty()) {
+      fluidStage.emplace(fi->get_node_fluid(iLev), false);
+    }
     HostFabCache statusCache;
     for (MFIter mfi(uBg[iLev]); mfi.isValid(); ++mfi) {
       const Array4<const int> status =
@@ -3284,6 +3297,10 @@ void Pic::update_U0_E0() {
 
   auto fill_eBg_domain_bny = [&](int iLev) {
     const bool hasB0 = use_intrinsic_B() && !nodeB0[iLev].empty();
+    std::optional<HostStaging<FArrayBox> > fluidStage;
+    if (fi && fi->is_node_fluid_ready() && !fi->get_node_fluid(iLev).empty()) {
+      fluidStage.emplace(fi->get_node_fluid(iLev), false);
+    }
     HostFabCache cache;
     for (MFIter mfi(eBg[iLev]); mfi.isValid(); ++mfi) {
       const Array4<const Real> arrU = cache.array(uBg[iLev], mfi);

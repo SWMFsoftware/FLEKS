@@ -11,6 +11,7 @@ on:
       - 'Config.pl'
       - 'Makefile'
       - 'Makefile.*'
+      - 'tools/build_amrex.sh'
       - '.github/workflows/gpu_build.yml'
       - '.github/actions/**'
   pull_request:
@@ -23,6 +24,7 @@ on:
       - 'Config.pl'
       - 'Makefile'
       - 'Makefile.*'
+      - 'tools/build_amrex.sh'
       - '.github/workflows/gpu_build.yml'
       - '.github/actions/**'
 
@@ -55,6 +57,7 @@ jobs:
             cuda-nvcc-12-6 \
             cuda-cudart-dev-12-6 \
             cuda-driver-dev-12-6 \
+            cuda-profiler-api-12-6 \
             cuda-cccl-12-6 \
             libcurand-dev-12-6 \
             libcusparse-dev-12-6

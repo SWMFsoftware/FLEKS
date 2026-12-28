@@ -117,6 +117,11 @@ void Domain::init(Real time, const int iDomain, const std::string &paramString,
   read_construction_parameters();
   readParam.roll_back();
 
+  if (fleksUseGpu && initFromSWMF) {
+    Abort("GPU builds currently support standalone Hybrid PIC runs only "
+          "(#INITFROMSWMF F).");
+  }
+
   Geometry geometry;
   AmrInfo amrInfo;
   prepare_grid_info(paramRegion, geometry, amrInfo);
