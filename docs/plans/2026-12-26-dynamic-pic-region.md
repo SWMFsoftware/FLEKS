@@ -253,7 +253,7 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 - **Secondary islands** with a flux above 0.25 $B_0d_i$ form in 23 of 96 sheets with a PIC region, including the runs of the paper, and in 3 of 20 with full PIC. The chance of a difference at least this large without a cause is 56%, so these runs show no effect.
 - **The sheets fall behind the flow** by 2.5 cells on a path of 60 cells, in full PIC as well. A sheet that crosses the grid loses momentum in the PIC method (5.3% in 10 time units, 5.2% with triggers, none with fluids only). The analysis follows the real position of the sheets.
 
-**Not covered:** other problems than GEM, 3D reconnection, and more than one process for these long runs.
+**Not covered:** other problems than GEM. 3D reconnection on 6 processes has [its own plan and results](2026-12-27-3d-reconnection.md).
 
 ### Stage 5 — Documentation
 

@@ -1,6 +1,12 @@
 # Reconnection in 3D on several processes
 
-December 27, 2026 · Plan for the second test problem of [the PIC–fluid project](2026-12-22-pic-multifluid.md). Only short timing tests and 2D runs are done (Section 3). The limits in Section 4 are fixed before the first long 3D run.
+Updated December 28, 2026 · Plan and results for the second test problem of [the PIC–fluid project](2026-12-22-pic-multifluid.md). The limits in Section 4 were fixed before the first long 3D run.
+
+**Result.** The coupling of particles and fluids is accurate in 3D, but the test as planned failed.
+
+- **As planned, with flat sheets:** the run with triggers fails. The rate is 36% too high and the sheets bend 66% less than in full PIC in the same time window. Only particle noise bends flat sheets, and the particles that the triggers create at the start have no noise in their mean velocity. A run with PIC in all cells whose particles start in the same way agrees with the triggers in all three quantities.
+- **With sheets that start slightly bent,** a case added after this failure: all accuracy limits are met with five seeds. The rate differs by −1.6% [−4.4, +1.2], the bending by +0.9% [−0.1, +1.9].
+- **Speed and memory:** 1.54 times faster than full PIC with 6 processes (limit 1.5). The largest memory is 23% lower and misses the limit of 25%.
 
 ## 1. Goal
 
@@ -80,11 +86,53 @@ Three random seeds per case. For the rate and the electron share, the limit appl
 - **Memory at the start.** Find why the peak with triggers is as high as with full PIC (Section 3). Pass: explained, and at least 25% below full PIC in a run of 50 steps. If this needs a change in the code, it gets its own commit after your approval.
 - **Where the time goes.** Profile 50 steps with triggers on 1, 2, 4, and 6 processes, without the start. No limit. This tells us before the long runs if waiting or moving particles between processes dominates.
 
+**Results of Stage 1 (2026-12-27).** All conditions hold.
+
+| Test | Result |
+|---|---|
+| Analysis: a 2D run repeated along $z$, compared with the 2D script | Flux, thermal energies, and islands within $4\times10^{-6}$ |
+| Analysis: sheets bent by 0.5 to 3 cells, with and without noise | Within 1.6% |
+| 1, 2, 3, and 6 processes, 100 steps | Same energies to $10^{-13}$ |
+| Largest memory in the box of 64×192×32 cells, 6 processes | 7.8 GB with triggers, 13.6 GB with full PIC: 43% less |
+
+**Two causes of the high memory, both fixed in the code.**
+
+- **The field solver** (`gmres()`) created room for 200 vectors in advance and needs only a few. The storage now grows with the iterations. This saves about 2 GB in full PIC as well.
+- **The first step.** Two of the six processes owned nearly all cells that became PIC. They created all particles and kept the memory after the load balance. Now the boxes move to their processes before the first step, for the region that the triggers choose from the initial state.
+
+| Largest memory | Before | Solver fixed | Both fixed |
+|---|---:|---:|---:|
+| Full PIC | 15.5 GB | 13.6 GB | 13.6 GB |
+| Triggers | 14.3 GB | 11.6 GB | 7.8 GB |
+
+These numbers count the memory that the processes really occupy (physical footprint in macOS). The resident size in Section 3 also counts freed pages. After the changes, the output of all test decks is identical byte for byte in 2D and 3D. The full test suites pass, except for the two cases with mesh refinement that also fail on this computer with the master branch.
+
+**Where the time goes**, 20 steps with triggers in the box of 64×128×32 cells (33% PIC):
+
+| Processes | 1 | 2 | 4 | 6 |
+|---|---:|---:|---:|---:|
+| Seconds per step | 11.1 | 5.7 | 3.1 | 2.3 |
+| Speedup | 1 | 1.9 | 3.6 | 4.9 |
+
+On 6 processes, waiting for neighbors takes 8% of the time, moving particles between processes 2%, and sorting particles into cells (AMReX) 17%. Full PIC takes 3.6 s per step.
+
 ### Stage 2 — One pair of runs
 
 Full PIC and triggers (drift > 0.3 or $T_e$ > 1.5 times its inflow value, one block of buffer), one seed each. Replay the triggers on the plots of full PIC.
 
 **Decision 1.** Continue only if the sheets of full PIC bend by more than 0.2 $d_i$ (one cell, root mean square) before the end of the time window. Otherwise this box tests little that 2D did not, and I propose a different problem before spending more nights: a longer box, or a perturbation that is limited in $z$, which needs a small new option in `GemIC`.
+
+**Results of Stage 2 (2026-12-27).** Decision 1 is positive: the sheets of full PIC bend by 0.6 $d_i$ before the end of the time window, which is $8.5<\Omega_it<14.4$. At $\Omega_it=17$ they are folded, and later they are thick layers of hot plasma. The flux reaches only 1.0 $B_0d_i$, half of the value in 2D.
+
+The pair fails two limits, the rate and the bending:
+
+| Seed 1, flat sheets | Full PIC | Triggers | Difference |
+|---|---:|---:|---:|
+| Rate | 0.101 | 0.137 | +36% |
+| Electron share of the heating | 0.308 | 0.264 | −0.044 |
+| Bending | 0.34 $d_i$ | 0.12 $d_i$ | −66% |
+
+**Replay of the triggers on the plots of full PIC,** until $\Omega_it=28$: the region would cover 35% of the box on average and 54% at the end. With doubled limits it would be 31% and 51%.
 
 ### Stage 3 — The comparison
 
@@ -98,9 +146,70 @@ Full PIC and triggers (drift > 0.3 or $T_e$ > 1.5 times its inflow value, one bl
 
 **Decision 2.** If all limits are met, 3D reconnection counts as covered. If accuracy fails, compare with the single runs to find out whether the width of the region, the triggers, or the fluid is the cause, and report before any change. If only speed or memory fails, the profile of Stage 1 shows what to improve.
 
+**The runs changed after Stage 2.** The first pair showed that the flat start depends on the noise. So the seeds went into a start where noise does not matter, and the flat case got only the runs that explain the failure. There is no second seed of the flat pair.
+
+**Why the flat pair differs.** The bending grows at about the same rate in both runs (0.45 to 0.50 $\Omega_i$ for one wave along $z$), but it starts 3.5 times smaller with triggers. That is a delay of about 2.6 $\Omega_i^{-1}$. The cause is how the particles are created:
+
+- **In full PIC** the particles draw random velocities. The mean velocity of a cell has noise.
+- **When the triggers turn a fluid cell into a PIC cell,** the new particles come in pairs with opposite random velocities and get exactly the mean velocity and pressure of the fluid (Section 3.3 of [the plan for the region](2026-12-26-dynamic-pic-region.md)). The mean velocity has no noise.
+
+A small box without reconnection (3.2×38.4×6.4 $d_i$, to $\Omega_it=4$) separates this from the number of particles:
+
+| Case | Seeds | Mean amplitude of a wave at $\Omega_it=4$ |
+|---|---:|---:|
+| Full PIC | 3 | 0.0110 $d_i$ |
+| Fixed region of 2.4 $d_i$ | 3 | 0.0111 $d_i$ |
+| Fixed region of 4.8 $d_i$ | 3 | 0.0110 $d_i$ |
+| Full PIC with 216 instead of 100 particles | 2 | 0.0056 $d_i$ |
+| Triggers | 3 | 0.0039 $d_i$ |
+| PIC in all cells, created like the particles of the triggers | 1 | 0.0044 $d_i$ |
+
+Long runs with flat sheets confirm it (one run each). The second row uses the time window of its own reference, $9.9<\Omega_it<15.8$:
+
+| Compared in the time window | Rate | Electron share | Bending |
+|---|---:|---:|---:|
+| Fixed region of 2.8 $d_i$ and full PIC, both with noise | +1.0% | −0.002 | +0.6% |
+| Triggers and PIC in all cells, both without this noise | +3.0% | −0.005 | +4.3% |
+| Fluids only and full PIC | −30% | −0.18 | No bending |
+
+**The fixed region cannot follow the sheets.** The run stopped at $\Omega_it=15.8$. Hot electrons had reached its edge at 2.8 $d_i$ and entered the fluid, whose sound speed then exceeded the limit of the time step. The same region was wide enough in 2D. With triggers no run stopped.
+
+**Sheets that start bent.** At the start the sheets have one and two waves along $z$ with an amplitude of 0.02 $d_i$ each, a tenth of a cell. The current follows the bent sheet. At $\Omega_it=4$ they bend by 0.16 $d_i$, compared with 0.009 $d_i$ from noise alone, so the noise no longer matters. The runs end at $\Omega_it=20$, and the time window is $7.0<\Omega_it<11.5$.
+
+| Difference from full PIC | Triggers | Triggers, doubled limits | Fluids only | Limit |
+|---|---:|---:|---:|---:|
+| Seeds | 5 | 1 | 1 | |
+| Rate | −1.6% [−4.4, +1.2] | +3.6% | −46% | 5% |
+| Electron share | −0.009 [−0.013, −0.005] | −0.019 | −0.26 | 0.05 |
+| Bending | +0.9% [−0.1, +1.9] | +2.1% | −48% | 25% |
+| Ion heating | −2.0% [−3.5, −0.5] | +1.5% | +6.7% | |
+| Electron heating | −5.6% [−8.2, −3.1] | −6.1% | −73% | |
+| Mean PIC share | 33% | 29% | 0% | |
+
+| Whole runs, 6 processes | Full PIC | Triggers | Doubled limits | Fluids only | Limit |
+|---|---:|---:|---:|---:|---:|
+| Time, mean | 5,720 s | 3,722 s | 3,513 s | 967 s | |
+| Speed | 1 | 1.54 | 1.63 | 5.9 | 1.5 |
+| Largest memory | 17.6 GB | 13.5 GB | 12.8 GB | 2.1 GB | |
+| Memory saved | | 23% | 28% | 88% | 25% |
+| Error of the mass | $2\times10^{-13}$ | $4\times10^{-15}$ | $4\times10^{-15}$ | $2\times10^{-15}$ | $10^{-13}$ |
+| Error of the total energy | $6\times10^{-9}$ | $2\times10^{-10}$ | $2\times10^{-10}$ | $4\times10^{-11}$ | $10^{-8}$ |
+
+- **Rate.** The limit applies to the whole interval, and it holds with five seeds. Three seeds gave −2.8% [−7.2, +1.6], too wide to decide, so two more followed, as planned in Section 4.
+- **After the time window** the flux with triggers is lower than in full PIC. At $\Omega_it=16$ the reconnected flux is 13% lower on average. At $\Omega_it=20$ both agree again. The run with doubled limits also has a dip, and at $\Omega_it=20$ it has 35% more flux than full PIC. The sheets are thick and folded by then.
+- **The region grows a lot.** It covers 23% of the box at the start and 44% at $\Omega_it=20$, because the hot layers of the two sheets fill much of this short box. This limits the speed and the memory.
+- **Triggers.** None fired in a fluid block, also with doubled limits. The code warned that electrons can cross 6.4 cells between two checks, more than the buffer of 4 cells.
+- **Memory.** The largest value is reached late, when the region is large. In the flat run it was 19.9 GB for about 20 seconds during a load balance, more than full PIC. Particles that move to another process exist several times during this step.
+
+**Decision 2.** With bent sheets all limits are met except the memory. With flat sheets the accuracy fails. The cause is not the width of the region, the choice of the cells, or the fluid. It is that the first particles are created without noise in their mean velocity. Nothing in the code was changed for this. Three possible steps, for you to decide:
+
+1. **Fill the first PIC cells from the initial condition,** as the fixed region does. Then a run with triggers starts with the same particles as full PIC. The region for the first step is already known before the particles are created (Stage 1), so the change is small. It affects only runs with `#DYNAMICREGION`.
+2. **Move the particles in several parts during a load balance.** This lowers the largest memory. It takes more time per load balance, but there are only a few per run.
+3. **A longer box,** in which hot plasma fills a smaller part. It would show the speed for a region that stays near 20%. It needs more memory than this laptop has for full PIC.
+
 ### Stage 4 — Documentation
 
-Results in this plan, a subsection in the paper, and the scripts that repeat the runs in the paper repository.
+Results in this plan, a subsection in the paper, and the scripts that repeat the runs in the paper repository. **Done on 2026-12-28.**
 
 ## 6. Computing time on this laptop
 

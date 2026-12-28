@@ -32,7 +32,7 @@ For example, in a magnetic reconnection simulation, FLEKS should use fluids in t
 | Six moments ($p_\parallel$, $p_\perp$) | Implemented and tested in FLEKS as `nMoment` = 6 (Section 2.11) |
 | 2, mixed response, charge correction, conversion | Done for whole species in all cells in FLEKS (Section 6). Fixed regions are in phase 3 |
 | 3, particle exchange across fixed interfaces | Fixed regions run in FLEKS in 2D and 3D (Section 6). The GEM comparison with 21.9% PIC passes. It is 1.9 to 2.3 times faster than full PIC and uses 45% less memory. Strong fields, shocks at the interface, and larger machines are open |
-| 4, region that changes during the run | Done in [a plan of its own](2026-12-26-dynamic-pic-region.md). GEM with sheets at rest and drifting agrees with full PIC with 25% PIC cells. The drifting run is 1.67 times faster than with a fixed region on the path of the sheets, and 1.9 times faster than full PIC. Other problems, 3D reconnection, and long runs on several processes are open |
+| 4, region that changes during the run | Done in [a plan of its own](2026-12-26-dynamic-pic-region.md). GEM with sheets at rest and drifting agrees with full PIC with 25% PIC cells. The drifting run is 1.67 times faster than with a fixed region on the path of the sheets, and 1.9 times faster than full PIC. [3D reconnection on 6 processes](2026-12-27-3d-reconnection.md) agrees with full PIC only if the sheets start slightly bent. If only noise bends them, they bend later than in full PIC. Other problems are open |
 
 **Where it is documented.**
 
