@@ -51,12 +51,7 @@ GPU_BACKEND_FILES = {
 
 # Files whose ParallelFor lambdas will be ported in upcoming progressive PRs.
 # Entries are removed as each PR lands until this set is empty.
-UNPORTED_FILES = {
-    "src/FluidInterface.cpp",
-    "src/Grid.cpp",
-    "src/Pic.cpp",
-    "src/ic/WaveIC.cpp",
-}
+UNPORTED_FILES = set()
 
 LAUNCH_RE = re.compile(r"\b(?:amrex::)?(" + "|".join(LAUNCHERS) +
                        r")\s*\(|\.(eval)\s*\(")  # .eval: amrex::ReduceOps

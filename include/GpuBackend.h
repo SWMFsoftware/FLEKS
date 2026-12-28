@@ -33,8 +33,13 @@
 #ifdef AMREX_USE_CUDA
 #include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_reduce.cuh>
+#if __has_include(<cuda/iterator>)
 #include <cuda/functional>
 #include <cuda/iterator>
+#else
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/transform_iterator.h>
+#endif
 #endif
 
 // True in a GPU build. Use it for run-time decisions (e.g. rejecting a
@@ -103,6 +108,12 @@ public:
 private:
   bool outermost;
   amrex::Gpu::SingleStreamRegion singleStream;
+#else
+public:
+  StreamOrderedRegion() noexcept {}
+  ~StreamOrderedRegion() noexcept {}
+  StreamOrderedRegion(const StreamOrderedRegion&) = delete;
+  StreamOrderedRegion& operator=(const StreamOrderedRegion&) = delete;
 #endif
 };
 
@@ -702,7 +713,7 @@ template <class MF, class MakeBox, class MakeKernel>
 AMREX_FORCE_INLINE void parallel_for_mf_omp(const MF& mf, MakeBox&& makeBox,
                                             MakeKernel&& makeKernel) {
 #ifdef AMREX_USE_GPU
-  for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     amrex::ParallelFor(makeBox(mfi), makeKernel(mfi));
   }
 #elif defined(AMREX_USE_OMP)
@@ -733,7 +744,7 @@ AMREX_FORCE_INLINE void parallel_for_mf_omp(const MF& mf, int ncomp,
   if (ncomp <= 0)
     return;
 #ifdef AMREX_USE_GPU
-  for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     amrex::ParallelFor(makeBox(mfi), ncomp, makeKernel(mfi));
   }
 #elif defined(AMREX_USE_OMP)
@@ -1493,6 +1504,29 @@ AMREX_FORCE_INLINE amrex::Real deterministic_host_sum(int n, F&& f) {
   return fleks_omp_detail::eval_simd_sum(0, n, f);
 }
 
+#ifdef AMREX_USE_CUDA
+namespace fleks_cuda_detail {
+template <class F> struct RealIndexTransform {
+  F f;
+  AMREX_GPU_DEVICE AMREX_FORCE_INLINE amrex::Real operator()(int i) const {
+    return f(i);
+  }
+};
+
+template <class F> inline auto make_reduction_values(F&& f) {
+#if __has_include(<cuda/iterator>)
+  return cuda::make_transform_iterator(
+      cuda::counting_iterator<int>(0),
+      cuda::proclaim_return_type<amrex::Real>(std::decay_t<F>(f)));
+#else
+  return thrust::make_transform_iterator(
+      thrust::counting_iterator<int>(0),
+      RealIndexTransform<std::decay_t<F> >{ std::decay_t<F>(f) });
+#endif
+}
+} // namespace fleks_cuda_detail
+#endif
+
 template <class F>
 AMREX_FORCE_INLINE amrex::Real deterministic_sum(int n, F&& f) {
   if (n <= 0)
@@ -1500,9 +1534,7 @@ AMREX_FORCE_INLINE amrex::Real deterministic_sum(int n, F&& f) {
 #ifdef AMREX_USE_CUDA
   // CUB reads the values from f directly (no temporary array); the result
   // goes to pinned memory, so one stream synchronization returns it.
-  auto values = cuda::make_transform_iterator(
-      cuda::counting_iterator<int>(0),
-      cuda::proclaim_return_type<amrex::Real>(std::decay_t<F>(f)));
+  auto values = fleks_cuda_detail::make_reduction_values(f);
   amrex::Real* const result = deterministic_sum_result();
   std::size_t tmpBytes = 0;
   cub::DeviceReduce::Sum(nullptr, tmpBytes, values, result, n,
@@ -1527,9 +1559,7 @@ void deterministic_sum_to(int n, F&& f, amrex::Real* result) {
     amrex::ParallelFor(1, [=] AMREX_GPU_DEVICE(int) { *result = 0; });
     return;
   }
-  auto values = cuda::make_transform_iterator(
-      cuda::counting_iterator<int>(0),
-      cuda::proclaim_return_type<amrex::Real>(std::decay_t<F>(f)));
+  auto values = fleks_cuda_detail::make_reduction_values(f);
   std::size_t tmpBytes = 0;
   cub::DeviceReduce::Sum(nullptr, tmpBytes, values, result, n,
                          amrex::Gpu::gpuStream());

@@ -197,6 +197,7 @@ void div_sym_tensor_center_to_node(const MultiFab& centerTensorMF,
                     c(i - 1, j, km1, comp) - c(i - 1, j - 1, km1, comp));
           };
           auto dz_comp = [&](int comp) noexcept -> Real {
+            amrex::ignore_unused(comp, invDx_z);
             if constexpr (nDim > 2) {
               return 0.25 * invDx_z *
                      (c(i, j, k, comp) - c(i, j, km1, comp) +
@@ -237,6 +238,7 @@ void div_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF,
     const Array4<Real> node = nodeMF[mfi].array();
 
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      amrex::ignore_unused(invDx_z);
       int km1 = nDim > 2 ? k - 1 : k;
       const Real compX =
           0.25 * invDx_x *
@@ -320,6 +322,7 @@ void div_center_to_center(const MultiFab& srcMF, MultiFab& dstMF,
     const Array4<Real> dstArr = dstMF[mfi].array();
 
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      amrex::ignore_unused(invDx_z);
       int km1 = nDim > 2 ? k - 1 : k;
       int kp1 = nDim > 2 ? k + 1 : k;
       Real compX = 0;

@@ -942,18 +942,24 @@ void sum_fine_to_coarse_lev_bny_node(
   amrex::Add(c, ctmp, 0, 0, nComp, 0);
 }
 
+template <class Array4Type, class U> struct ScaleFabKernel {
+  Array4Type arr;
+  U scale;
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void operator()(
+      int i, int j, int k, int c) const noexcept {
+    arr(i, j, k, c) *= scale;
+  }
+};
+
 // Scale all elements in FabArray by scalar
 template <class FAB, typename U,
           std::enable_if_t<std::is_arithmetic_v<U>, int> = 0>
 inline amrex::FabArray<FAB>& operator*=(amrex::FabArray<FAB>& fa, U m) {
-  for (amrex::MFIter mfi(fa); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(fa, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto arr = fa[mfi].array();
     const auto& bx = mfi.fabbox();
     const int ncomp = fa.nComp();
-    parallel_for_omp(bx, ncomp,
-                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) {
-                       arr(i, j, k, c) *= m;
-                     });
+    parallel_for_omp(bx, ncomp, ScaleFabKernel<decltype(arr), U>{ arr, m });
   }
   return fa;
 }

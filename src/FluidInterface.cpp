@@ -5,6 +5,7 @@
 
 #include "Bit.h"
 #include "FluidInterface.h"
+#include "GpuBackend.h"
 #include "GridUtility.h"
 
 using namespace amrex;
@@ -998,7 +999,7 @@ void FluidInterface::normalize_fluid_variables() {
 void FluidInterface::convert_moment_to_velocity(bool phyNodeOnly, bool doWarn) {
   timing_func("FI::convert_moment_to_velocity");
 
-  Vector<Real> speciesMassFactor;
+  KernelArray<Real> speciesMassFactor;
   if (useMultiSpecies) {
     speciesMassFactor.resize(nIon);
     for (int iIon = 0; iIon < nIon; ++iIon) {
@@ -1007,50 +1008,57 @@ void FluidInterface::convert_moment_to_velocity(bool phyNodeOnly, bool doWarn) {
     }
   }
 
-  for (int iLev = 0; iLev < n_lev(); iLev++)
+  const bool useMulti = useMultiSpecies;
+  const int nIonLoc = nIon;
+  const int nFluidLoc = nFluid;
+  const int nDimFluidLoc = nDimFluid;
+  const KernelArray<int> iRhoLoc = make_kernel_array<int>(iRho_I);
+  const KernelArray<int> iUxLoc = make_kernel_array<int>(iUx_I);
+  const KernelArray<int> iUyLoc = make_kernel_array<int>(iUy_I);
+  const KernelArray<int> iUzLoc = make_kernel_array<int>(iUz_I);
+  const Real no2siL = normParams->No2SiL;
+  const Real rPlanetSiLoc = rPlanetSi;
+
+  for (int iLev = 0; iLev < n_lev(); iLev++) {
+    const auto dx = Geom(iLev).CellSizeArray();
+    const auto plo = Geom(iLev).ProbLoArray();
     for (MFIter mfi(nodeFluid[iLev]); mfi.isValid(); ++mfi) {
       Box box = mfi.fabbox();
       if (phyNodeOnly)
         box = mfi.validbox();
 
       const Array4<Real>& arr = nodeFluid[iLev][mfi].array();
-      const Real* pMassFactor =
-          useMultiSpecies ? speciesMassFactor.data() : nullptr;
 
-      ParallelFor(box, [=](int i, int j, int k) noexcept {
-        if (useMultiSpecies) {
+      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        if (useMulti) {
           Real Rhot = 0;
-          for (int iIon = 0; iIon < nIon; ++iIon) {
+          for (int iIon = 0; iIon < nIonLoc; ++iIon) {
             // Rho = sum(Rhoi) + Rhoe;
-            Rhot += arr(i, j, k, iRho_I[iIon]) * pMassFactor[iIon];
+            Rhot += arr(i, j, k, iRhoLoc[iIon]) * speciesMassFactor[iIon];
           } // iIon
 
           // Nodes that were not filled by the coupler keep a zero density.
           // (e.g. nodes inside the body of the source component)
           if (Rhot > 0) {
             const Real invRhot = 1.0 / Rhot;
-            arr(i, j, k, iUx_I[0]) *= invRhot;
-            arr(i, j, k, iUy_I[0]) *= invRhot;
-            arr(i, j, k, iUz_I[0]) *= invRhot;
+            arr(i, j, k, iUxLoc[0]) *= invRhot;
+            arr(i, j, k, iUyLoc[0]) *= invRhot;
+            arr(i, j, k, iUzLoc[0]) *= invRhot;
           }
         } else {
-          for (int iFluid = 0; iFluid < nFluid; ++iFluid) {
-            const Real& rho = arr(i, j, k, iRho_I[iFluid]);
+          for (int iFluid = 0; iFluid < nFluidLoc; ++iFluid) {
+            const Real& rho = arr(i, j, k, iRhoLoc[iFluid]);
             if (rho > 0) {
               const Real invRho = 1.0 / rho;
-              arr(i, j, k, iUx_I[iFluid]) *= invRho;
-              arr(i, j, k, iUy_I[iFluid]) *= invRho;
-              arr(i, j, k, iUz_I[iFluid]) *= invRho;
+              arr(i, j, k, iUxLoc[iFluid]) *= invRho;
+              arr(i, j, k, iUyLoc[iFluid]) *= invRho;
+              arr(i, j, k, iUzLoc[iFluid]) *= invRho;
             } else {
-              const Real* dx = Geom(iLev).CellSize();
-              const auto plo = Geom(iLev).ProbLo();
-              const Real x =
-                  (i * dx[ix_] + plo[ix_]) * normParams->No2SiL / rPlanetSi;
-              const Real y =
-                  (j * dx[iy_] + plo[iy_]) * normParams->No2SiL / rPlanetSi;
-              const Real z = nDimFluid > 2 ? (k * dx[iz_] + plo[iz_]) *
-                                                 normParams->No2SiL / rPlanetSi
-                                           : 0.0;
+              const Real x = (i * dx[ix_] + plo[ix_]) * no2siL / rPlanetSiLoc;
+              const Real y = (j * dx[iy_] + plo[iy_]) * no2siL / rPlanetSiLoc;
+              const Real z = nDimFluidLoc > 2 ? (k * dx[iz_] + plo[iz_]) *
+                                                    no2siL / rPlanetSiLoc
+                                              : 0.0;
               if (doWarn) {
                 printf("Warning: ZERO density at x = %e, y = %e, z = %e\n", x,
                        y, z);
@@ -1061,6 +1069,7 @@ void FluidInterface::convert_moment_to_velocity(bool phyNodeOnly, bool doWarn) {
         } // else
       });
     }
+  }
 }
 
 void FluidInterface::set_plasma_charge_and_mass(Real qomEl) {

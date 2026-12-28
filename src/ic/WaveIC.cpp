@@ -15,6 +15,21 @@ void WaveIC::apply_particle_override(ParticlesInfo& pInfo) const {
 
 using namespace amrex;
 
+namespace {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void eval_wave_envelope(
+    amrex::Real x, amrex::Real gw, amrex::Real xCenter, amrex::Real kx,
+    amrex::Real& f, amrex::Real& g) {
+  if (gw > 0.0) {
+    const amrex::Real xi = (x - xCenter) / gw;
+    f = std::exp(-xi * xi);
+    g = 0.0; // no circular polarisation for the pulse
+  } else {
+    f = std::cos(kx * x);
+    g = std::sin(kx * x);
+  }
+}
+} // namespace
+
 std::string WaveIC::name() const {
   switch (profile_) {
     case LightWave:
@@ -169,14 +184,7 @@ amrex::Real WaveIC::gaussWidthEffective() const {
 
 void WaveIC::envelope(amrex::Real x, amrex::Real gw, amrex::Real& f,
                       amrex::Real& g) const {
-  if (gw > 0.0) {
-    const amrex::Real xi = (x - xCenter_) / gw;
-    f = std::exp(-xi * xi);
-    g = 0.0; // no circular polarisation for the pulse
-  } else {
-    f = std::cos(kx_ * x);
-    g = std::sin(kx_ * x);
-  }
+  eval_wave_envelope(x, gw, xCenter_, kx_, f, g);
 }
 
 void WaveIC::set_fields(PicICFields& fields) const {
@@ -200,7 +208,6 @@ void WaveIC::set_fields(PicICFields& fields) const {
     B1_ = B1;
 
     const auto& prob_lo = fields.geom(iLev).ProbLo();
-    const auto& dx = fields.geom(iLev).CellSize();
     const amrex::Real Lx = (fields.geom(iLev).ProbHi())[0] - prob_lo[0];
     Lx_ = Lx;
 
@@ -223,6 +230,13 @@ void WaveIC::set_fields(PicICFields& fields) const {
     MultiFab& nodeB = fields.node_B(iLev);
     MultiFab& centerB = fields.center_B(iLev);
 
+    const auto plo = fields.geom(iLev).ProbLoArray();
+    const auto dxa = fields.geom(iLev).CellSizeArray();
+    const bool seedELoc = seedE_;
+    const bool seedBLoc = seedB_;
+    const amrex::Real xCenterLoc = xCenter_;
+    const amrex::Real kxLoc = kx_;
+
     if (oblique_) {
       if (seedE_)
         nodeE.setVal(0.0);
@@ -240,19 +254,19 @@ void WaveIC::set_fields(PicICFields& fields) const {
           const Box& box = mfi.fabbox();
           const Array4<Real>& arrE = fabE.array();
           const Array4<Real>& arrB = fabB.array();
-          ParallelFor(box, [&](int i, int j, int k) {
-            const amrex::Real x = prob_lo[0] + dx[0] * i;
-            const amrex::Real y = prob_lo[1] + dx[1] * j;
-            const amrex::Real z = (nDim > 2) ? prob_lo[2] + dx[2] * k : 0.0;
+          ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const amrex::Real x = plo[0] + dxa[0] * i;
+            const amrex::Real y = plo[1] + dxa[1] * j;
+            const amrex::Real z = (nDim > 2) ? plo[2] + dxa[2] * k : 0.0;
             const amrex::Real phase = Kx * x + Ky * y + Kz * z;
             const amrex::Real cphi = std::cos(phase);
             const amrex::Real sphi = std::sin(phase);
-            if (seedE_) {
+            if (seedELoc) {
               arrE(i, j, k, ix_) = -n1 * sphi;
               arrE(i, j, k, iy_) = n0 * sphi;
               arrE(i, j, k, iz_) = -cphi;
             }
-            if (seedB_) {
+            if (seedBLoc) {
               arrB(i, j, k, ix_) = -n1 * cphi;
               arrB(i, j, k, iy_) = n0 * cphi;
               arrB(i, j, k, iz_) = sphi;
@@ -265,11 +279,11 @@ void WaveIC::set_fields(PicICFields& fields) const {
           FArrayBox& fabcB = centerB[mfi];
           const Box& box = mfi.fabbox();
           const Array4<Real>& arrcB = fabcB.array();
-          ParallelFor(box, [&](int i, int j, int k) {
-            const amrex::Real x = prob_lo[0] + dx[0] * (i + 0.5);
-            const amrex::Real y = prob_lo[1] + dx[1] * (j + 0.5);
+          ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const amrex::Real x = plo[0] + dxa[0] * (i + 0.5);
+            const amrex::Real y = plo[1] + dxa[1] * (j + 0.5);
             const amrex::Real z =
-                (nDim > 2) ? prob_lo[2] + dx[2] * (k + 0.5) : 0.0;
+                (nDim > 2) ? plo[2] + dxa[2] * (k + 0.5) : 0.0;
             const amrex::Real phase = Kx * x + Ky * y + Kz * z;
             const amrex::Real cphi = std::cos(phase);
             const amrex::Real sphi = std::sin(phase);
@@ -300,10 +314,10 @@ void WaveIC::set_fields(PicICFields& fields) const {
           FArrayBox& fab = nodeB[mfi];
           const Box& box = mfi.fabbox();
           const Array4<Real>& arrB = fab.array();
-          ParallelFor(box, [&](int i, int j, int k) {
-            const amrex::Real x = prob_lo[0] + dx[0] * i;
+          ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const amrex::Real x = plo[0] + dxa[0] * i;
             amrex::Real fy, gz;
-            envelope(x, gw, fy, gz);
+            eval_wave_envelope(x, gw, xCenterLoc, kxLoc, fy, gz);
             arrB(i, j, k, ix_) = Bx0;
             arrB(i, j, k, iy_) = B1 * fy;
             arrB(i, j, k, iz_) = hand * B1 * gz;
@@ -313,10 +327,10 @@ void WaveIC::set_fields(PicICFields& fields) const {
           FArrayBox& fab = centerB[mfi];
           const Box& box = mfi.fabbox();
           const Array4<Real>& arrB = fab.array();
-          ParallelFor(box, [&](int i, int j, int k) {
-            const amrex::Real x = prob_lo[0] + dx[0] * (i + 0.5);
+          ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const amrex::Real x = plo[0] + dxa[0] * (i + 0.5);
             amrex::Real fy, gz;
-            envelope(x, gw, fy, gz);
+            eval_wave_envelope(x, gw, xCenterLoc, kxLoc, fy, gz);
             arrB(i, j, k, ix_) = Bx0;
             arrB(i, j, k, iy_) = B1 * fy;
             arrB(i, j, k, iz_) = hand * B1 * gz;
@@ -342,21 +356,23 @@ void WaveIC::set_fields(PicICFields& fields) const {
             FArrayBox& fab = nodeE[mfi];
             const Box& box = mfi.fabbox();
             const Array4<Real>& arrE = fab.array();
-            ParallelFor(box, [&](int i, int j, int k) {
-              const amrex::Real x = prob_lo[0] + dx[0] * i;
-              amrex::Real fy, gz;
-              envelope(x, gw, fy, gz);
-              // u = (0, -amp*f, -hand*amp*g), B = (Bx0, B1*f, hand*B1*g).
-              const amrex::Real ux = 0.0;
-              const amrex::Real uy = -amp * fy;
-              const amrex::Real uz = -hand * amp * gz;
-              const amrex::Real bx = Bx0;
-              const amrex::Real by = B1 * fy;
-              const amrex::Real bz = hand * B1 * gz;
-              arrE(i, j, k, ix_) = uz * by - uy * bz;
-              arrE(i, j, k, iy_) = ux * bz - uz * bx;
-              arrE(i, j, k, iz_) = uy * bx - ux * by;
-            });
+            ParallelFor(box,
+                        [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                          const amrex::Real x = plo[0] + dxa[0] * i;
+                          amrex::Real fy, gz;
+                          eval_wave_envelope(x, gw, xCenterLoc, kxLoc, fy, gz);
+                          // u = (0, -amp*f, -hand*amp*g), B = (Bx0, B1*f,
+                          // hand*B1*g).
+                          const amrex::Real ux = 0.0;
+                          const amrex::Real uy = -amp * fy;
+                          const amrex::Real uz = -hand * amp * gz;
+                          const amrex::Real bx = Bx0;
+                          const amrex::Real by = B1 * fy;
+                          const amrex::Real bz = hand * B1 * gz;
+                          arrE(i, j, k, ix_) = uz * by - uy * bz;
+                          arrE(i, j, k, iy_) = ux * bz - uz * bx;
+                          arrE(i, j, k, iz_) = uy * bx - ux * by;
+                        });
           }
         }
       }

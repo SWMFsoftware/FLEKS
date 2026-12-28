@@ -355,6 +355,12 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       const Array4<Real const> arrFaceY = arrFace[iy_];
       const Array4<Real const> arrFaceZ = arrFace[iz_];
 
+      const Real rhoMinOhmLocal = rhoMinOhm;
+      const bool usePCLocal = usePredictorCorrector;
+      const Real etaResistivityLocal = etaResistivity;
+      const bool hasRegionalEtaLocal = hasRegionalResistivity_;
+      const Real electronTempLocal = electronTemperature;
+      const bool useHallTermLocal = useHallTerm;
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
         const Real rhoCur = moments(i, j, k, iRho_);
         const Real rhoPrev = usePrevMoments ? momentsPrev(i, j, k, iRho_) : 0.0;
@@ -364,9 +370,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
         }
         Real ui = 0.0, vi = 0.0, wi = 0.0;
         const Real invRhoEff =
-            (rho > 0.0) ? (1.0 / amrex::max(rho, rhoMinOhm)) : 0.0;
+            (rho > 0.0) ? (1.0 / amrex::max(rho, rhoMinOhmLocal)) : 0.0;
 
-        if (usePredictorCorrector) {
+        if (usePCLocal) {
           Real mx = wCurM * moments(i, j, k, iMx_);
           Real my = wCurM * moments(i, j, k, iMy_);
           Real mz = wCurM * moments(i, j, k, iMz_);
@@ -392,7 +398,7 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           // u_i at target time hstep:
           Real uiCur = 0.0, viCur = 0.0, wiCur = 0.0;
           if (rhoCur > 0.0) {
-            const Real invRhoCur = 1.0 / amrex::max(rhoCur, rhoMinOhm);
+            const Real invRhoCur = 1.0 / amrex::max(rhoCur, rhoMinOhmLocal);
             uiCur = moments(i, j, k, iMx_) * invRhoCur;
             viCur = moments(i, j, k, iMy_) * invRhoCur;
             wiCur = moments(i, j, k, iMz_) * invRhoCur;
@@ -403,7 +409,7 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           if (usePrevMoments && wPrevM != 0.0) {
             Real uiPrev = 0.0, viPrev = 0.0, wiPrev = 0.0;
             if (rhoPrev > 0.0) {
-              const Real invRhoPrev = 1.0 / amrex::max(rhoPrev, rhoMinOhm);
+              const Real invRhoPrev = 1.0 / amrex::max(rhoPrev, rhoMinOhmLocal);
               uiPrev = momentsPrev(i, j, k, iMx_) * invRhoPrev;
               viPrev = momentsPrev(i, j, k, iMy_) * invRhoPrev;
               wiPrev = momentsPrev(i, j, k, iMz_) * invRhoPrev;
@@ -432,8 +438,8 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
         }
 
         // eta * J (global + regional resistivity)
-        Real etaTotal = etaResistivity;
-        if (hasRegionalResistivity_) {
+        Real etaTotal = etaResistivityLocal;
+        if (hasRegionalEtaLocal) {
           etaTotal += arrEtaReg(i, j, k);
         }
         if (etaTotal > 0.0) {
@@ -444,14 +450,14 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
 
         // Ambipolar electric field: E_ambi = -grad(p_e)/(e*n_e)
         // Analytically curl(E_ambi) == 0 for isothermal/polytropic electrons.
-        if (includeAmbi && electronTemperature > 0) {
+        if (includeAmbi && electronTempLocal > 0) {
           ex += arrEambi(i, j, k, ix_);
           ey += arrEambi(i, j, k, iy_);
           ez += arrEambi(i, j, k, iz_);
         }
 
         // Hall term: (J x B) / rho_q
-        if (rho > 0 && useHallTerm) {
+        if (rho > 0 && useHallTermLocal) {
           Real hall_x = (jy * bz - jz * by) * invRhoEff;
           Real hall_y = (jz * bx - jx * bz) * invRhoEff;
           Real hall_z = (jx * by - jy * bx) * invRhoEff;
@@ -772,10 +778,11 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
     const Array4<Real>& arrEambi = nodeEambi[iLev][mfi].array();
     const Array4<Real const>& moments = nodePlasma[nSpecies][iLev][mfi].array();
 
+    const Real rhoMinOhmLocal = rhoMinOhm;
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
       const Real rho = moments(i, j, k, iRho_);
       if (rho > 0) {
-        const Real invRhoEff = -1.0 / amrex::max(rho, rhoMinOhm);
+        const Real invRhoEff = -1.0 / amrex::max(rho, rhoMinOhmLocal);
         arrEambi(i, j, k, ix_) *= invRhoEff;
         arrEambi(i, j, k, iy_) *= invRhoEff;
         arrEambi(i, j, k, iz_) *= invRhoEff;
@@ -1729,6 +1736,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       IntVect(0),
       [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                            int k) noexcept -> GpuTuple<Real> {
+        amrex::ignore_unused(invDxZ);
         Real rate = 0.0;
         if (invDxX > 0.0) {
           const Real u0 = ue_face<ix_>(ueArrays[nb], i, j, k, 0, isFake2D);
@@ -1821,6 +1829,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         const Array4<Real>& arr1 = peAniso1[mfi].array();
         const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          amrex::ignore_unused(invDxZ);
           for (int c = 0; c < 2; ++c) {
             Real divFlux = 0.0;
             Real divUe = 0.0;
@@ -1853,6 +1862,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         const Array4<Real const>& arrB = bTot[mfi].const_array();
 
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          amrex::ignore_unused(invDxZ);
           Real pAdv[2] = { 0.0, 0.0 };
           Real divUeUnused = 0.0;
           for (int c = 0; c < 2; ++c) {
@@ -1960,6 +1970,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
 
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+        amrex::ignore_unused(invDxZ);
         Real divFlux = 0.0;
         Real divUe = 0.0;
         if (invDxX > 0.0) {
@@ -1992,6 +2003,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
 
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+        amrex::ignore_unused(invDxZ);
         Real divFlux1 = 0.0;
         Real divUe = 0.0;
         if (invDxX > 0.0) {
@@ -3754,6 +3766,7 @@ void Pic::update_B_hybrid() {
       // Bound stage electron velocity (bulk velocity when Hall is disabled) for
       // the upwind dissipation rate estimate across active solver stages.
       if (useHybridUpwind && upwindFixedSpeed <= 0.0 && hasPlasma) {
+        const Real rhoMinOhmLocal = rhoMinOhm;
         if (useHallTerm) {
           curl_center_to_node(centerB[iLev], nodeJ[iLev],
                               Geom(iLev).InvCellSize());
@@ -3772,7 +3785,7 @@ void Pic::update_B_hybrid() {
                                     noexcept -> Real {
                   if (rStage <= 0.0)
                     return 0.0;
-                  const Real invRho = 1.0 / amrex::max(rStage, rhoMinOhm);
+                  const Real invRho = 1.0 / amrex::max(rStage, rhoMinOhmLocal);
                   const Real wCurM = 1.0 - wPrevM;
                   Real u2 = 0.0;
                   for (int d = 0; d < 3; ++d) {
@@ -3810,7 +3823,7 @@ void Pic::update_B_hybrid() {
                                     noexcept -> Real {
                   if (rStage <= 0.0)
                     return 0.0;
-                  const Real invRho = 1.0 / amrex::max(rStage, rhoMinOhm);
+                  const Real invRho = 1.0 / amrex::max(rStage, rhoMinOhmLocal);
                   const Real wCurM = 1.0 - wPrevM;
                   Real u2 = 0.0;
                   for (int d = 0; d < 3; ++d) {
