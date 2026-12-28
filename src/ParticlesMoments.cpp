@@ -358,7 +358,7 @@ void Particles<NStructReal, NStructInt>::fold_wall_ghost_nodes(MultiFab& mf,
 
   const Box& dom = Geom(iLev).Domain();
   const int nCompMF = mf.nComp();
-  for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& bx = mfi.validbox();
     Array4<Real> const& arr = mf[mfi].array();
 
@@ -478,81 +478,163 @@ Real Particles<NStructReal, NStructInt>::sum_moments(
     const Real* const ploLev = Geom(iLev).ProbLo();
     const Real* const invDxLev = Geom(iLev).InvCellSize();
 
-    auto depositDirect = [&](const AoS& particles,
-                             const Array4<Real>& momentsArr) -> Real {
+    if constexpr (fleksUseGpu) {
       const Real ploTile[3] = { ploLev[0], ploLev[1],
-                                nDim > 2 ? ploLev[2] : 0.0 };
+                                nDim > 2 ? ploLev[2] : Real(0.0) };
       const Real invDxTile[3] = { invDxLev[0], invDxLev[1],
-                                  nDim > 2 ? invDxLev[2] : 0.0 };
+                                  nDim > 2 ? invDxLev[2] : Real(0.0) };
       const int iup = iup_;
       const int ivp = ivp_;
       const int iwp = iwp_;
       const int iqp = iqp_;
       const Dim3 lo = init_dim3(0);
       const Dim3 hi = init_dim3(1);
-      Real localEnergy = 0.0;
 
-      for (const auto& p : particles) {
-        if (p.id() < 0)
+      ReduceOps<ReduceOpSum> reduceOp;
+      ReduceData<Real> reduceData(reduceOp);
+
+      for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
+        const int np = static_cast<int>(pti.numParticles());
+        if (np == 0)
           continue;
+        const ParticleType* const pData = pti.GetArrayOfStructs()().data();
+        const Array4<Real> momentsArr = momentsMF[iLev][pti].array();
 
-        const Real up = p.rdata(iup);
-        const Real vp = p.rdata(ivp);
-        const Real wp = p.rdata(iwp);
-        const Real qp = p.rdata(iqp);
-        localEnergy += qp * (up * up + vp * vp + wp * wp);
+        reduceOp.eval(
+            np, reduceData,
+            [=] AMREX_GPU_DEVICE(int ip) noexcept -> GpuTuple<Real> {
+              const ParticleType& p = pData[ip];
+              if (p.id() < 0)
+                return { Real(0.0) };
 
-        IntVect loIdx;
-        RealVect dShift;
-        Real coef[2][2][2];
-        find_node_interpolation(p.pos(), ploTile, invDxTile, loIdx, dShift,
-                                coef);
+              const Real up = p.rdata(iup);
+              const Real vp = p.rdata(ivp);
+              const Real wp = p.rdata(iwp);
+              const Real qp = p.rdata(iqp);
 
-        Real pMoments[nMoments];
-        pMoments[iNum_] = 1;
-        pMoments[iRho_] = qp;
-        {
-          const Real mx = qp * up;
-          const Real my = qp * vp;
-          const Real mz = qp * wp;
-          pMoments[iMx_] = mx;
-          pMoments[iMy_] = my;
-          pMoments[iMz_] = mz;
-          pMoments[iPxx_] = mx * up;
-          pMoments[iPyy_] = my * vp;
-          pMoments[iPzz_] = mz * wp;
-          pMoments[iPxy_] = mx * vp;
-          pMoments[iPxz_] = mx * wp;
-          pMoments[iPyz_] = my * wp;
-        }
+              IntVect loIdx;
+              RealVect dShift;
+              Real coef[2][2][2];
+              find_node_interpolation(p.pos(), ploTile, invDxTile, loIdx,
+                                      dShift, coef);
 
-        const int i0 = loIdx[ix_];
-        const int j0 = loIdx[iy_];
+              Real pMoments[nMoments];
+              pMoments[iNum_] = Real(1.0);
+              pMoments[iRho_] = qp;
+              const Real mx = qp * up;
+              const Real my = qp * vp;
+              const Real mz = qp * wp;
+              pMoments[iMx_] = mx;
+              pMoments[iMy_] = my;
+              pMoments[iMz_] = mz;
+              pMoments[iPxx_] = mx * up;
+              pMoments[iPyy_] = my * vp;
+              pMoments[iPzz_] = mz * wp;
+              pMoments[iPxy_] = mx * vp;
+              pMoments[iPxz_] = mx * wp;
+              pMoments[iPyz_] = my * wp;
+
+              const int i0 = loIdx[ix_];
+              const int j0 = loIdx[iy_];
 #if (AMREX_SPACEDIM > 2)
-        const int k0 = loIdx[iz_];
+              const int k0 = loIdx[iz_];
 #else
-        constexpr int k0 = 0;
+              constexpr int k0 = 0;
 #endif
-        for (int iVar = 0; iVar < nMoments; iVar++) {
-          const Real mVal = pMoments[iVar];
-          for (int kk = lo.z; kk <= hi.z; ++kk) {
-            for (int jj = lo.y; jj <= hi.y; ++jj) {
-              Real* AMREX_RESTRICT mPtr =
-                  momentsArr.ptr(i0, j0 + jj, k0 + kk, iVar);
-              mPtr[0] += coef[0][jj][kk] * mVal;
-              mPtr[1] += coef[1][jj][kk] * mVal;
+              for (int iVar = 0; iVar < nMoments; ++iVar) {
+                const Real mVal = pMoments[iVar];
+                for (int kk = lo.z; kk <= hi.z; ++kk) {
+                  for (int jj = lo.y; jj <= hi.y; ++jj) {
+                    for (int ii = lo.x; ii <= hi.x; ++ii) {
+                      deposit_add(&momentsArr(i0 + ii, j0 + jj, k0 + kk, iVar),
+                                  coef[ii][jj][kk] * mVal);
+                    }
+                  }
+                }
+              }
+
+              return { qp * (up * up + vp * vp + wp * wp) };
+            });
+      }
+
+      energy += amrex::get<0>(reduceData.value(reduceOp));
+    } else {
+      auto depositDirect = [&](const AoS& particles,
+                               const Array4<Real>& momentsArr) -> Real {
+        const Real ploTile[3] = { ploLev[0], ploLev[1],
+                                  nDim > 2 ? ploLev[2] : 0.0 };
+        const Real invDxTile[3] = { invDxLev[0], invDxLev[1],
+                                    nDim > 2 ? invDxLev[2] : 0.0 };
+        const int iup = iup_;
+        const int ivp = ivp_;
+        const int iwp = iwp_;
+        const int iqp = iqp_;
+        const Dim3 lo = init_dim3(0);
+        const Dim3 hi = init_dim3(1);
+        Real localEnergy = 0.0;
+
+        for (const auto& p : particles) {
+          if (p.id() < 0)
+            continue;
+
+          const Real up = p.rdata(iup);
+          const Real vp = p.rdata(ivp);
+          const Real wp = p.rdata(iwp);
+          const Real qp = p.rdata(iqp);
+          localEnergy += qp * (up * up + vp * vp + wp * wp);
+
+          IntVect loIdx;
+          RealVect dShift;
+          Real coef[2][2][2];
+          find_node_interpolation(p.pos(), ploTile, invDxTile, loIdx, dShift,
+                                  coef);
+
+          Real pMoments[nMoments];
+          pMoments[iNum_] = 1;
+          pMoments[iRho_] = qp;
+          {
+            const Real mx = qp * up;
+            const Real my = qp * vp;
+            const Real mz = qp * wp;
+            pMoments[iMx_] = mx;
+            pMoments[iMy_] = my;
+            pMoments[iMz_] = mz;
+            pMoments[iPxx_] = mx * up;
+            pMoments[iPyy_] = my * vp;
+            pMoments[iPzz_] = mz * wp;
+            pMoments[iPxy_] = mx * vp;
+            pMoments[iPxz_] = mx * wp;
+            pMoments[iPyz_] = my * wp;
+          }
+
+          const int i0 = loIdx[ix_];
+          const int j0 = loIdx[iy_];
+#if (AMREX_SPACEDIM > 2)
+          const int k0 = loIdx[iz_];
+#else
+          constexpr int k0 = 0;
+#endif
+          for (int iVar = 0; iVar < nMoments; iVar++) {
+            const Real mVal = pMoments[iVar];
+            for (int kk = lo.z; kk <= hi.z; ++kk) {
+              for (int jj = lo.y; jj <= hi.y; ++jj) {
+                Real* AMREX_RESTRICT mPtr =
+                    momentsArr.ptr(i0, j0 + jj, k0 + kk, iVar);
+                mPtr[0] += coef[0][jj][kk] * mVal;
+                mPtr[1] += coef[1][jj][kk] * mVal;
+              }
             }
           }
         }
-      }
-      return localEnergy;
-    };
+        return localEnergy;
+      };
 
-    energy += deposit_moments_omp(
-        *this, iLev, momentsMF[iLev], nMoments,
-        [&](const auto& ptile, const Array4<Real>& momentsArr) -> Real {
-          return depositDirect(ptile.GetArrayOfStructs(), momentsArr);
-        });
+      energy += deposit_moments_omp(
+          *this, iLev, momentsMF[iLev], nMoments,
+          [&](const auto& ptile, const Array4<Real>& momentsArr) -> Real {
+            return depositDirect(ptile.GetArrayOfStructs(), momentsArr);
+          });
+    }
 
     // Exclude the number density.
     mf_mult(momentsMF[iLev], invVol[iLev], 0, nMoments - 1,
@@ -724,7 +806,8 @@ void Particles<NStructReal, NStructInt>::convert_to_fluid_moments(
     MultiFab tmpMF(momentsMF[iLev], make_alias, iRho_, iPyz_ - iRho_ + 1);
     tmpMF.mult(qomSign * get_mass(), tmpMF.nGrow());
 
-    for (MFIter mfi(momentsMF[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(momentsMF[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       FArrayBox& fab = momentsMF[iLev][mfi];
       const Box& box = mfi.fabbox();
       const Array4<Real>& arr = fab.array();
