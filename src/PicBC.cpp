@@ -1335,7 +1335,15 @@ void Pic::apply_wave_field(const iMultiFab& status, MultiFab& mf,
   const Real offset[3] = { bnd.isNode[0] ? 0.0 : 0.5, bnd.isNode[1] ? 0.0 : 0.5,
                            bnd.isNode[2] ? 0.0 : 0.5 };
 
-  HostFabCache statusCache;
+  std::optional<HostStaging<FArrayBox> > nodeFluidHost;
+  std::optional<HostStaging<FArrayBox> > centerBHost;
+  if (func != nullptr && fi != nullptr) {
+    if (fi->has_node_fluid(iLev))
+      nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
+    if (fi->has_center_B_mf(iLev))
+      centerBHost.emplace(fi->get_center_B_mf(iLev), false);
+  }
+
   for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
     const Box& bxFab = mfi.fabbox();
     if (ba.contains(bxFab))
@@ -1380,6 +1388,7 @@ void Pic::apply_wave_field(const iMultiFab& status, MultiFab& mf,
     if (!boxTouchesWaveFace)
       continue;
 
+    HostFabCache statusCache;
     const Array4<const int> statusArr = statusCache.array(status, mfi);
     // Wall nodes are also set in the ghost layers along the wall, so no
     // message passing is needed afterwards to make the copies consistent.
