@@ -835,10 +835,13 @@ def _check_region_trigger(rows, text):
     )
     # Two or three of the 16 rows of blocks fire per sheet. One row on both sides and the
     # rows that the sheet has just left are also in the region.
-    if not (entered > 3000 and left > 1000 and 40 < share.min() <= share.max() < 85):
+    if not (entered > 1500 and left > 1000 and 40 < share.min() <= share.max() < 85):
         return False, text
-    if not (fired[:, 0].min() > 50 and fired[:, 3].max() == 0 and charge < 1e-6):
+    if not (fired[:, 0].min() > 50 and fired[:, 3].max() == 0):
         return False, text + ", but a trigger fired outside the region or not at all"
+    # The random positions of the first particles give a sheet a small net charge.
+    if not charge < 1e-4:
+        return False, text + f", charge error of a part {charge:.0e}"
     n_part = [share[-1] * 4096, rows[-1]["nPart0"], rows[-1]["nPart1"]]
     if not max(n_part) < 1.2 * min(n_part):
         return False, f"{n_part[1:]} particles in {share[-1]}% of the cells"
@@ -855,6 +858,23 @@ def _check_region_trigger(rows, text):
         raise CheckError(f"The replay failed: {run.stderr[-300:]}")
     text += f" (replay {found[1]}%)"
     if not abs(float(found[1]) - share.mean()) < 12.0:
+        return False, text
+
+    # The first cells of the region start with the particles of the initial condition. A
+    # fixed region with the same cells is the same run until the triggers are checked again.
+    def fixed(deck):
+        shapes = "".join(
+            f"#REGION\n{name}\t\tname\nbox\t\tshape\n-9\t\tx1\n9\t\tx2\n"
+            f"{y1}\t\ty1\n{y2}\t\ty2\n-9\t\tz1\n9\t\tz2\n\n"
+            for name, y1, y2 in (("low", -1.354, -0.4513), ("high", 0.4513, 1.354))
+        )
+        return shapes + re.sub(r"(?m)^none(\s+regionStr)", r"+low +high\1", deck)
+
+    _, start = _rerun({"MaxIter": 4, "useDynamicRegion": "F"}, edit=fixed)
+    keys = ("Ee", "Eb", "Epart0", "Epart1", "nPart0", "nPart1")
+    change = max(abs(a[k] / b[k] - 1.0) for a, b in zip(start, rows) for k in keys)
+    text += f", {change:.0e} from a fixed region at the start"
+    if not (len(start) == 5 and change < 1e-10):
         return False, text
 
     # Another number of processes gives the same energies.
@@ -942,7 +962,7 @@ def _check_region_move(text):
     n_all = 102400
     for limit, n_moment, is_all in ((0.46, 10, True), (0.48, 10, False), (0.3, 5, False)):
         out, rows = _rerun(
-            {**quiet, "maxAnisotropy": limit, "MaxIter": 10},
+            {**quiet, "maxAnisotropy": limit, "MaxIter": 11},
             edit=lambda d: anisotropic(
                 re.sub(r"(?m)^10( +nMoment)", rf"{n_moment}\1", d)
             ),
@@ -950,7 +970,7 @@ def _check_region_move(text):
         fired = _trigger_reports(out)
         n_part = rows[-1]["nPart0"]
         if (n_part == n_all) != is_all or fired[:, 3].any() or (
-            n_moment == 5 and not fired[:, 1].all()
+            n_moment == 5 and not fired[-1, 1]
         ):
             return False, f"maxAnisotropy = {limit} gives {n_part:.0f} electrons"
 

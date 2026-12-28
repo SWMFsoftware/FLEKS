@@ -228,7 +228,6 @@ void Domain::update(Real timeLimit) {
 
   regrid();
 
-  pic->plan_pic_region();
   if (tc->loadBalance.is_time_to() || pic->needs_load_balance()) {
     load_balance();
   }
@@ -526,6 +525,11 @@ void Domain::set_ic() {
   if (!(doRestart && !doRestartFIOnly)) {
 
     fi->set_node_fluid();
+
+    // The boxes with the first PIC cells move to their processes before these
+    // cells get particles. Otherwise a few processes would create them all.
+    if (pic->find_first_pic_region())
+      load_balance();
 
     pic->fill_new_cells();
 

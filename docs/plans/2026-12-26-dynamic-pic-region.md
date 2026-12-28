@@ -94,6 +94,8 @@ B matters because the correction of Gauss's law only moves particles inside the 
 2. Use these positions as those at $t^{n+1/2}$. Nothing leaves the cell, so A and B hold without a correction. The price is a shift of the density by half a step of the flow, about 0.02 cells in GEM.
 3. If tests show that this shift matters, sample from the density advanced by half a step, with closed faces around the converted cells.
 
+**Changed on 2026-12-28:** the first PIC cells are not converted. The triggers choose them from the initial condition, and they start with the same particles as full PIC. Converted particles have no noise in their mean velocity, which delayed the bending of current sheets in 3D ([results](2026-12-27-3d-reconnection.md)). The runs of Stages 3 to 5 below used converted particles at the start.
+
 ### 3.4 Particles to fluid
 
 1. The fluid arrays already hold the moments of the particles in each cell. Keep them as the new state and delete the particles. Mass, momentum, and energy are exact.

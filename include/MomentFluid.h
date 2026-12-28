@@ -79,7 +79,6 @@ public:
   // so the number of moments and useDissipation cannot change.
   void update_param(const MomentFluidParam& paramIn);
 
-  bool is_initialized() const { return isInitialized; }
   // Sample the same initial state as the macroparticles would.
   void init_state(const FluidInterface& fi, const InitialCondition* ic,
                   const amrex::MultiFab& centerB);
@@ -105,7 +104,6 @@ public:
   amrex::Vector<amrex::MultiFab>& get_state(int iSpecies) {
     return state[iSpecies];
   }
-  void set_initialized() { isInitialized = true; }
 
   // Largest rate at which transport crosses a cell.
   struct TransportRate {
@@ -289,7 +287,6 @@ private:
   // The species that balances the charge of the neutral mass exchange.
   int iNeutralizer = -1;
   amrex::Real dt = 0.0;
-  bool isInitialized = false;
   // True if any cell has dissipation in this step.
   bool isDiffusive = false;
   // The same for the nodes of each box. The other boxes skip the dissipation.

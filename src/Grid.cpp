@@ -93,9 +93,7 @@ Vector<DistributionMapping> Grid::calc_balanced_maps(bool doSplitLevs) {
 
   if (picRegion.is_used()) {
     // There is no mesh refinement.
-    dmap[0] = nextPicRegion ? calc_pic_region_map(*nextPicRegion)
-                            : calc_pic_region_map(picRegion, &cellCost[0]);
-    nextPicRegion.reset();
+    dmap[0] = calc_pic_region_map(&cellCost[0]);
     return dmap;
   }
 
@@ -145,8 +143,7 @@ Vector<DistributionMapping> Grid::calc_balanced_maps(bool doSplitLevs) {
 }
 
 //==========================================================
-DistributionMapping Grid::calc_pic_region_map(const PicRegionMap& region,
-                                              const MultiFab* cellCost) const {
+DistributionMapping Grid::calc_pic_region_map(const MultiFab* cellCost) const {
   MultiFab cost(boxArray(0), DistributionMap(0), 1, 0);
   HostFabCache hostCost;
   for (MFIter mfi(cost); mfi.isValid(); ++mfi) {
@@ -156,9 +153,9 @@ DistributionMapping Grid::calc_pic_region_map(const PicRegionMap& region,
         cost, mfi, mfi.validbox(),
         [&](const MFIter&, int i, int j, int k, const Array4<Real>& arr) {
           const IntVect ijk{ AMREX_D_DECL(i, j, k) };
-          arr(i, j, k) = !region.is_inside(ijk) ? 0.0
-                         : cell                 ? cell(i, j, k)
-                                                : 1.0;
+          arr(i, j, k) = !picRegion.is_inside(ijk) ? 0.0
+                         : cell                    ? cell(i, j, k)
+                                                   : 1.0;
         });
   }
   return FleksDistributionMap::make_two_load_map(cost,
@@ -285,7 +282,7 @@ void Grid::finish_regrid() {
   }
 
   if (!isGridEmpty && picRegion.is_used())
-    SetDistributionMap(0, calc_pic_region_map(picRegion));
+    SetDistributionMap(0, calc_pic_region_map());
 
   calc_node_grids();
 

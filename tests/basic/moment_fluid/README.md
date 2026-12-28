@@ -29,7 +29,7 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.region_cross` | Drift across B through a PIC region at the periodic boundaries, ten-moment electrons and six-moment ions outside | See below |
 | `PARAM.in.region_edge` | Magnetized plasma at rest along the straight edges of two PIC regions, 25 particles per cell, Debye length of one cell, ten moments | The density of each species at the edges stays within 11% of the density three cells away, so the noise of the particles does not empty the cells there |
 | `PARAM.in.region_move` | Drift across B while the PIC region moves through the plasma and the periodic boundaries, and its two parts merge and split (`#DYNAMICREGION`), ten-moment electrons and six-moment ions outside | See below |
-| `PARAM.in.region_trigger` | Two current sheets that drift across the box. The run starts without particles, and the drift of the electrons selects the PIC region (`#DYNAMICREGION`), ten moments | See below |
+| `PARAM.in.region_trigger` | Two current sheets that drift across the box. The drift of the electrons selects the PIC region, also at the start (`#DYNAMICREGION`), ten moments | See below |
 | `PARAM.in.region3d` | Flow along B through a box in 12 x 12 x 12 cells, only in 3D | See below |
 
 The decks `region`, `region_cross`, `region_move` and `region3d` check that the energy changes by less
@@ -53,8 +53,10 @@ With triggers and a region at rest, no block of this quiet plasma may change. Wi
 and checks mass, energy and charge to 1e-9.
 
 In `region_trigger`, the region must follow the sheets for 18 cells. No trigger may fire in
-a fluid block after the first step, because then the buffer would be too small. The share of
-the cells in the region must agree with `tools/replay_pic_region.py`. Reruns have another
+a fluid block after the start, because then the buffer would be too small. The share of
+the cells in the region must agree with `tools/replay_pic_region.py`. A rerun with a fixed
+region of the same first cells must give the same energies until the next check, to 1e-10,
+because both start with the particles of the initial condition. Other reruns have another
 number of processes, a temperature threshold that selects all cells, and bad input.
 
 Every case checks that total energy and the mass of each species are conserved

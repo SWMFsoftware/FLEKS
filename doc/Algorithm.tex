@@ -960,7 +960,7 @@ A particle that leaves the region does not come back after half a gyration. A ne
 
 \subsubsection{The choice of the cells}
 
-The region consists of blocks of \texttt{nCellBlock} cells in each direction. Every process keeps the list of all blocks. In the first step and then every \texttt{dnCheck} steps:
+The region consists of blocks of \texttt{nCellBlock} cells in each direction. Every process keeps the list of all blocks. At the start and then every \texttt{dnCheck} steps:
 \begin{enumerate}
   \item Mark the blocks in which a trigger fires. With $\langle\cdot\rangle$ for the mean over the cells of a block, $e$ for the electrons, and $\mathbf{P}_e$ with the trace $3p_e$ for their pressure tensor, the triggers are
 \begin{gather}
@@ -983,9 +983,15 @@ At the start of a step, the fluids, $\mathbf{E}$ and the particle velocities are
 \end{itemize}
 The correction of Gauss's law only moves particles inside the region, and the fluid conserves the error of its charge. Neither of them could repair a violation of A or B later.
 
+\subsubsection{The first PIC cells}
+
+The first choice uses the initial condition, before any particles exist. For this choice every cell is a fluid. The chosen cells then get the particles of the initial condition, exactly as in full PIC and in a fixed region, so the mean velocity of a cell has the usual noise. Particles from the next subsection do not have it. A run whose first PIC cells were filled in that way had 3.5 times weaker seeds of the instabilities that bend a current sheet, and in 3D the sheets bent too late.
+
+With several processes, the boxes move to their processes after the choice and before the particles are created. Otherwise a few processes would create the particles of all others.
+
 \subsubsection{Fluid to particles}
 
-A cell gets \texttt{\#PARTICLES} particles from its density, velocity and pressure tensor, in the same way as for the change of a whole species. Their mass, momentum and energy are exactly those of the fluid. Electrons and ions have the same positions, and these are taken as the positions at $t^{n+1/2}$. So no particle leaves its cell, and A and B hold without a correction. The density is late by half a step of the flow.
+A cell that enters the region later gets \texttt{\#PARTICLES} particles from its density, velocity and pressure tensor, in the same way as for the change of a whole species. Their mass, momentum and energy are exactly those of the fluid. Electrons and ions have the same positions, and these are taken as the positions at $t^{n+1/2}$. So no particle leaves its cell, and A and B hold without a correction. The density is late by half a step of the flow.
 
 \subsubsection{Particles to a fluid}
 
@@ -1004,7 +1010,7 @@ The heat flux, beams and all other properties beyond the pressure tensor are los
 
 \subsubsection{After a change}
 
-The code finds the new edge of the region and the nodes with the additional diffusivity. The mass that is owed to the particles at a face (step 5 of Section~\ref{sec:pic_region}) is set to zero where the face is no longer an edge, because the weights of the particles contain it already. The old charge density in the correction of Gauss's law is calculated again. With several processes, the load is balanced if the number of PIC cells on the busiest process, relative to the mean, is more than 20\% larger than after the last balance. In addition, the first PIC cells of a run are found before its first step, and the boxes move to their processes before these cells get particles. Otherwise a few processes would create the particles of all others.
+The code finds the new edge of the region and the nodes with the additional diffusivity. The mass that is owed to the particles at a face (step 5 of Section~\ref{sec:pic_region}) is set to zero where the face is no longer an edge, because the weights of the particles contain it already. The old charge density in the correction of Gauss's law is calculated again. With several processes, the load is balanced if the number of PIC cells on the busiest process, relative to the mean, is more than 20\% larger than after the last balance.
 
 \subsubsection{Choice of the parameters}
 

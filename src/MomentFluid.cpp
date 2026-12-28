@@ -241,8 +241,6 @@ void MomentFluid::init_state(const FluidInterface& fi,
   if (nBad > 0)
     Abort("#MOMENTFLUID needs a positive initial density and temperature "
           "everywhere.");
-  clear_particle_cells();
-  isInitialized = true;
 }
 
 //==========================================================
@@ -1579,7 +1577,6 @@ Long MomentFluid::set_from_moments(int s, const MultiFab& nodeB,
                        state_from_moments(m, cb, a, i, j, k, nP);
                      });
   }
-  isInitialized = true;
 
   auto const& ma = state[s][0].const_arrays();
   return count_cells(

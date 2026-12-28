@@ -59,9 +59,8 @@ public:
   // False without #PICREGION: all cells can have particles.
   bool is_used() const { return isUsed; }
   bool is_dynamic() const { return isUsed && param.use; }
-  // Also in the first step.
   bool is_time_to_check(long cycle) const {
-    return is_dynamic() && (cycle % param.dnCheck == 0 || !isChecked);
+    return is_dynamic() && cycle % param.dnCheck == 0;
   }
 
   // The index can be outside the domain, which is periodic.
@@ -70,8 +69,6 @@ public:
   }
 
   //----------- Dynamic region only -----------------
-  // False before the first update().
-  bool is_checked() const { return isChecked; }
   int n_block() const { return isInside.size(); }
   const amrex::IntVect& block_size() const { return blockSize; }
   // Index of the block that contains the cell.
@@ -130,7 +127,6 @@ private:
   amrex::Vector<int> isInside, wasInside, inShapes;
   // The step in which a block was needed the last time.
   amrex::Vector<long> lastNeeded;
-  bool isChecked = false;
   amrex::Vector<int> parts, oldParts, oldPartOf;
   int nPart = 0, nOldPart = 0;
 };

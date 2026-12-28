@@ -1165,6 +1165,7 @@ public:
   void distribute_arrays(MeshChangeReason reason = MeshChangeReason::Topology);
 
   void fill_new_cells();
+  void fill_new_fields();
   void fill_E_B_fields(bool fillAll = false);
 
   void fill_new_node_E(bool fillAll, int iLevFill);
@@ -1350,12 +1351,13 @@ public:
   // Read the blocks of the region before the grid is distributed.
   void read_restart_region();
   void save_restart_region(const std::string &prefix) const;
+  // Let the triggers choose the first PIC cells from the initial condition,
+  // before the particles exist. fill_new_cells() then fills them as in full
+  // PIC. Returns true if the boxes should move to other processes first.
+  bool find_first_pic_region();
   // Change the region at the start of a step and convert the cells that enter
   // or leave it.
   void update_pic_region();
-  // Before the first change of the region: ask for a load balance that spreads
-  // the cells that will get particles.
-  void plan_pic_region();
   amrex::Vector<int> find_pic_triggers();
   amrex::Real region_imbalance() const;
   // The PIC region has changed so much that the boxes should move to other

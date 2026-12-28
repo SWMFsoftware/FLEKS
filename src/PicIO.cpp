@@ -1020,10 +1020,8 @@ void Pic::read_restart() {
                             gridName + "_particles" + std::to_string(iPart));
     }
   }
-  if (momentFluid) {
-    momentFluid->set_initialized();
+  if (momentFluid)
     momentFluid->check_region();
-  }
   particlesInitialized = true;
 
   if (usePIC &&

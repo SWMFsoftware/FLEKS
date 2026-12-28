@@ -344,8 +344,6 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
       if (!logCount0_.empty())
         logCount0_[i] = -1.0;
 
-  if (newFluid)
-    newFluid->set_initialized();
   momentFluid = std::move(newFluid);
 
   if (has_particle_species())

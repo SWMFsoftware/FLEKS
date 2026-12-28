@@ -1403,8 +1403,8 @@ T                           useDynamicRegion
 0.0                         uzRegion [km/s]
 
 Let the code choose the cells with particles during the run. The region consists of blocks
-of nCellBlock cells in each direction. In the first step and then every dnCheck steps, the
-code finds the blocks that need particles:
+of nCellBlock cells in each direction. At the start and then every dnCheck steps, the code
+finds the blocks that need particles:
 
 - Blocks where a trigger fires, and nBuffer blocks around them on every side.
 - Blocks with at least one cell center inside the shapes of #PICREGION. The shapes move
@@ -1439,10 +1439,13 @@ checks. The code writes a warning if they can. With several processes, the code 
 the load when the changes of the region have made the work of the processes uneven,
 independent of #LOADBALANCE.
 
-A cell that enters the region gets #PARTICLES new particles with the density, velocity and
-pressure tensor of the fluid. This needs an even number of at least 6 particles per cell. A
-cell that leaves the region becomes a fluid with the moments of its particles, and what the
-particles know beyond that, for example a heat flux or a beam, is lost. The change keeps
+The first cells of the region start with the particles of the initial condition, as without
+fluids. A cell that enters the region later gets #PARTICLES new particles with exactly the
+density, velocity and pressure tensor of the fluid. They have no noise in their mean
+velocity, so an instability that grows from this noise starts later there. This needs an
+even number of at least 6 particles per cell. A cell that leaves the region becomes a fluid
+with the moments of its particles, and what the particles know beyond that, for example a
+heat flux or a beam, is lost. The change keeps
 the mass of each species, the total momentum and energy, and the charge in Gauss's law. For
 the latter the density of the electrons changes in the leaving cells, with 100 particles
 per cell by up to about 20\%. The noise of 100 random particles is 10\%.

@@ -41,33 +41,7 @@ void Pic::fill_new_cells() {
       parts[i]->set_is_target_ppc_defined(isTargetPPCDefined);
     }
   }
-  if (initEM) {
-    // Tracker-only runs refresh retained fields at every coupling without
-    // changing the shared mesh's new-cell classification.
-    // The first PIC fill also initializes retained fluid-restart cells.
-    fill_E_B_fields(!usePIC || !particlesInitialized);
-  }
-  init_regional_fields();
-
-  // Every registered InitialCondition plug-in seeds its fields through the
-  // narrow PicICFields facade (LightWave, HybridWave, ConvectionWave, ...). The
-  // hybrid-wave velocity kick and all per-particle modifications are applied
-  // inside fill_particles() via the plugin.
-  if (ic_) {
-    PicICFields icf = ic_fields();
-    ic_->set_fields(icf);
-    for (int iLev = 0; iLev < n_lev(); ++iLev) {
-      apply_centerB_BC(iLev, centerB[iLev], 0.0, 0.0);
-    }
-    for (int iLev = 0; iLev < n_lev(); ++iLev) {
-      average_center_to_node(centerB[iLev], nodeB[iLev]);
-      nodeB[iLev].FillBoundary(Geom(iLev).periodicity());
-      if (iLev == 0) {
-        apply_field_bc(node_status(iLev), nodeB[iLev], 0, 3, &Pic::get_node_B,
-                       iLev, true, 0.0, 0.0);
-      }
-    }
-  }
+  fill_new_fields();
 
   if (usePIC) {
     // Macroparticle seeding (and any per-particle modifications such as the
@@ -154,6 +128,38 @@ void Pic::fill_new_cells() {
   }
 
   doNeedFillNewCell = false;
+}
+
+//==========================================================
+// E and B of the initial condition.
+void Pic::fill_new_fields() {
+  if (initEM) {
+    // Tracker-only runs refresh retained fields at every coupling without
+    // changing the shared mesh's new-cell classification.
+    // The first PIC fill also initializes retained fluid-restart cells.
+    fill_E_B_fields(!usePIC || !particlesInitialized);
+  }
+  init_regional_fields();
+
+  // Every registered InitialCondition plug-in seeds its fields through the
+  // narrow PicICFields facade (LightWave, HybridWave, ConvectionWave, ...). The
+  // hybrid-wave velocity kick and all per-particle modifications are applied
+  // inside fill_particles() via the plugin.
+  if (ic_) {
+    PicICFields icf = ic_fields();
+    ic_->set_fields(icf);
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      apply_centerB_BC(iLev, centerB[iLev], 0.0, 0.0);
+    }
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      average_center_to_node(centerB[iLev], nodeB[iLev]);
+      nodeB[iLev].FillBoundary(Geom(iLev).periodicity());
+      if (iLev == 0) {
+        apply_field_bc(node_status(iLev), nodeB[iLev], 0, 3, &Pic::get_node_B,
+                       iLev, true, 0.0, 0.0);
+      }
+    }
+  }
 }
 
 //==========================================================
@@ -1295,8 +1301,9 @@ const amrex::Vector<amrex::MultiFab>& Pic::total_node_E(
 //==========================================================
 void Pic::fill_particles() {
   if (momentFluid) {
-    if (!momentFluid->is_initialized()) {
+    if (!particlesInitialized) {
       momentFluid->init_state(*fi, ic_.get(), centerB[0]);
+      momentFluid->clear_particle_cells();
       // Particles have noise, and their charge is corrected.
       if (!has_particle_species())
         check_moment_fluid_charge();

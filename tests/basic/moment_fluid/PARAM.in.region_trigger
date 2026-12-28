@@ -1,7 +1,7 @@
 #DESCRIPTION
 The double current sheet of PARAM.in.sheet10 with twice the resolution. It drifts across
-the box by 18 cells. The run starts as a fluid, and the drift of the electrons selects the
-blocks around the sheets for the particles (#DYNAMICREGION), which then follow the sheets.
+the box by 18 cells. The drift of the electrons selects the blocks around the sheets for the
+particles (#DYNAMICREGION), also at the start, and the blocks then follow the sheets.
 
 #INITFROMSWMF
 F                       initFromSWMF

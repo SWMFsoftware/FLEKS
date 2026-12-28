@@ -2,7 +2,6 @@
 #define _Grid_H_
 
 #include <algorithm>
-#include <memory>
 #include <set>
 
 #include <AMReX_AmrCore.H>
@@ -72,8 +71,6 @@ protected:
 
   // The cells with particles (#PICREGION).
   PicRegionMap picRegion;
-  // The region that the next load balance spreads instead, if there is one.
-  std::unique_ptr<PicRegionMap> nextPicRegion;
 
   bool isNewGrid = true;
 
@@ -101,10 +98,9 @@ private:
 
   void finish_regrid();
 
-  // Spread a PIC region and all cells evenly over the processes. cellCost is
+  // Spread the PIC region and all cells evenly over the processes. cellCost is
   // the work for the particles of a cell, by default the same in all of them.
   amrex::DistributionMapping calc_pic_region_map(
-      const PicRegionMap& region,
       const amrex::MultiFab* cellCost = nullptr) const;
 
 public:
@@ -175,11 +171,6 @@ public:
   }
 
   PicRegionMap& pic_region() { return picRegion; }
-  // Spread the cells of this region in the next load balance. They do not need
-  // to have particles yet.
-  void set_next_pic_region(const PicRegionMap& region) {
-    nextPicRegion = std::make_unique<PicRegionMap>(region);
-  }
 
   const RefineRegions* get_refine_regions() const { return &refineRegions; }
 

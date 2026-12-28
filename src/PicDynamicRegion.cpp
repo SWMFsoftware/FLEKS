@@ -210,7 +210,7 @@ Vector<int> Pic::find_pic_triggers() {
       if (!isFired[0] && !isFired[1] && !isFired[2])
         return;
       isMarked[region.block_of(first)] = 1;
-      nLate += region.is_checked() && !region.is_inside(first);
+      nLate += particlesInitialized && !region.is_inside(first);
       for (int d = 0; d < nDim; ++d)
         maxSpeed = std::max(maxSpeed, std::abs(m[d]) / rho + thermalSpeed);
     });
@@ -246,20 +246,18 @@ Real Pic::region_imbalance() const {
 }
 
 //==========================================================
-// The first check of a run can turn many cells into PIC cells, and a few
-// processes may own them all. Without this they would create the particles of
-// the others, and most of that memory would stay with them after the next load
-// balance.
-void Pic::plan_pic_region() {
-  if (!momentFluid || !grid.pic_region().is_dynamic() ||
-      grid.pic_region().is_checked() || ParallelDescriptor::NProcs() == 1)
-    return;
-  PicRegionMap next = grid.pic_region();
+bool Pic::find_first_pic_region() {
+  PicRegionMap& region = grid.pic_region();
+  if (!momentFluid || !region.is_dynamic() || is_grid_empty())
+    return false;
+  // A fluid in all cells. fill_new_cells() sets the fields and the fluid again.
+  fill_new_fields();
+  momentFluid->init_state(*fi, ic_.get(), centerB[0]);
   Vector<int> isMarked = find_pic_triggers();
-  if (!next.update(tc->get_time(), tc->get_cycle() + 1, isMarked))
-    return;
-  grid.set_next_pic_region(next);
-  needsLoadBalance_ = true;
+  if (!region.update(tc->get_time(), tc->get_cycle(), isMarked))
+    return false;
+  momentFluid->change_region();
+  return ParallelDescriptor::NProcs() > 1;
 }
 
 //==========================================================

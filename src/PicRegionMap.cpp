@@ -133,7 +133,6 @@ void PicRegionMap::add_buffer(Vector<int>& blocks) const {
 
 //==========================================================
 bool PicRegionMap::update(Real time, long cycle, Vector<int>& isMarked) {
-  isChecked = true;
   if (is_moving())
     find_shape_blocks(time);
   add_buffer(isMarked);
@@ -228,5 +227,4 @@ void PicRegionMap::from_string(const std::string& text, long cycle) {
   if (!isGood)
     Abort("#DYNAMICREGION: the blocks in the restart files do not fit the "
           "grid. A restart needs the same nCellBlock.");
-  isChecked = true;
 }
