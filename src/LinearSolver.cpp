@@ -86,7 +86,6 @@ int gmres(std::function<void(const Real *, Real *, const int)> matvec,
 #endif
 
   int nKrylov1 = nKrylov + 1;
-  const size_t krylovSize = static_cast<size_t>(n) * (nKrylov + 2);
   const size_t hhSize = static_cast<size_t>(nKrylov1) * nKrylov;
 
   std::vector<Real> cFallback;
@@ -107,12 +106,19 @@ int gmres(std::function<void(const Real *, Real *, const int)> matvec,
     s.resize(nKrylov);
   if (rs.size() < static_cast<size_t>(nKrylov1))
     rs.resize(nKrylov1);
-  if (krylovBuffer.size() < std::max<size_t>(1, krylovSize))
-    krylovBuffer.resize(std::max<size_t>(1, krylovSize));
   if (hhBuffer.size() < hhSize)
     hhBuffer.resize(hhSize);
 
+  // The Krylov vectors take n values each. Most solves need far fewer than
+  // nKrylov of them, so the buffer grows with the iterations.
   auto *Krylov_II = krylovBuffer.data();
+  auto make_room = [&](const int nVector) {
+    const size_t size = std::max<size_t>(1, static_cast<size_t>(n) * nVector);
+    if (krylovBuffer.size() < size)
+      krylovBuffer.resize(size);
+    Krylov_II = krylovBuffer.data();
+  };
+  make_room(std::min(nKrylov1, 8));
   auto *hh = hhBuffer.data();
 
   constexpr Real epsmac = (sizeof(Real) == 8) ? Real(1e-16) : Real(1e-8);
@@ -186,6 +192,7 @@ int gmres(std::function<void(const Real *, Real *, const int)> matvec,
       int i1;
       its += 1;
       i1 = i + 1;
+      make_room(i1 + 1);
 
       // Krylov_II[i1]:=A*Krylov_II[i]
       matvec(&Krylov_II[i * n], &Krylov_II[i1 * n], iLev);
