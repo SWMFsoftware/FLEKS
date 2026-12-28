@@ -569,7 +569,7 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
     if (!hasRegionalHyper_) {
       MultiFab::Saxpy(Eout, -fGlobal, nodeHyperE[iLev], 0, 0, nDim3, 0);
     } else {
-      for (MFIter mfi(Eout); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(Eout, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real>& arrE = Eout[mfi].array();
         const Array4<Real const>& arrHyp = nodeHyperE[iLev][mfi].array();
@@ -654,7 +654,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
     const Real fhCoef = peFirehoseCoef;
     const bool isLe = useLe2009Pe;
 
-    for (MFIter mfi(centerPeTensor[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeTensor[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrT = centerPeTensor[iLev][mfi].array();
       const Array4<Real const>& arrB = bTot[mfi].const_array();
@@ -736,7 +737,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
       const Real gamma = electronGamma;
       const Real Te = electronTemperature;
 
-      for (MFIter mfi(centerPe[iLev]); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(centerPe[iLev], stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real>& arrPe = centerPe[iLev][mfi].array();
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
@@ -773,7 +775,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
   }
 
   // Scale in-place: E_ambi = -grad(Pe) / max(rho, rhoMinOhm)
-  for (MFIter mfi(nodeEambi[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodeEambi[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrEambi = nodeEambi[iLev][mfi].array();
     const Array4<Real const>& moments = nodePlasma[nSpecies][iLev][mfi].array();
@@ -799,7 +802,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
   if (!Geom(iLev).isAllPeriodic()) {
     const BoundaryBounds bnd(Geom(iLev), nodeEambi[iLev].boxArray().ixType(),
                              &bcField);
-    for (MFIter mfi(nodeEambi[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(nodeEambi[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& bxValid = mfi.validbox();
       Array4<Real> const& arr = nodeEambi[iLev][mfi].array();
       const Dim3 vLo = bxValid.smallEnd().dim3();
@@ -833,7 +837,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
   }
 
   if (is_fake_2d()) {
-    for (amrex::MFIter mfi(nodeEambi[iLev]); mfi.isValid(); ++mfi) {
+    for (amrex::MFIter mfi(nodeEambi[iLev], stream_ordered_mfi());
+         mfi.isValid(); ++mfi) {
       const auto& vbox = mfi.validbox();
       const auto& fbox = mfi.fabbox();
       auto arr = nodeEambi[iLev][mfi].array();
@@ -900,7 +905,7 @@ void Pic::smooth_moments() {
     if (!Geom(iLev).isAllPeriodic()) {
       const BoundaryBounds bnd(Geom(iLev), moments.boxArray().ixType(),
                                &bcField);
-      for (MFIter mfi(moments); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(moments, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& bxValid = mfi.validbox();
         Array4<Real> const& arr = moments[mfi].array();
         const Dim3 vLo = bxValid.smallEnd().dim3();
@@ -1029,7 +1034,7 @@ void Pic::apply_fake2d_k_clamp(MultiFab& mf) {
     return;
 
   const int nComp = mf.nComp();
-  for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& vbox = mfi.validbox();
     const auto& fbox = mfi.fabbox();
     auto arr = mf[mfi].array();
@@ -1066,7 +1071,7 @@ void Pic::apply_centerPe_BC(int iLev) {
     if (nPeComps_ > 1) {
       // Coupled MHD boundary supplies scalar Pe; seed PePar = Pe on those
       // Dirichlet ghosts.
-      for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& fbox = mfi.fabbox();
         const Box& vbox = mfi.validbox();
         const Array4<Real>& arr = mf[mfi].array();
@@ -1129,7 +1134,7 @@ void Pic::compute_node_electron_pressure(int iLev, const MultiFab& nodeNe,
   const Real invRho0 = (electronDensity0 > 0) ? (1.0 / electronDensity0) : 0.0;
   const Real gamma = electronGamma;
   const Real Te = electronTemperature;
-  for (MFIter mfi(nodePe); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodePe, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = nodePe[mfi].array();
     const Array4<Real const>& arrNe = nodeNe[mfi].const_array();
@@ -1173,7 +1178,8 @@ void Pic::init_electron_pressure(int iLev) {
   const bool isAniso = useAnisoPe;
   const Real anisoRatio0 = peAnisoRatio0;
 
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].array();
@@ -1244,7 +1250,8 @@ void Pic::init_le2009_b0() {
 //==========================================================
 void Pic::eval_le2009_cell_pressures(int iLev, const MFIter& mfi, IntVect ijk,
                                      Real& peOut, Real& peParOut,
-                                     Real& pePerpOut, Real* neOut) const {
+                                     Real& pePerpOut, Real* neOut,
+                                     HostFabCache* cache) const {
   peOut = 0.0;
   peParOut = 0.0;
   pePerpOut = 0.0;
@@ -1273,7 +1280,8 @@ void Pic::eval_le2009_cell_pressures(int iLev, const MFIter& mfi, IntVect ijk,
     const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
                                ? (fi->get_QoQi(s) / fi->get_MoMi(s))
                                : 1.0;
-    const auto& mom = nodePlasma[s][iLev][mfi].const_array();
+    const auto mom = cache ? cache->array(nodePlasma[s][iLev], mfi)
+                           : nodePlasma[s][iLev][mfi].const_array();
     Real rhoSum = 0.0;
     for (int dk = 0; dk <= kMax; ++dk)
       for (int dj = 0; dj <= 1; ++dj)
@@ -1285,13 +1293,15 @@ void Pic::eval_le2009_cell_pressures(int iLev, const MFIter& mfi, IntVect ijk,
     *neOut = ne;
   }
 
-  const auto& b1 = centerB[iLev][mfi].const_array();
+  const auto b1 = cache ? cache->array(centerB[iLev], mfi)
+                        : centerB[iLev][mfi].const_array();
   Real bx = b1(i, j, k, ix_);
   Real by = b1(i, j, k, iy_);
   Real bz = b1(i, j, k, iz_);
   if (use_intrinsic_B() && iLev < static_cast<int>(centerB0.size()) &&
       !centerB0[iLev].empty()) {
-    const auto& b0 = centerB0[iLev][mfi].const_array();
+    const auto b0 = cache ? cache->array(centerB0[iLev], mfi)
+                          : centerB0[iLev][mfi].const_array();
     bx += b0(i, j, k, ix_);
     by += b0(i, j, k, iy_);
     bz += b0(i, j, k, iz_);
@@ -1354,7 +1364,8 @@ void Pic::refresh_new_electron_pressure() {
     average_node_to_center(nodeMhdPe, centerPe[0]);
   }
 
-  for (MFIter mfi(centerPeState[0]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[0], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[0][mfi].array();
     const Array4<Real const>& arrRho = centerPeRho[0][mfi].const_array();
@@ -1399,7 +1410,7 @@ void Pic::compute_electron_density(int iLev, MultiFab& nodalRho,
     const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
                                ? (fi->get_QoQi(s) / fi->get_MoMi(s))
                                : 1.0;
-    for (MFIter mfi(nodalRho); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(nodalRho, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = useGrownTile ? mfi.growntilebox() : mfi.validbox();
       const Array4<Real>& arrRho = nodalRho[mfi].array();
       const Array4<Real const>& moments = nodePlasma[s][iLev][mfi].array();
@@ -1420,7 +1431,8 @@ void Pic::compute_electron_temperature(int iLev) {
   const Real peMinLocal = peMin;
   const Real rhoFloor = rhoMinOhm;
 
-  for (MFIter mfi(centerPeTe[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeTe[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrTe = centerPeTe[iLev][mfi].array();
     const Array4<Real const>& arrPe = centerPeState[iLev][mfi].array();
@@ -1497,7 +1509,8 @@ void Pic::add_ohmic_heating(int iLev, Real dt) {
   const Real etaGlobal = etaResistivity;
   const bool hasReg = hasRegionalResistivity_;
 
-  for (MFIter mfi(nodePeRho[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodePeRho[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrQ = nodePeRho[iLev][mfi].array();
     const Array4<Real const>& arrJ = nodeJ[iLev][mfi].const_array();
@@ -1523,7 +1536,8 @@ void Pic::add_ohmic_heating(int iLev, Real dt) {
   const Real gammaM1 = electronGamma - 1.0;
   const Real peMinLocal = peMin;
   const int nComps = nPeComps_;
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrQ = centerPe[iLev][mfi].const_array();
@@ -1548,7 +1562,8 @@ void Pic::add_electron_ion_heating(int iLev, Real dt) {
     return;
 
   // 1) Compute scalar ion pressure Pi = Tr(P_i)/3 at nodes in nodePeRho
-  for (MFIter mfi(nodePeRho[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodePeRho[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPiN = nodePeRho[iLev][mfi].array();
     const Array4<Real const>& moments = nodePlasma[nSpecies][iLev][mfi].array();
@@ -1572,7 +1587,8 @@ void Pic::add_electron_ion_heating(int iLev, Real dt) {
   const Real rhoFloor = rhoMinOhm;
   const int nComps = nPeComps_;
 
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrPi = centerPe[iLev][mfi].const_array();
@@ -1667,7 +1683,8 @@ void Pic::electron_velocity_at_nodes(int iLev) {
     const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
                                ? (fi->get_QoQi(s) / fi->get_MoMi(s))
                                : 1.0;
-    for (MFIter mfi(nodePeRho[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(nodePeRho[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrNe = nodePeRho[iLev][mfi].array();
       const Array4<Real>& arrJi = nodePeVec[iLev][mfi].array();
@@ -1684,7 +1701,8 @@ void Pic::electron_velocity_at_nodes(int iLev) {
   const Real invFourPILocal = 1.0 / fourPI;
   const Real rhoFloor = rhoMinOhm;
 
-  for (MFIter mfi(nodePeVec[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodePeVec[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrUe = nodePeVec[iLev][mfi].array();
     const Array4<Real const>& arrNe = nodePeRho[iLev][mfi].const_array();
@@ -1784,7 +1802,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         MultiFab coarseParPerp(centerPeState[iLev - 1].boxArray(),
                                centerPeState[iLev - 1].DistributionMap(), 2,
                                centerPeState[iLev - 1].nGrow());
-        for (MFIter mfi(coarseParPerp); mfi.isValid(); ++mfi) {
+        for (MFIter mfi(coarseParPerp, stream_ordered_mfi()); mfi.isValid();
+             ++mfi) {
           const Box& fbox = mfi.fabbox();
           const Array4<Real>& arrC = coarseParPerp[mfi].array();
           const Array4<Real const>& arrS =
@@ -1806,7 +1825,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
     };
 
     apply_centerPe_BC(iLev);
-    for (MFIter mfi(peAnisoWork); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(peAnisoWork, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrW = peAnisoWork[mfi].array();
       const Array4<Real const>& arrS = centerPeState[iLev][mfi].const_array();
@@ -1823,7 +1842,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       MultiFab::Copy(peAniso0, peAnisoWork, 0, 0, 2, 0);
 
       // Stage 1: advect both PePar and PePerp.
-      for (MFIter mfi(peAnisoWork); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(peAnisoWork, stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real const>& arrW = peAnisoWork[mfi].const_array();
         const Array4<Real>& arr1 = peAniso1[mfi].array();
@@ -1853,7 +1873,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       fill_aniso_ghosts(peAnisoWork);
 
       // Stage 2: SSP-RK2 advection + CGL exponential compression.
-      for (MFIter mfi(peAnisoWork); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(peAnisoWork, stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real const>& arr0 = peAniso0[mfi].const_array();
         const Array4<Real const>& arr1 = peAnisoWork[mfi].const_array();
@@ -1941,7 +1962,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       MultiFab::Copy(peAnisoWork, peAniso1, 0, 0, 2, 0);
     }
 
-    for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrS = centerPeState[iLev][mfi].array();
       const Array4<Real const>& arrW = peAnisoWork[mfi].const_array();
@@ -1963,7 +1985,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
     MultiFab::Copy(centerPe0, centerPeState[iLev], 0, 0, 1, 0);
 
     // Stage 1: P1 = max(P0 - dtSub * div(u_e P0), peMin)
-    for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real const>& arrPe = centerPeState[iLev][mfi].const_array();
       const Array4<Real>& arrPe1 = centerPe[iLev][mfi].array();
@@ -1995,7 +2018,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
     apply_centerPe_BC(iLev);
 
     // Stage 2: P_adv = 0.5*P0 + 0.5*(P1 - dtSub*div(u_e P1)), then compress
-    for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real const>& arrP0 = centerPe0[mfi].const_array();
       const Array4<Real const>& arrP1 = centerPeState[iLev][mfi].const_array();
@@ -2135,7 +2159,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
   // Helper to convert cell-centered P -> T with 2 fresh ghost layers for
   // face-transverse slopes.
   auto fill_T_from_P = [&](const MultiFab& peMF, MultiFab& teMF) {
-    for (MFIter mfi(teMF); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(teMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& fbox = mfi.fabbox();
       const Box gbox = amrex::grow(mfi.validbox(), 1);
       const Box box = fbox & gbox;
@@ -2212,7 +2236,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
     const int fDomLo = domLo[d];
     const int fDomHi = domHi[d] + 1;
 
-    for (MFIter mfi(faceCond[d]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(faceCond[d], stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& fbox = mfi.validbox();
       const Array4<Real>& arrK = faceCond[d][mfi].array();
       const Array4<Real const>& arrT = teWork[mfi].const_array();
@@ -2370,7 +2394,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
       const int t2j = (t2 == iy_) ? 1 : 0;
       const int t2k = (t2 == iz_) ? 1 : 0;
 
-      for (MFIter mfi(fluxTmp[d]); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(fluxTmp[d], stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& fbox = mfi.validbox();
         const Array4<Real>& arrQ = fluxTmp[d][mfi].array();
         const Array4<Real const>& arrK = faceCond[d][mfi].const_array();
@@ -2421,7 +2445,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
     const Real invY = invDxArr[iy_];
     const Real invZ = invDxArr[iz_];
 
-    for (MFIter mfi(rhsMF); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(rhsMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrRhs = rhsMF[mfi].array();
       const Array4<Real const> qX =
@@ -2491,7 +2515,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
         const Real mujTilde = muj * omega1;
         const Real gammajTilde = -ajm1 * mujTilde;
 
-        for (MFIter mfi(peWork); mfi.isValid(); ++mfi) {
+        for (MFIter mfi(peWork, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
           const Box& box = mfi.validbox();
           const Array4<Real>& arrY = peWork[mfi].array();
           const Array4<Real const>& arrY0 = Y0[mfi].const_array();
@@ -2515,7 +2539,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
         }
       }
 
-      for (MFIter mfi(peWork); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(peWork, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real>& arrP = peWork[mfi].array();
         parallel_for_omp(
@@ -2534,7 +2558,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
       ++pass;
       const Real subDt = amrex::min(dtRem, dtCFL);
       eval_rhs(peWork, rhs);
-      for (MFIter mfi(peWork); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(peWork, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real>& arrP = peWork[mfi].array();
         const Array4<Real const>& arrRhs = rhs[mfi].const_array();
@@ -2592,7 +2616,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
   const Real peMinLocal = peMin;
 
   MultiFab pePerpMF(ba, dm, 1, get_n_ghost());
-  for (MFIter mfi(pePerpMF); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(pePerpMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPerp = pePerpMF[mfi].array();
     const Array4<Real const>& arrS = centerPeState[iLev][mfi].const_array();
@@ -2608,7 +2632,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     pePerpCoarse.define(centerPeState[iLev - 1].boxArray(),
                         centerPeState[iLev - 1].DistributionMap(), 1,
                         centerPeState[iLev - 1].nGrow());
-    for (MFIter mfi(pePerpCoarse); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(pePerpCoarse, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& fbox = mfi.fabbox();
       const Array4<Real>& arrC = pePerpCoarse[mfi].array();
       const Array4<Real const>& arrS =
@@ -2646,7 +2670,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
 
     MultiFab bHatMF(ba, dm, nDim3, 1);
     MultiFab tePerpMF(ba, dm, 1, 1);
-    for (MFIter mfi(bHatMF); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(bHatMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& fbox = mfi.fabbox();
       const Box gbox = amrex::grow(mfi.validbox(), 1);
       const Box box = fbox & gbox;
@@ -2674,7 +2698,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     apply_pe_zero_gradient_bc(iLev, bHatMF);
     apply_fake2d_k_clamp(bHatMF);
 
-    for (MFIter mfi(tePerpMF); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(tePerpMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrT = tePerpMF[mfi].array();
       const Array4<Real const>& arrP = pePerpMF[mfi].const_array();
@@ -2688,7 +2712,8 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     apply_pe_zero_gradient_bc(iLev, tePerpMF);
     apply_fake2d_k_clamp(tePerpMF);
 
-    for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrS = centerPeState[iLev][mfi].array();
       const Array4<Real>& arrPerp = pePerpMF[mfi].array();
@@ -2739,7 +2764,8 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     }
   }
 
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrS = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrPerp = pePerpMF[mfi].const_array();
@@ -2771,7 +2797,8 @@ void Pic::apply_electron_isotropization(int iLev, Real dt) {
   const Real tauInst = peAnisoRelaxTime;
   const Real baseRate = peAnisoBaseRate;
 
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrS = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrB = bTot[mfi].const_array();
@@ -2919,7 +2946,7 @@ void Pic::apply_centerB_BC(int iLev, amrex::MultiFab& mfB, Real timeOverride,
 
   if (is_fake_2d()) {
     const int nComp = mfB.nComp();
-    for (amrex::MFIter mfi(mfB); mfi.isValid(); ++mfi) {
+    for (amrex::MFIter mfi(mfB, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const auto& vbox = mfi.validbox();
       const auto& fbox = mfi.fabbox();
       auto arr = mfB[mfi].array();
@@ -2994,7 +3021,7 @@ void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
     fromFine.setVal(0.0);
     fromFine.ParallelCopy(crseOfFine, 0, 0, nDim3, IntVect(0), IntVect(0),
                           Geom(iLev - 1).periodicity());
-    for (MFIter mfi(crse); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(crse, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const auto& e = crse[mfi].array();
       const auto& ef = fromFine[mfi].const_array();
@@ -3153,18 +3180,19 @@ void Pic::measure_covered_B_drift(int iLev) {
   average_down(centerB[iLev + 1], target, 0, nDim3, refRatio(iLev));
   MultiFab::Subtract(target, centerB[iLev], 0, 0, nDim3, 0);
 
-  Real drift = 0;
-  for (MFIter mfi(target); mfi.isValid(); ++mfi) {
-    const Box& box = mfi.validbox();
-    const auto& d = target[mfi].const_array();
-    const auto& st = cell_status(iLev)[mfi].const_array();
-    amrex::Loop(box, [&](int i, int j, int k) {
-      if (!bit::is_refined(st(i, j, k)))
-        return;
-      for (int iVar = 0; iVar < nDim3; ++iVar)
-        drift = amrex::max(drift, std::abs(d(i, j, k, iVar)));
-    });
-  }
+  const auto dArrays = target.const_arrays();
+  const auto stArrays = cell_status(iLev).const_arrays();
+  Real drift =
+      ParReduce(TypeList<ReduceOpMax>{}, TypeList<Real>{}, target, IntVect(0),
+                [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+                    noexcept -> GpuTuple<Real> {
+                      if (!bit::is_refined(stArrays[nb](i, j, k)))
+                        return { 0.0 };
+                      Real m = 0.0;
+                      for (int iVar = 0; iVar < nDim3; ++iVar)
+                        m = amrex::max(m, std::abs(dArrays[nb](i, j, k, iVar)));
+                      return { m };
+                    });
   ParallelDescriptor::ReduceRealMax(drift);
   coveredBDrift[iLev] = drift;
 }
@@ -3246,7 +3274,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
   // Precompute inner-node mask once before CGLS: nodes surrounded by covered
   // cells are inner (1), others are boundary/outer (0).
   iMultiFab innerMask(s.boxArray(), s.DistributionMap(), 1, 0);
-  for (MFIter mfi(innerMask); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(innerMask, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const auto& mask = innerMask[mfi].array();
     const auto& st = cell_status(iLev)[mfi].const_array();
@@ -3265,7 +3293,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
   // This is the exact adjoint of apply_curl below.
   auto apply_curlT = [&]() {
     r.FillBoundary(period);
-    for (MFIter mfi(s); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(s, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const auto& sa = s[mfi].array();
       const auto& d = r[mfi].const_array();
@@ -3330,7 +3358,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
       curl_node_to_center(p, q, Geom(iLev).InvCellSize());
       return;
     }
-    for (MFIter mfi(q); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(q, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const auto& qa = q[mfi].array();
       const auto& pa = p[mfi].const_array();
@@ -3357,7 +3385,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
   constexpr int kOffMM = 1;
 #endif
   r.setVal(0.0);
-  for (MFIter mfi(B); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(B, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const auto& d = r[mfi].array();
     const auto& bMut = B[mfi].array();
@@ -3439,11 +3467,12 @@ void Pic::report_divB_amr() {
       continue;
     Real maxIface = 0, maxCovered = 0, maxInterior = 0, maxDomain = 0;
     const bool hasFiner = iLev < finestLevel();
+    HostFabCache diagCache;
     for (MFIter mfi(divB[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
-      const auto& arr = divB[iLev][mfi].array();
-      const auto& status = cell_status(iLev)[mfi].array();
-      amrex::Loop(box, [&](int i, int j, int k) {
+      const auto arr = diagCache.array(divB[iLev], mfi);
+      const auto status = diagCache.array(cell_status(iLev), mfi);
+      amrex::LoopOnCpu(box, [&](int i, int j, int k) {
         const int st = status(i, j, k);
         const Real raw = arr(i, j, k, 0);
         const Real v = std::isfinite(raw) ? std::abs(raw)
@@ -3484,12 +3513,13 @@ void Pic::report_divB_amr() {
       fill_fine_lev_bny_from_coarse(
           centerB[iLev - 1], tmp, 0, nDim3, refRatio(iLev - 1), Geom(iLev - 1),
           Geom(iLev), cell_status(iLev), *get_cell_interp());
+      HostFabCache driftCache;
       for (MFIter mfi(tmp); mfi.isValid(); ++mfi) {
         const Box box = amrex::grow(mfi.validbox(), 1);
-        const auto& a = tmp[mfi].array();
-        const auto& b = centerB[iLev][mfi].array();
-        const auto& status = cell_status(iLev)[mfi].array();
-        amrex::Loop(box, [&](int i, int j, int k) {
+        const auto a = driftCache.array(tmp, mfi);
+        const auto b = driftCache.array(centerB[iLev], mfi);
+        const auto status = driftCache.array(cell_status(iLev), mfi);
+        amrex::LoopOnCpu(box, [&](int i, int j, int k) {
           const int st = status(i, j, k);
           if (!bit::is_lev_boundary(st) || bit::is_domain_boundary(st))
             return;

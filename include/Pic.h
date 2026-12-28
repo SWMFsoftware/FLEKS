@@ -1520,7 +1520,8 @@ public:
   void eval_le2009_cell_pressures(int iLev, const amrex::MFIter &mfi,
                                   amrex::IntVect ijk, amrex::Real &peOut,
                                   amrex::Real &peParOut, amrex::Real &pePerpOut,
-                                  amrex::Real *neOut = nullptr) const;
+                                  amrex::Real *neOut = nullptr,
+                                  HostFabCache *cache = nullptr) const;
 
   //-------------Electric field solver end-------------
 
@@ -1901,6 +1902,7 @@ public:
 
 private:
   bool hasWarnedTargetPPCClearance_ = false;
+  mutable HostFabCache ioCache;
   void warn_target_ppc_clearance(int npresplitcells);
 };
 

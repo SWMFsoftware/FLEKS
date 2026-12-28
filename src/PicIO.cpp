@@ -154,6 +154,7 @@ void Pic::find_output_list(const PlotWriter& writerIn, long int& nPointAllProc,
   // is written by the box that would own it if the domain were not periodic.
   const bool isStructured = writerIn.get_plotDx() >= 0;
   const int activeDim = get_dim();
+  ioCache.clear();
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (iLevSave >= 0 && iLevSave != iLev) {
@@ -165,8 +166,8 @@ void Pic::find_output_list(const PlotWriter& writerIn, long int& nPointAllProc,
     for (MFIter mfi(nodeE[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
 
-      const auto& typeArr = node_status(iLev)[mfi].array();
-      const auto& cellArr = cell_status(iLev)[mfi].array();
+      const auto typeArr = ioCache.array(node_status(iLev), mfi);
+      const auto cellArr = ioCache.array(cell_status(iLev), mfi);
       const Box cellBox = convert(box, { AMREX_D_DECL(0, 0, 0) });
 
       auto lo = box.loVect3d();
@@ -350,6 +351,7 @@ void Pic::get_field_var(const VectorPointList& pointList_II,
   // iterate the matching MultiFab grid to keep the iBlock / iLev matching
   // consistent.
   Vector<MultiFab>& gridMF = nodeE;
+  ioCache.clear();
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     int iBlockCount = 0;
@@ -451,7 +453,7 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
     if (!use_body() || !isValidMFI)
       return 0.0;
     const auto& stat = useNode ? node_status(iLev) : cell_status(iLev);
-    const auto& statusArr = stat[mfi].array();
+    const auto statusArr = ioCache.array(stat, mfi);
     if (varLower == "bodyint" || varLower == "bodyintn")
       return bit::is_body_interior(statusArr(ijk)) ? 1.0 : 0.0;
     return (bit::is_body(statusArr(ijk)) &&
@@ -465,7 +467,7 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
       return 0.0;
     const int comp =
         (varLower == "bodynx") ? 0 : (varLower == "bodyny" ? 1 : 2);
-    return node_body_normal(iLev)[mfi].const_array()(ijk, comp);
+    return ioCache.array(node_body_normal(iLev), mfi)(ijk, comp);
   }
 
   // The particle-derived variables (rhoS0, uxS0, jHatx, nMM, ...) are zero
@@ -492,67 +494,67 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
     } else if (var.substr(0, 2) == "dx") {
       value = Geom(iLev).CellSize(ix_);
     } else if (var.substr(0, 2) == "Ex") {
-      const Array4<Real const>& arr = nodeE[iLev][mfi].array();
+      const auto arr = ioCache.array(nodeE[iLev], mfi);
       value = arr(ijk, ix_);
       if (!useHybridPIC && hasE0)
-        value += nodeE0[iLev][mfi].array()(ijk, ix_);
+        value += ioCache.array(nodeE0[iLev], mfi)(ijk, ix_);
     } else if (var.substr(0, 2) == "Ey") {
-      const Array4<Real const>& arr = nodeE[iLev][mfi].array();
+      const auto arr = ioCache.array(nodeE[iLev], mfi);
       value = arr(ijk, iy_);
       if (!useHybridPIC && hasE0)
-        value += nodeE0[iLev][mfi].array()(ijk, iy_);
+        value += ioCache.array(nodeE0[iLev], mfi)(ijk, iy_);
     } else if (var.substr(0, 2) == "Ez") {
-      const Array4<Real const>& arr = nodeE[iLev][mfi].array();
+      const auto arr = ioCache.array(nodeE[iLev], mfi);
       value = arr(ijk, iz_);
       if (!useHybridPIC && hasE0)
-        value += nodeE0[iLev][mfi].array()(ijk, iz_);
+        value += ioCache.array(nodeE0[iLev], mfi)(ijk, iz_);
     } else if (var.substr(0, 2) == "Bx") {
       // The plotted magnetic field is the total field B1 + B0.
-      const Array4<Real const>& arr = nodeB[iLev][mfi].array();
+      const auto arr = ioCache.array(nodeB[iLev], mfi);
       value = arr(ijk, ix_);
       if (hasB0)
-        value += nodeB0[iLev][mfi].array()(ijk, ix_);
+        value += ioCache.array(nodeB0[iLev], mfi)(ijk, ix_);
     } else if (var.substr(0, 2) == "By") {
-      const Array4<Real const>& arr = nodeB[iLev][mfi].array();
+      const auto arr = ioCache.array(nodeB[iLev], mfi);
       value = arr(ijk, iy_);
       if (hasB0)
-        value += nodeB0[iLev][mfi].array()(ijk, iy_);
+        value += ioCache.array(nodeB0[iLev], mfi)(ijk, iy_);
     } else if (var.substr(0, 2) == "Bz") {
-      const Array4<Real const>& arr = nodeB[iLev][mfi].array();
+      const auto arr = ioCache.array(nodeB[iLev], mfi);
       value = arr(ijk, iz_);
       if (hasB0)
-        value += nodeB0[iLev][mfi].array()(ijk, iz_);
+        value += ioCache.array(nodeB0[iLev], mfi)(ijk, iz_);
     } else if (var.substr(0, 3) == "B0x") {
       // The frozen intrinsic field alone, for checking the model.
-      value = hasB0 ? nodeB0[iLev][mfi].array()(ijk, ix_) : 0.0;
+      value = hasB0 ? ioCache.array(nodeB0[iLev], mfi)(ijk, ix_) : 0.0;
     } else if (var.substr(0, 3) == "B0y") {
-      value = hasB0 ? nodeB0[iLev][mfi].array()(ijk, iy_) : 0.0;
+      value = hasB0 ? ioCache.array(nodeB0[iLev], mfi)(ijk, iy_) : 0.0;
     } else if (var.substr(0, 3) == "B0z") {
-      value = hasB0 ? nodeB0[iLev][mfi].array()(ijk, iz_) : 0.0;
+      value = hasB0 ? ioCache.array(nodeB0[iLev], mfi)(ijk, iz_) : 0.0;
     } else if (var.substr(0, 5) == "jHatx") {
       if (iLev < static_cast<int>(jHat.size()) && !jHat[iLev].empty())
-        value = jHat[iLev][mfi].array()(ijk, ix_);
+        value = ioCache.array(jHat[iLev], mfi)(ijk, ix_);
     } else if (var.substr(0, 5) == "jHaty") {
       if (iLev < static_cast<int>(jHat.size()) && !jHat[iLev].empty())
-        value = jHat[iLev][mfi].array()(ijk, iy_);
+        value = ioCache.array(jHat[iLev], mfi)(ijk, iy_);
     } else if (var.substr(0, 5) == "jHatz") {
       if (iLev < static_cast<int>(jHat.size()) && !jHat[iLev].empty())
-        value = jHat[iLev][mfi].array()(ijk, iz_);
+        value = ioCache.array(jHat[iLev], mfi)(ijk, iz_);
     } else if (var.substr(0, 3) == "nMM") {
       if (iLev < static_cast<int>(nodeMM.size()) && !nodeMM[iLev].empty()) {
         int ii = extract_int(var);
-        const Array4<RealMM const>& arr = nodeMM[iLev][mfi].array();
+        const auto arr = ioCache.array(nodeMM[iLev], mfi);
         value = arr(ijk)[ii];
       }
     } else if (var.substr(0, 5) == "dBxdt") {
       if (iLev < static_cast<int>(dBdt.size()) && !dBdt[iLev].empty())
-        value = dBdt[iLev][mfi].array()(ijk, ix_);
+        value = ioCache.array(dBdt[iLev], mfi)(ijk, ix_);
     } else if (var.substr(0, 5) == "dBydt") {
       if (iLev < static_cast<int>(dBdt.size()) && !dBdt[iLev].empty())
-        value = dBdt[iLev][mfi].array()(ijk, iy_);
+        value = ioCache.array(dBdt[iLev], mfi)(ijk, iy_);
     } else if (var.substr(0, 5) == "dBzdt") {
       if (iLev < static_cast<int>(dBdt.size()) && !dBdt[iLev].empty())
-        value = dBdt[iLev][mfi].array()(ijk, iz_);
+        value = ioCache.array(dBdt[iLev], mfi)(ijk, iz_);
     } else if (var.substr(0, 4) == "rhoS" || var.substr(0, 3) == "uxS" ||
                var.substr(0, 3) == "uyS" || var.substr(0, 3) == "uzS" ||
                var.substr(0, 4) == "pXXS" || var.substr(0, 4) == "pYYS" ||
@@ -593,7 +595,7 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
         if (var.substr(0, 4) == "ppcS" || var.substr(0, 4) == "numS")
           iVar = iNum_;
 
-        const Array4<Real const>& arr = plasma[idx][iLev][mfi].array();
+        const auto arr = ioCache.array(plasma[idx][iLev], mfi);
         value = arr(ijk, iVar);
 
         if (var.substr(0, 1) == "u") {
@@ -610,12 +612,12 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
         const int iDir = (var.substr(0, 2) == "jx")   ? ix_
                          : (var.substr(0, 2) == "jy") ? iy_
                                                       : iz_;
-        const Array4<Real const>& arr = nodeJ[iLev][mfi].array();
+        const auto arr = ioCache.array(nodeJ[iLev], mfi);
         value = arr(ijk, iDir) * (1.0 / fourPI);
       }
     } else if (var.substr(0, 4) == "mach") {
       if (iLev < static_cast<int>(mMach.size()) && !mMach[iLev].empty())
-        value = mMach[iLev][mfi].array()(ijk);
+        value = ioCache.array(mMach[iLev], mfi)(ijk);
     } else if (var.substr(0, 2) == "pS") {
       const auto& plasma = nodePlasma;
       const int idx = extract_int(var);
@@ -623,7 +625,7 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
           idx < static_cast<int>(plasma.size()) &&
           iLev < static_cast<int>(plasma[idx].size()) &&
           !plasma[idx][iLev].empty()) {
-        const Array4<Real const>& arr = plasma[idx][iLev][mfi].array();
+        const auto arr = ioCache.array(plasma[idx][iLev], mfi);
         value = (arr(ijk, iPxx_) + arr(ijk, iPyy_) + arr(ijk, iPzz_)) / 3.0;
       }
     } else if (var == "rho" || var == "rhoTot" || var == "ux" ||
@@ -638,7 +640,7 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
           nSpecies < static_cast<int>(nodePlasma.size()) &&
           iLev < static_cast<int>(nodePlasma[nSpecies].size()) &&
           !nodePlasma[nSpecies][iLev].empty()) {
-        const Array4<Real const>& arr = nodePlasma[nSpecies][iLev][mfi].array();
+        const auto arr = ioCache.array(nodePlasma[nSpecies][iLev], mfi);
         if (var == "rho" || var == "rhoTot") {
           value = arr(ijk, iRho_);
         } else if (var == "ux" || var == "uxTot") {
@@ -672,19 +674,20 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
       const bool wantPar = (var.substr(0, 5) == "PePar");
       if (useAnisoPe && iLev < static_cast<int>(centerPeState.size()) &&
           !centerPeState[iLev].empty()) {
-        const Array4<Real const>& arr = centerPeState[iLev][mfi].array();
+        const auto arr = ioCache.array(centerPeState[iLev], mfi);
         const Real pe = amrex::max(arr(ijk, 0), peMin);
         const Real pPar = amrex::max(arr(ijk, 1), peMin);
         value = wantPar ? pPar : amrex::max(0.5 * (3.0 * pe - pPar), peMin);
       } else if (useLe2009Pe) {
         Real pe = 0.0, pePar = 0.0, pePerp = 0.0;
-        eval_le2009_cell_pressures(iLev, mfi, ijk, pe, pePar, pePerp);
+        eval_le2009_cell_pressures(iLev, mfi, ijk, pe, pePar, pePerp, nullptr,
+                                   &ioCache);
         value = wantPar ? pePar : pePerp;
       } else {
         const Vector<MultiFab>& peVec =
             useElectronPressureEq ? centerPeState : centerPe;
         if (iLev < static_cast<int>(peVec.size()) && !peVec[iLev].empty()) {
-          value = peVec[iLev][mfi].array()(ijk, 0);
+          value = ioCache.array(peVec[iLev], mfi)(ijk, 0);
         }
       }
     } else if (var.substr(0, 5) == "TePar" || var.substr(0, 6) == "TePerp") {
@@ -694,26 +697,23 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
           !centerPeState[iLev].empty() &&
           iLev < static_cast<int>(centerPeRho.size()) &&
           !centerPeRho[iLev].empty()) {
-        const Real pe =
-            amrex::max(centerPeState[iLev][mfi].array()(ijk, 0), peMin);
+        const auto peArr = ioCache.array(centerPeState[iLev], mfi);
+        const Real pe = amrex::max(peArr(ijk, 0), peMin);
         const Real pComp =
             useAnisoPe
                 ? (wantPar
-                       ? amrex::max(centerPeState[iLev][mfi].array()(ijk, 1),
-                                    peMin)
-                       : amrex::max(
-                             0.5 * (3.0 * pe -
-                                    amrex::max(centerPeState[iLev][mfi].array()(
-                                                   ijk, 1),
-                                               peMin)),
-                             peMin))
+                       ? amrex::max(peArr(ijk, 1), peMin)
+                       : amrex::max(0.5 * (3.0 * pe -
+                                           amrex::max(peArr(ijk, 1), peMin)),
+                                    peMin))
                 : pe;
         const Real ne =
-            amrex::max(centerPeRho[iLev][mfi].array()(ijk), rhoMinOhm);
+            amrex::max(ioCache.array(centerPeRho[iLev], mfi)(ijk), rhoMinOhm);
         value = pComp / ne;
       } else if (useLe2009Pe) {
         Real pe = 0.0, pePar = 0.0, pePerp = 0.0, ne = 0.0;
-        eval_le2009_cell_pressures(iLev, mfi, ijk, pe, pePar, pePerp, &ne);
+        eval_le2009_cell_pressures(iLev, mfi, ijk, pe, pePar, pePerp, &ne,
+                                   &ioCache);
         const Real pComp = wantPar ? pePar : pePerp;
         value = pComp / amrex::max(ne, rhoMinOhm);
       } else {
@@ -724,13 +724,14 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
       // when #ELECTRONPRESSURE is on, the closure otherwise.
       if (useLe2009Pe) {
         Real pe = 0.0, pePar = 0.0, pePerp = 0.0;
-        eval_le2009_cell_pressures(iLev, mfi, ijk, pe, pePar, pePerp);
+        eval_le2009_cell_pressures(iLev, mfi, ijk, pe, pePar, pePerp, nullptr,
+                                   &ioCache);
         value = pe;
       } else {
         const Vector<MultiFab>& peVec =
             useElectronPressureEq ? centerPeState : centerPe;
         if (iLev < static_cast<int>(peVec.size()) && !peVec[iLev].empty()) {
-          const Array4<Real const>& arr = peVec[iLev][mfi].array();
+          const auto arr = ioCache.array(peVec[iLev], mfi);
           value = arr(ijk, 0);
         }
       }
@@ -743,13 +744,14 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
           iLev < static_cast<int>(centerPeRho.size()) &&
           !centerPeRho[iLev].empty()) {
         const Real pe =
-            amrex::max(centerPeState[iLev][mfi].array()(ijk, 0), peMin);
+            amrex::max(ioCache.array(centerPeState[iLev], mfi)(ijk, 0), peMin);
         const Real ne =
-            amrex::max(centerPeRho[iLev][mfi].array()(ijk), rhoMinOhm);
+            amrex::max(ioCache.array(centerPeRho[iLev], mfi)(ijk), rhoMinOhm);
         value = pe / ne;
       } else if (useLe2009Pe) {
         Real pe = 0.0, pePar = 0.0, pePerp = 0.0, ne = 0.0;
-        eval_le2009_cell_pressures(iLev, mfi, ijk, pe, pePar, pePerp, &ne);
+        eval_le2009_cell_pressures(iLev, mfi, ijk, pe, pePar, pePerp, &ne,
+                                   &ioCache);
         value = pe / amrex::max(ne, rhoMinOhm);
       } else {
         value = 0.0;
@@ -758,61 +760,61 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
       value = 0.0;
       if (!useHybridPIC && iLev < static_cast<int>(eBg.size()) &&
           !eBg[iLev].empty())
-        value += eBg[iLev][mfi].array()(ijk, ix_);
+        value += ioCache.array(eBg[iLev], mfi)(ijk, ix_);
       if (hasE0)
-        value += nodeE0[iLev][mfi].array()(ijk, ix_);
+        value += ioCache.array(nodeE0[iLev], mfi)(ijk, ix_);
     } else if (var.substr(0, 3) == "E0y") {
       value = 0.0;
       if (!useHybridPIC && iLev < static_cast<int>(eBg.size()) &&
           !eBg[iLev].empty())
-        value += eBg[iLev][mfi].array()(ijk, iy_);
+        value += ioCache.array(eBg[iLev], mfi)(ijk, iy_);
       if (hasE0)
-        value += nodeE0[iLev][mfi].array()(ijk, iy_);
+        value += ioCache.array(nodeE0[iLev], mfi)(ijk, iy_);
     } else if (var.substr(0, 3) == "E0z") {
       value = 0.0;
       if (!useHybridPIC && iLev < static_cast<int>(eBg.size()) &&
           !eBg[iLev].empty())
-        value += eBg[iLev][mfi].array()(ijk, iz_);
+        value += ioCache.array(eBg[iLev], mfi)(ijk, iz_);
       if (hasE0)
-        value += nodeE0[iLev][mfi].array()(ijk, iz_);
+        value += ioCache.array(nodeE0[iLev], mfi)(ijk, iz_);
     } else if (var.substr(0, 5) == "Eindx") {
-      value = hasE0 ? nodeE0[iLev][mfi].array()(ijk, ix_) : 0.0;
+      value = hasE0 ? ioCache.array(nodeE0[iLev], mfi)(ijk, ix_) : 0.0;
     } else if (var.substr(0, 5) == "Eindy") {
-      value = hasE0 ? nodeE0[iLev][mfi].array()(ijk, iy_) : 0.0;
+      value = hasE0 ? ioCache.array(nodeE0[iLev], mfi)(ijk, iy_) : 0.0;
     } else if (var.substr(0, 5) == "Eindz") {
-      value = hasE0 ? nodeE0[iLev][mfi].array()(ijk, iz_) : 0.0;
+      value = hasE0 ? ioCache.array(nodeE0[iLev], mfi)(ijk, iz_) : 0.0;
     } else if (var.substr(0, 3) == "u0x") {
       if (iLev < static_cast<int>(uBg.size()) && !uBg[iLev].empty())
-        value = uBg[iLev][mfi].array()(ijk, ix_);
+        value = ioCache.array(uBg[iLev], mfi)(ijk, ix_);
     } else if (var.substr(0, 3) == "u0y") {
       if (iLev < static_cast<int>(uBg.size()) && !uBg[iLev].empty())
-        value = uBg[iLev][mfi].array()(ijk, iy_);
+        value = ioCache.array(uBg[iLev], mfi)(ijk, iy_);
     } else if (var.substr(0, 3) == "u0z") {
       if (iLev < static_cast<int>(uBg.size()) && !uBg[iLev].empty())
-        value = uBg[iLev][mfi].array()(ijk, iz_);
+        value = ioCache.array(uBg[iLev], mfi)(ijk, iz_);
     } else if (var.substr(0, 2) == "qc") {
       if (iLev < static_cast<int>(centerNetChargeN.size()) &&
           !centerNetChargeN[iLev].empty())
-        value = centerNetChargeN[iLev][mfi].array()(ijk);
+        value = ioCache.array(centerNetChargeN[iLev], mfi)(ijk);
     } else if (var.substr(0, 5) == "divEc") {
       if (iLev < static_cast<int>(centerDivE.size()) &&
           !centerDivE[iLev].empty())
-        value = centerDivE[iLev][mfi].array()(ijk);
+        value = ioCache.array(centerDivE[iLev], mfi)(ijk);
     } else if (var.substr(0, 5) == "divBc") {
       // Diagnostic: reads zero when it was never requested.
       if (iLev < centerDivB.size() && !centerDivB[iLev].empty()) {
-        const Array4<Real const>& arr = centerDivB[iLev][mfi].array();
+        const auto arr = ioCache.array(centerDivB[iLev], mfi);
         value = arr(ijk);
       }
     } else if (var.substr(0, 4) == "divB") {
       // Allocated on demand in hybrid PIC: report zero when not requested.
       if (iLev < divB.size() && !divB[iLev].empty()) {
-        const Array4<Real const>& arr = divB[iLev][mfi].array();
+        const auto arr = ioCache.array(divB[iLev], mfi);
         value = arr(ijk);
       }
     } else if (var.substr(0, 3) == "phi") {
       if (iLev < static_cast<int>(centerPhi.size()) && !centerPhi[iLev].empty())
-        value = centerPhi[iLev][mfi].array()(ijk);
+        value = ioCache.array(centerPhi[iLev], mfi)(ijk);
     } else if (var.substr(0, 4) == "rank") {
       value = ParallelDescriptor::MyProc();
     } else if (var.substr(0, 5) == "block") {
@@ -1693,7 +1695,7 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
   Vector<std::string> varNames;
 #ifdef _PC_COMPONENT_
   bool isDensityZero = false;
-  int zeroI, zeroJ, zeroK, zeroLev;
+  int zeroI = 0, zeroJ = 0, zeroK = 0, zeroLev = 0;
 #endif
   for (int iLev = 0; iLev < nLevOut; iLev++) {
     if (saveNode) {
@@ -1709,35 +1711,19 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
     if (plotVars.find("X") != std::string::npos) {
       //--------------Coordinates-------------------------
       MultiFab xyz(out[iLev], make_alias, 0, 3);
+      const auto ploArr = Geom(iLev).ProbLoArray();
+      const auto dxArr = Geom(iLev).CellSizeArray();
+      const Real shift = saveNode ? Real(0.0) : Real(0.5);
 
-      for (MFIter mfi(xyz); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(xyz, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
-        const auto& cellArr = xyz[mfi].array();
-        const auto lo = lbound(box);
-        const auto hi = ubound(box);
-
-        for (int k = lo.z; k <= hi.z; ++k) {
-          // Use the value returned from Geom instead of geomOut, and it will
-          // be converted to output unit just as other variables.
-          const Real z0 = (nDim > 2)
-                              ? (saveNode ? Geom(iLev).LoEdge(k, iz_)
-                                          : Geom(iLev).CellCenter(k, iz_))
-                              : 0.0;
-
-          for (int j = lo.y; j <= hi.y; ++j) {
-            const Real y0 = saveNode ? Geom(iLev).LoEdge(j, iy_)
-                                     : Geom(iLev).CellCenter(j, iy_);
-
-            for (int i = lo.x; i <= hi.x; ++i) {
-              const Real x0 = saveNode ? Geom(iLev).LoEdge(i, ix_)
-                                       : Geom(iLev).CellCenter(i, ix_);
-
-              cellArr(i, j, k, ix_) = x0;
-              cellArr(i, j, k, iy_) = y0;
-              cellArr(i, j, k, iz_) = z0;
-            }
-          }
-        }
+        const auto cellArr = xyz[mfi].array();
+        parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          cellArr(i, j, k, ix_) = ploArr[ix_] + (i + shift) * dxArr[ix_];
+          cellArr(i, j, k, iy_) = ploArr[iy_] + (j + shift) * dxArr[iy_];
+          cellArr(i, j, k, iz_) =
+              (nDim > 2) ? (ploArr[iz_] + (k + shift) * dxArr[iz_]) : Real(0.0);
+        });
       }
       iStart += 3;
       varNames.push_back("X");
@@ -1804,43 +1790,63 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
         MultiFab uy(plasma, make_alias, iMy_, 1);
         MultiFab uz(plasma, make_alias, iMz_, 1);
 
-        for (MFIter mfi(plasma); mfi.isValid(); ++mfi) {
+        const bool hasBody = use_body();
+        for (MFIter mfi(plasma, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
           // Convert momentum to velocity;
           const Box& box = mfi.validbox();
-          const Array4<Real>& plasmaArr = plasma[mfi].array();
-          const Array4<Real>& uxArr = ux[mfi].array();
-          const Array4<Real>& uyArr = uy[mfi].array();
-          const Array4<Real>& uzArr = uz[mfi].array();
-
-          const auto lo = lbound(box);
-          const auto hi = ubound(box);
-
+          const Array4<Real> plasmaArr = plasma[mfi].array();
+          const Array4<Real> uxArr = ux[mfi].array();
+          const Array4<Real> uyArr = uy[mfi].array();
+          const Array4<Real> uzArr = uz[mfi].array();
           // There is no plasma inside the inner body (see #BODY), so the
           // zero-density diagnostic below must not fire there.
-          const Array4<int const>& statusArr = node_status(iLev)[mfi].array();
+          const Array4<int const> statusArr =
+              node_status(iLev)[mfi].const_array();
 
-          for (int k = lo.z; k <= hi.z; ++k)
-            for (int j = lo.y; j <= hi.y; ++j)
-              for (int i = lo.x; i <= hi.x; ++i) {
-                if (use_body() && bit::is_body(statusArr(i, j, k)))
-                  continue;
-
-                const Real rho = plasmaArr(i, j, k, iRho_);
-                if (rho > 0) {
-                  uxArr(i, j, k) = plasmaArr(i, j, k, iUx_) / rho;
-                  uyArr(i, j, k) = plasmaArr(i, j, k, iUy_) / rho;
-                  uzArr(i, j, k) = plasmaArr(i, j, k, iUz_) / rho;
-                } else {
+          parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+            if (hasBody && bit::is_body(statusArr(i, j, k)))
+              return;
+            const Real r = plasmaArr(i, j, k, iRho_);
+            if (r > 0) {
+              uxArr(i, j, k) = plasmaArr(i, j, k, iUx_) / r;
+              uyArr(i, j, k) = plasmaArr(i, j, k, iUy_) / r;
+              uzArr(i, j, k) = plasmaArr(i, j, k, iUz_) / r;
+            }
+          });
+        }
 #ifdef _PC_COMPONENT_
-                  isDensityZero = true;
+        {
+          const auto pArrays = plasma.const_arrays();
+          const auto stArrays = node_status(iLev).const_arrays();
+          const int foundZero = ParReduce(
+              TypeList<ReduceOpMax>{}, TypeList<int>{}, plasma, IntVect(0),
+              [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+                  noexcept -> GpuTuple<int> {
+                    if (hasBody && bit::is_body(stArrays[nb](i, j, k)))
+                      return { 0 };
+                    return { pArrays[nb](i, j, k, iRho_) > 0 ? 0 : 1 };
+                  });
+          if (foundZero) {
+            isDensityZero = true;
+            HostFabCache zeroCache;
+            for (MFIter mfi(plasma); mfi.isValid(); ++mfi) {
+              const Box& box = mfi.validbox();
+              const auto pArr = zeroCache.array(plasma, mfi);
+              const auto stArr = zeroCache.array(node_status(iLev), mfi);
+              amrex::LoopOnCpu(box, [&](int i, int j, int k) {
+                if (hasBody && bit::is_body(stArr(i, j, k)))
+                  return;
+                if (pArr(i, j, k, iRho_) <= 0) {
                   zeroLev = iLev;
                   zeroI = i;
                   zeroJ = j;
                   zeroK = k;
-#endif
                 }
-              }
+              });
+            }
+          }
         }
+#endif
 
         MultiFab pl(plasma, make_alias, iRho_, nMoments);
         if (saveNode) {
@@ -1889,18 +1895,16 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
       const Real peMinOut = peMin;
       const Real rhoMinOut = rhoMinOhm;
       if (useLe2009Pe) {
+        ioCache.clear();
         for (MFIter mfi(out[iLev]); mfi.isValid(); ++mfi) {
           const Box& box = mfi.validbox();
-          const Array4<Real>& outArr = out[iLev][mfi].array();
-          const auto lo = lbound(box);
-          const auto hi = ubound(box);
-          for (int k = lo.z; k <= hi.z; ++k)
-            for (int j = lo.y; j <= hi.y; ++j)
-              for (int i = lo.x; i <= hi.x; ++i) {
+          host_fill_fab(
+              out[iLev], mfi, box,
+              [&](MFIter&, int i, int j, int k, const Array4<Real>& outArr) {
                 Real pe = 0.0, pPar = 0.0, pPerp = 0.0, ne = 0.0;
                 eval_le2009_cell_pressures(iLev, mfi,
                                            IntVect{ AMREX_D_DECL(i, j, k) }, pe,
-                                           pPar, pPerp, &ne);
+                                           pPar, pPerp, &ne, &ioCache);
                 const Real neSafe = amrex::max(ne, rhoMinOut);
                 outArr(i, j, k, iStart) = pe;
                 outArr(i, j, k, iStart + 1) = pe / neSafe;
@@ -1908,7 +1912,7 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
                 outArr(i, j, k, iStart + 3) = pPerp;
                 outArr(i, j, k, iStart + 4) = pPar / neSafe;
                 outArr(i, j, k, iStart + 5) = pPerp / neSafe;
-              }
+              });
         }
         iStart += 6;
         varNames.push_back("Pe");
