@@ -1180,6 +1180,17 @@ public:
     return r2 <= bv.bodyRadius * bv.bodyRadius;
   }
 
+  struct AmbipolarCond {
+    amrex::Real qBase;
+    amrex::Real threshold;
+    bool isElectron;
+    AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool operator()(
+        amrex::Real newInc) const noexcept {
+      return isElectron ? ((qBase + newInc) >= threshold)
+                        : ((qBase + newInc) < threshold);
+    }
+  };
+
   AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static bool
   reflect_or_delete_particle_device(
       ParticleType& p, amrex::Array4<int const> const& status,
@@ -1215,18 +1226,14 @@ public:
           const bool isElectron = (bv.charge < 0.0);
           bool doAbsorb = false;
           if (isInsideBox && bodyQNet && bodyQNetInc) {
-            const amrex::Real netQ = bodyQNet(idx) + bodyQNetInc(idx);
-            if (isElectron) {
-              if (netQ >= amrex::Real(0.5) * absQ) {
-                deposit_add(&bodyQNetInc(idx), -absQ);
-                doAbsorb = true;
-              }
-            } else {
-              if (netQ < absQ) {
-                deposit_add(&bodyQNetInc(idx), absQ);
-                doAbsorb = true;
-              }
-            }
+            const amrex::Real qBase = bodyQNet(idx);
+            const amrex::Real delta = isElectron ? -absQ : absQ;
+            const amrex::Real threshold = isElectron
+                                              ? (amrex::Real(-0.5) * absQ)
+                                              : (amrex::Real(2.0) * absQ);
+            doAbsorb = amrex::Gpu::Atomic::If(
+                &bodyQNetInc(idx), delta, amrex::Plus<amrex::Real>(),
+                AmbipolarCond{ qBase, threshold, isElectron });
           }
           if (doAbsorb) {
             if (tallyDev) {

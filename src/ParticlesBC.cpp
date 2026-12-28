@@ -93,13 +93,18 @@ void Particles<NStructReal, NStructInt>::inject_particles_at_boundary() {
   // interp_from_coarse_to_fine_for_domain_edge() in order from coarest level to
   // finest level.
   int iLev = 0;
-  if (Geom(iLev).isAllPeriodic())
+  if (Geom(iLev).isAllPeriodic() &&
+      this->ParticleBoxArray(iLev).numPts() == Geom(iLev).Domain().numPts())
     return;
 
-  HostFabCache statusCache;
-  std::optional<HostStaging<FArrayBox> > nodeFluidHost;
+  // Pass 1: collect boundary cells needing injection before constructing any
+  // HostStaging guards, avoiding nested MFIter assertions on GPU and skipping
+  // host staging entirely when no box has active ghost cells.
+  Vector<Vector<IntVect> > boxActiveCells;
+  bool anyActive = false;
 
   for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
+    HostFabCache statusCache;
     const auto status = statusCache.array(cell_status(iLev), mfi);
     const Box& bx = mfi.validbox();
     const IntVect bxLo = bx.smallEnd();
@@ -136,27 +141,46 @@ void Particles<NStructReal, NStructInt>::inject_particles_at_boundary() {
             activeCells.push_back(ijk);
         }
 
+    if (!activeCells.empty())
+      anyActive = true;
+    boxActiveCells.push_back(std::move(activeCells));
+  }
+
+  if (!anyActive)
+    return;
+
+  // Stage host-read MultiFabs outside any active MFIter.
+  std::optional<HostStaging<FArrayBox> > nodeFluidHost;
+  if (fi && fi->has_node_fluid(iLev))
+    nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
+
+  std::optional<HostStaging<IArrayBox> > targetPPCHost;
+  if (isTargetPPCDefined && !isFake2D && !target_PPC(iLev).empty())
+    targetPPCHost.emplace(const_cast<amrex::iMultiFab&>(target_PPC(iLev)),
+                          false);
+
+  // Seed ghost cell from prescribed #INFLOW state if defined, else fall
+  // back to the fluid interface.
+  Vel inflowVel;
+  if (fi->get_inflow_defined()) {
+    const auto* iv = fi->get_inflow_vel(speciesID);
+    if (iv) {
+      inflowVel.tag = speciesID; // enable the userState override path
+      inflowVel.nDens = iv->nDens;
+      inflowVel.vth = iv->vth;
+      inflowVel.vx = iv->ux;
+      inflowVel.vy = iv->uy;
+      inflowVel.vz = iv->uz;
+    }
+  }
+
+  // Pass 2: generate and upload particles for boxes with active ghost cells.
+  int iBox = 0;
+  for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi, ++iBox) {
+    const auto& activeCells = boxActiveCells[iBox];
     const int nActive = static_cast<int>(activeCells.size());
     if (nActive == 0)
       continue;
-
-    if (!nodeFluidHost && fi && fi->has_node_fluid(iLev))
-      nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
-
-    // Seed ghost cell from prescribed #INFLOW state if defined, else fall
-    // back to the fluid interface.
-    Vel inflowVel;
-    if (fi->get_inflow_defined()) {
-      const auto* iv = fi->get_inflow_vel(speciesID);
-      if (iv) {
-        inflowVel.tag = speciesID; // enable the userState override path
-        inflowVel.nDens = iv->nDens;
-        inflowVel.vth = iv->vth;
-        inflowVel.vx = iv->ux;
-        inflowVel.vy = iv->uy;
-        inflowVel.vz = iv->uz;
-      }
-    }
 
     Vector<Vector<ParticleType> > cellParticles(nActive);
     parallel_for_host_items(
