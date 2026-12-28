@@ -154,7 +154,6 @@ void Pic::find_output_list(const PlotWriter& writerIn, long int& nPointAllProc,
   // is written by the box that would own it if the domain were not periodic.
   const bool isStructured = writerIn.get_plotDx() >= 0;
   const int activeDim = get_dim();
-  ioCache.clear();
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (iLevSave >= 0 && iLevSave != iLev) {
@@ -166,8 +165,9 @@ void Pic::find_output_list(const PlotWriter& writerIn, long int& nPointAllProc,
     for (MFIter mfi(nodeE[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
 
-      const auto typeArr = ioCache.array(node_status(iLev), mfi);
-      const auto cellArr = ioCache.array(cell_status(iLev), mfi);
+      HostFabCache statusCache;
+      const auto typeArr = statusCache.array(node_status(iLev), mfi);
+      const auto cellArr = statusCache.array(cell_status(iLev), mfi);
       const Box cellBox = convert(box, { AMREX_D_DECL(0, 0, 0) });
 
       auto lo = box.loVect3d();
@@ -385,9 +385,11 @@ void Pic::get_field_var(const VectorPointList& pointList_II,
         }
       }
 
+      ioCache.clear();
       iBlockCount++;
     }
   }
+  ioCache.clear();
 }
 
 //==========================================================
@@ -1826,17 +1828,17 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
                       return { 0 };
                     return { pArrays[nb](i, j, k, iRho_) > 0 ? 0 : 1 };
                   });
-          if (foundZero) {
+          if (foundZero > 0) {
             isDensityZero = true;
-            HostFabCache zeroCache;
             for (MFIter mfi(plasma); mfi.isValid(); ++mfi) {
               const Box& box = mfi.validbox();
+              HostFabCache zeroCache;
               const auto pArr = zeroCache.array(plasma, mfi);
               const auto stArr = zeroCache.array(node_status(iLev), mfi);
               amrex::LoopOnCpu(box, [&](int i, int j, int k) {
                 if (hasBody && bit::is_body(stArr(i, j, k)))
                   return;
-                if (pArr(i, j, k, iRho_) <= 0) {
+                if (!(pArr(i, j, k, iRho_) > 0)) {
                   zeroLev = iLev;
                   zeroI = i;
                   zeroJ = j;
@@ -1895,16 +1897,16 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
       const Real peMinOut = peMin;
       const Real rhoMinOut = rhoMinOhm;
       if (useLe2009Pe) {
-        ioCache.clear();
         for (MFIter mfi(out[iLev]); mfi.isValid(); ++mfi) {
           const Box& box = mfi.validbox();
+          HostFabCache leCache;
           host_fill_fab(
               out[iLev], mfi, box,
               [&](MFIter&, int i, int j, int k, const Array4<Real>& outArr) {
                 Real pe = 0.0, pPar = 0.0, pPerp = 0.0, ne = 0.0;
                 eval_le2009_cell_pressures(iLev, mfi,
                                            IntVect{ AMREX_D_DECL(i, j, k) }, pe,
-                                           pPar, pPerp, &ne, &ioCache);
+                                           pPar, pPerp, &ne, &leCache);
                 const Real neSafe = amrex::max(ne, rhoMinOut);
                 outArr(i, j, k, iStart) = pe;
                 outArr(i, j, k, iStart + 1) = pe / neSafe;
