@@ -1004,7 +1004,7 @@ The heat flux, beams and all other properties beyond the pressure tensor are los
 
 \subsubsection{After a change}
 
-The code finds the new edge of the region and the nodes with the additional diffusivity. The mass that is owed to the particles at a face (step 5 of Section~\ref{sec:pic_region}) is set to zero where the face is no longer an edge, because the weights of the particles contain it already. The old charge density in the correction of Gauss's law is calculated again. With several processes, the load is balanced if the number of PIC cells on the busiest process, relative to the mean, is more than 20\% larger than after the last balance.
+The code finds the new edge of the region and the nodes with the additional diffusivity. The mass that is owed to the particles at a face (step 5 of Section~\ref{sec:pic_region}) is set to zero where the face is no longer an edge, because the weights of the particles contain it already. The old charge density in the correction of Gauss's law is calculated again. With several processes, the load is balanced if the number of PIC cells on the busiest process, relative to the mean, is more than 20\% larger than after the last balance. In addition, the first PIC cells of a run are found before its first step, and the boxes move to their processes before these cells get particles. Otherwise a few processes would create the particles of all others.
 
 \subsubsection{Choice of the parameters}
 

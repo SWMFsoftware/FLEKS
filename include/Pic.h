@@ -1353,6 +1353,9 @@ public:
   // Change the region at the start of a step and convert the cells that enter
   // or leave it.
   void update_pic_region();
+  // Before the first change of the region: ask for a load balance that spreads
+  // the cells that will get particles.
+  void plan_pic_region();
   amrex::Vector<int> find_pic_triggers();
   amrex::Real region_imbalance() const;
   // The PIC region has changed so much that the boxes should move to other

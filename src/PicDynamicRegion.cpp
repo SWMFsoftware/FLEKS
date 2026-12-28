@@ -246,6 +246,23 @@ Real Pic::region_imbalance() const {
 }
 
 //==========================================================
+// The first check of a run can turn many cells into PIC cells, and a few
+// processes may own them all. Without this they would create the particles of
+// the others, and most of that memory would stay with them after the next load
+// balance.
+void Pic::plan_pic_region() {
+  if (!momentFluid || !grid.pic_region().is_dynamic() ||
+      grid.pic_region().is_checked() || ParallelDescriptor::NProcs() == 1)
+    return;
+  PicRegionMap next = grid.pic_region();
+  Vector<int> isMarked = find_pic_triggers();
+  if (!next.update(tc->get_time(), tc->get_cycle() + 1, isMarked))
+    return;
+  grid.set_next_pic_region(next);
+  needsLoadBalance_ = true;
+}
+
+//==========================================================
 // fill_pic_cells() has set the state of the PIC cells to the moments of their
 // particles.
 void Pic::update_pic_region() {
