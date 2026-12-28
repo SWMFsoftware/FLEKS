@@ -1037,6 +1037,297 @@ public:
     bodyAbsorbMass += d.bodyMass;
   }
 
+  // Compact POD boundary context for device-side particle BCs and tallies.
+  struct ParticleBoundaryView {
+    BoxBC<ParticleBC::Type> bc;
+    bool useBody = false;
+    bool isBodySphere = false;
+    ParticleBC::Type bodyParticleBC = ParticleBC::absorb;
+    int activeDim = 3;
+    amrex::Real bodyCenter[3] = { 0.0, 0.0, 0.0 };
+    amrex::Real bodyRadius = 0.0;
+    amrex::Real mass = 1.0;
+    amrex::Real charge = 1.0;
+    amrex::Real qomSign = 1.0;
+    bool isPeriodic0[3] = { false, false, false };
+    amrex::Real probLo0[3] = { 0.0, 0.0, 0.0 };
+    amrex::Real probHi0[3] = { 0.0, 0.0, 0.0 };
+  };
+
+  static constexpr int kDeviceTallySize = 28; // 0..26 tallies, 27 superluminal
+
+  ParticleBoundaryView make_boundary_view() const {
+    ParticleBoundaryView bv;
+    bv.bc = bc;
+    bv.mass = mass;
+    bv.charge = charge;
+    bv.qomSign = qomSign;
+    if (grid != nullptr && grid->use_body()) {
+      bv.useBody = true;
+      bv.isBodySphere = grid->is_body_sphere();
+      bv.bodyParticleBC = grid->bodyParticleBC;
+      bv.activeDim = grid->get_dim();
+      if (bv.isBodySphere) {
+        const amrex::Real* c = grid->get_body_center();
+        for (int d = 0; d < bv.activeDim; ++d)
+          bv.bodyCenter[d] = c[d];
+        bv.bodyRadius = grid->get_body_radius();
+      }
+    }
+    const amrex::Real* lo = Geom(0).ProbLo();
+    const amrex::Real* hi = Geom(0).ProbHi();
+    for (int d = 0; d < nDim; ++d) {
+      bv.isPeriodic0[d] = Geom(0).isPeriodic(d);
+      bv.probLo0[d] = lo[d];
+      bv.probHi0[d] = hi[d];
+    }
+    return bv;
+  }
+
+  void apply_device_tally(const amrex::Real tallyHost[kDeviceTallySize]) {
+    MoveTallyDelta d;
+    for (int f = 0; f < 6; ++f) {
+      d.faceOutMass[f] = tallyHost[f];
+      d.absorbCount[f] = tallyHost[6 + f];
+      d.absorbCharge[f] = tallyHost[12 + f];
+      d.absorbMass[f] = tallyHost[18 + f];
+      if (d.faceOutMass[f] != 0 || d.absorbCount[f] != 0 ||
+          d.absorbCharge[f] != 0 || d.absorbMass[f] != 0)
+        d.active = true;
+    }
+    d.bodyCount = tallyHost[24];
+    d.bodyCharge = tallyHost[25];
+    d.bodyMass = tallyHost[26];
+    if (d.bodyCount != 0 || d.bodyCharge != 0 || d.bodyMass != 0)
+      d.active = true;
+    apply_move_tally_delta(d);
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static bool is_inside_valid_box_dev(
+      const ParticleType& p, const ActiveRegionBox& ab) {
+    return AMREX_D_TERM(p.pos(0) >= ab.lo[0] && p.pos(0) < ab.hi[0],
+                        &&p.pos(1) >= ab.lo[1] && p.pos(1) < ab.hi[1],
+                        &&p.pos(2) >= ab.lo[2] && p.pos(2) < ab.hi[2]);
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void locate_particle_cell_dev(
+      const ParticleType& p, const ActiveRegionBox& ab,
+      amrex::Array4<int const> const& status, bool& isInside,
+      amrex::IntVect& idx, int& mask) {
+    for (int d = 0; d < nDim; ++d) {
+      const amrex::Real dShift = (p.pos(d) - ab.plo[d]) * ab.invDx[d];
+      idx[d] = fastfloor(dShift);
+      if (idx[d] > ab.hiIdx[d] || idx[d] < ab.loIdx[d]) {
+        isInside = false;
+        mask = 0;
+        return;
+      }
+    }
+    isInside = true;
+    mask = status(idx);
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static amrex::Real
+  calc_particle_mu_dev(amrex::Real up, amrex::Real vp, amrex::Real wp,
+                       const amrex::Real (&bIn)[nDim3]) {
+    amrex::Real u[nDim3] = { up, vp, wp };
+    amrex::Real b[nDim3] = { bIn[0], bIn[1], bIn[2] };
+    amrex::Real mu = 0;
+    for (int i = 0; i < nDim; ++i)
+      mu += u[i] * b[i];
+    const amrex::Real bNorm = l2_norm(b, nDim3);
+    const amrex::Real uNorm = l2_norm(u, nDim3);
+    const amrex::Real invB = bNorm > 1e-99 ? 1.0 / bNorm : 0.0;
+    const amrex::Real invU = uNorm > 1e-99 ? 1.0 / uNorm : 0.0;
+    return mu * invB * invU;
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static void reflect_sphere_body_dev(
+      ParticleType& p, const ParticleBoundaryView& bv, int iup) {
+    amrex::Real dr[3] = { 0.0, 0.0, 0.0 };
+    amrex::Real r2 = 0.0;
+    for (int d = 0; d < bv.activeDim; ++d) {
+      dr[d] = p.pos(d) - bv.bodyCenter[d];
+      r2 += dr[d] * dr[d];
+    }
+    const amrex::Real r = std::sqrt(r2);
+    if (r <= 0.0)
+      return;
+    const amrex::Real invR = amrex::Real(1.0) / r;
+    amrex::Real n[3] = { 0.0, 0.0, 0.0 };
+    for (int d = 0; d < bv.activeDim; ++d)
+      n[d] = dr[d] * invR;
+    const amrex::Real rNew = amrex::Real(2.0) * bv.bodyRadius - r;
+    for (int d = 0; d < bv.activeDim; ++d)
+      p.pos(d) = bv.bodyCenter[d] + rNew * n[d];
+    amrex::Real vn = 0.0;
+    for (int d = 0; d < bv.activeDim; ++d)
+      vn += p.rdata(iup + d) * n[d];
+    if (vn < 0.0) {
+      for (int d = 0; d < bv.activeDim; ++d)
+        p.rdata(iup + d) -= amrex::Real(2.0) * vn * n[d];
+    }
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static bool
+  is_inside_sphere_body_dev(const ParticleType& p,
+                            const ParticleBoundaryView& bv) {
+    amrex::Real r2 = 0.0;
+    for (int d = 0; d < bv.activeDim; ++d) {
+      const amrex::Real dr = p.pos(d) - bv.bodyCenter[d];
+      r2 += dr * dr;
+    }
+    return r2 <= bv.bodyRadius * bv.bodyRadius;
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE static bool
+  reflect_or_delete_particle_device(
+      ParticleType& p, amrex::Array4<int const> const& status,
+      const ActiveRegionBox& ab, const ParticleBoundaryView& bv,
+      amrex::Array4<amrex::Real const> const& bodyQNet,
+      amrex::Array4<amrex::Real> const& bodyQNetInc, amrex::Real* tallyDev,
+      int iup, int iqp) {
+    if (!bv.useBody && is_inside_valid_box_dev(p, ab))
+      return false;
+
+    bool isInsideBox = false;
+    int cellMask = 0;
+    bool isLocateValid = false;
+
+    if (bv.useBody) {
+      if (bv.bodyParticleBC == ParticleBC::reflect) {
+        if (bv.isBodySphere && is_inside_sphere_body_dev(p, bv))
+          reflect_sphere_body_dev(p, bv, iup);
+      } else if (bv.bodyParticleBC == ParticleBC::ambipolar) {
+        if (bv.isBodySphere && is_inside_sphere_body_dev(p, bv)) {
+          if (bv.charge == 0.0) {
+            if (tallyDev) {
+              deposit_add(&tallyDev[24], amrex::Real(1.0));
+              deposit_add(&tallyDev[25], bv.qomSign * p.rdata(iqp) * bv.charge);
+              deposit_add(&tallyDev[26], bv.qomSign * p.rdata(iqp) * bv.mass);
+            }
+            return true;
+          }
+          amrex::IntVect idx;
+          locate_particle_cell_dev(p, ab, status, isInsideBox, idx, cellMask);
+          isLocateValid = true;
+          const amrex::Real absQ = std::abs(p.rdata(iqp) * bv.charge);
+          const bool isElectron = (bv.charge < 0.0);
+          bool doAbsorb = false;
+          if (isInsideBox && bodyQNet && bodyQNetInc) {
+            const amrex::Real netQ = bodyQNet(idx) + bodyQNetInc(idx);
+            if (isElectron) {
+              if (netQ >= amrex::Real(0.5) * absQ) {
+                deposit_add(&bodyQNetInc(idx), -absQ);
+                doAbsorb = true;
+              }
+            } else {
+              if (netQ < absQ) {
+                deposit_add(&bodyQNetInc(idx), absQ);
+                doAbsorb = true;
+              }
+            }
+          }
+          if (doAbsorb) {
+            if (tallyDev) {
+              deposit_add(&tallyDev[24], amrex::Real(1.0));
+              deposit_add(&tallyDev[25], bv.qomSign * p.rdata(iqp) * bv.charge);
+              deposit_add(&tallyDev[26], bv.qomSign * p.rdata(iqp) * bv.mass);
+            }
+            return true;
+          }
+          reflect_sphere_body_dev(p, bv, iup);
+          isLocateValid = false;
+        }
+      } else {
+        amrex::IntVect idx;
+        locate_particle_cell_dev(p, ab, status, isInsideBox, idx, cellMask);
+        isLocateValid = true;
+        if (isInsideBox && bit::is_body(cellMask)) {
+          if (tallyDev) {
+            deposit_add(&tallyDev[24], amrex::Real(1.0));
+            deposit_add(&tallyDev[25], bv.qomSign * p.rdata(iqp) * bv.charge);
+            deposit_add(&tallyDev[26], bv.qomSign * p.rdata(iqp) * bv.mass);
+          }
+          return true;
+        }
+      }
+    }
+
+    for (int d = 0; d < nDim; ++d) {
+      const int bcLo = bv.bc.lo[d];
+      const int bcHi = bv.bc.hi[d];
+      if ((bcLo == ParticleBC::absorb || bcLo == ParticleBC::inflow) &&
+          p.pos(d) < ab.plo[d]) {
+        if (tallyDev) {
+          const int f = 2 * d;
+          const amrex::Real w = p.rdata(iqp);
+          const amrex::Real dm = bv.qomSign * w * bv.mass;
+          deposit_add(&tallyDev[f], dm);
+          deposit_add(&tallyDev[6 + f], amrex::Real(1.0));
+          deposit_add(&tallyDev[12 + f], bv.qomSign * w * bv.charge);
+          deposit_add(&tallyDev[18 + f], dm);
+        }
+        return true;
+      }
+      if ((bcHi == ParticleBC::absorb || bcHi == ParticleBC::inflow) &&
+          p.pos(d) > ab.phi[d]) {
+        if (tallyDev) {
+          const int f = 2 * d + 1;
+          const amrex::Real w = p.rdata(iqp);
+          const amrex::Real dm = bv.qomSign * w * bv.mass;
+          deposit_add(&tallyDev[f], dm);
+          deposit_add(&tallyDev[6 + f], amrex::Real(1.0));
+          deposit_add(&tallyDev[12 + f], bv.qomSign * w * bv.charge);
+          deposit_add(&tallyDev[18 + f], dm);
+        }
+        return true;
+      }
+      if (bcLo == ParticleBC::reflect && p.pos(d) < ab.plo[d]) {
+        p.pos(d) = amrex::Real(2.0) * ab.plo[d] - p.pos(d);
+        p.rdata(iup + d) = -p.rdata(iup + d);
+        isLocateValid = false;
+      } else if (bcHi == ParticleBC::reflect && p.pos(d) > ab.phi[d]) {
+        p.pos(d) = amrex::Real(2.0) * ab.phi[d] - p.pos(d);
+        p.rdata(iup + d) = -p.rdata(iup + d);
+        isLocateValid = false;
+      }
+    }
+
+    bool isOut = false;
+    if (!isLocateValid) {
+      amrex::IntVect idx;
+      locate_particle_cell_dev(p, ab, status, isInsideBox, idx, cellMask);
+    }
+    if (isInsideBox) {
+      isOut = bit::is_domain_boundary(cellMask);
+    } else {
+      for (int d = 0; d < nDim; ++d) {
+        if (!bv.isPeriodic0[d] &&
+            (p.pos(d) < bv.probLo0[d] || p.pos(d) > bv.probHi0[d])) {
+          isOut = true;
+          break;
+        }
+      }
+    }
+    if (isOut && tallyDev) {
+      for (int d = 0; d < nDim; ++d) {
+        if (bv.isPeriodic0[d])
+          continue;
+        if (p.pos(d) < bv.probLo0[d]) {
+          deposit_add(&tallyDev[2 * d], bv.qomSign * p.rdata(iqp) * bv.mass);
+          break;
+        }
+        if (p.pos(d) > bv.probHi0[d]) {
+          deposit_add(&tallyDev[2 * d + 1],
+                      bv.qomSign * p.rdata(iqp) * bv.mass);
+          break;
+        }
+      }
+    }
+    return isOut;
+  }
+
   // Returns true if a pushed particle should be deleted.  `absorb` removes and
   // tallies; `reflect` mirrors; `ambipolar` gates absorption by local cell
   // charge. Only acts at iLev == 0.
@@ -1593,6 +1884,51 @@ public:
         const LevelGeomBox lb = make_level_geom_box(iLev);
         const amrex::BoxArray& ba = this->ParticleBoxArray(iLev);
         const bool emptyStatus = cell_status(iLev).empty();
+
+        if constexpr (fleksUseGpu) {
+          const ParticleBoundaryView bv = make_boundary_view();
+          for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid();
+               ++pti) {
+            const int np = static_cast<int>(pti.numParticles());
+            if (np == 0)
+              continue;
+            ParticleType* const pData = pti.GetArrayOfStructs()().data();
+            if (emptyStatus) {
+              amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(int ip)
+                                         noexcept { pData[ip].id() = -1; });
+            } else {
+              const amrex::Box& bx = cell_status(iLev)[pti.index()].box();
+              const ActiveRegionBox ab =
+                  make_active_region_box(lb, ba[pti.index()], bx);
+              const amrex::Array4<int const> status =
+                  cell_status(iLev)[pti.index()].const_array();
+              amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(int ip) noexcept {
+                ParticleType& p = pData[ip];
+                if (is_inside_valid_box_dev(p, ab))
+                  return;
+                bool isInside = false;
+                amrex::IntVect idx;
+                int mask = 0;
+                locate_particle_cell_dev(p, ab, status, isInside, idx, mask);
+                bool isOut = false;
+                if (isInside) {
+                  isOut = bit::is_domain_boundary(mask);
+                } else {
+                  for (int d = 0; d < nDim; ++d) {
+                    if (!bv.isPeriodic0[d] && (p.pos(d) < bv.probLo0[d] ||
+                                               p.pos(d) > bv.probHi0[d])) {
+                      isOut = true;
+                      break;
+                    }
+                  }
+                }
+                if (isOut)
+                  p.id() = -1;
+              });
+            }
+          }
+          continue;
+        }
 
         parallel_for_cell_tiles(*this, iLev, [&](const auto& item, int) {
           AoS& particles = item.ptile->GetArrayOfStructs();

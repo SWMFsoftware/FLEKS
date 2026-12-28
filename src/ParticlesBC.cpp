@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <optional>
 
 #include <AMReX_ParReduce.H>
 
@@ -92,9 +93,14 @@ void Particles<NStructReal, NStructInt>::inject_particles_at_boundary() {
   // interp_from_coarse_to_fine_for_domain_edge() in order from coarest level to
   // finest level.
   int iLev = 0;
+  if (Geom(iLev).isAllPeriodic())
+    return;
+
+  HostFabCache statusCache;
+  std::optional<HostStaging<FArrayBox> > nodeFluidHost;
 
   for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
-    const auto& status = cell_status(iLev)[mfi].array();
+    const auto status = statusCache.array(cell_status(iLev), mfi);
     const Box& bx = mfi.validbox();
     const IntVect bxLo = bx.smallEnd();
     const IntVect bxHi = bx.bigEnd();
@@ -134,6 +140,9 @@ void Particles<NStructReal, NStructInt>::inject_particles_at_boundary() {
     if (nActive == 0)
       continue;
 
+    if (!nodeFluidHost && fi && fi->has_node_fluid(iLev))
+      nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
+
     // Seed ghost cell from prescribed #INFLOW state if defined, else fall
     // back to the fluid interface.
     Vel inflowVel;
@@ -157,6 +166,30 @@ void Particles<NStructReal, NStructInt>::inject_particles_at_boundary() {
                              inflowVel, -1, 1.0, &cellParticles[idx]);
         },
         true);
+
+    if constexpr (fleksUseGpu) {
+      amrex::Gpu::PinnedVector<ParticleType> boxBuf;
+      std::size_t totalNew = 0;
+      for (int idx = 0; idx < nActive; ++idx)
+        totalNew += cellParticles[idx].size();
+      if (totalNew > 0) {
+        boxBuf.reserve(totalNew);
+        for (int idx = 0; idx < nActive; ++idx) {
+          for (auto& p : cellParticles[idx]) {
+            set_ids(p);
+            boxBuf.push_back(p);
+          }
+        }
+        auto& tile = get_particle_tile(iLev, mfi);
+        const std::size_t oldN = tile.numParticles();
+        tile.resize(oldN + totalNew);
+        amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, boxBuf.begin(),
+                              boxBuf.end(),
+                              tile.GetArrayOfStructs().begin() + oldN);
+        amrex::Gpu::streamSynchronize();
+      }
+      continue;
+    }
 
     for (int idx = 0; idx < nActive; ++idx) {
       if (cellParticles[idx].empty())
@@ -320,6 +353,11 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                 (bc.hi[iDim] == ParticleBC::inflow);
   if (!hasInflow)
     return;
+
+  if (fleksUseGpu) {
+    Abort("GPU particle inflow face injection is not ported yet (planned for "
+          "Branch 5).");
+  }
 
   const int iLev = 0;
   const bool useTargetPPC =
@@ -827,6 +865,11 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
         (bc.lo[iDim] == ParticleBC::open) || (bc.hi[iDim] == ParticleBC::open);
   if (!hasOpen)
     return;
+
+  if (fleksUseGpu) {
+    Abort("GPU particle open face injection is not ported yet (planned for "
+          "Branch 5).");
+  }
 
   const int nppc = product(nPartPerCell);
   const Real m = get_mass();
