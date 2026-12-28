@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <optional>
 
 #include <AMReX_ParReduce.H>
 
@@ -461,11 +462,23 @@ void Particles<NStructReal, NStructInt>::add_particles_domain(bool fillAll) {
   // cells (if any) are seeded.
   const int nLev = fillAll ? n_lev() : 1;
   for (int iLev = 0; iLev < nLev; iLev++) {
+    std::optional<HostStaging<FArrayBox> > nodeFluidHost;
+    std::optional<HostStaging<IArrayBox> > targetPPCHost;
+    if (fi && fi->has_node_fluid(iLev))
+      nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
+    if (isTargetPPCDefined && !isFake2D && targetPPCSource != nullptr &&
+        iLev < static_cast<int>(targetPPCSource->size()) &&
+        !(*targetPPCSource)[iLev].empty()) {
+      targetPPCHost.emplace(const_cast<iMultiFab&>((*targetPPCSource)[iLev]),
+                            false);
+    }
+    HostFabCache statusCache;
+
     for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
       const Box& vbx = mfi.validbox();
       const auto lo = lbound(vbx);
       const auto hi = ubound(vbx);
-      const auto& status = cell_status(iLev)[mfi].const_array();
+      const auto status = statusCache.array(cell_status(iLev), mfi);
 
       Vector<IntVect> activeCells;
       activeCells.reserve(vbx.numPts());
@@ -491,6 +504,30 @@ void Particles<NStructReal, NStructInt>::add_particles_domain(bool fillAll) {
                                Vel(), -1, 1.0, &cellParticles[idx]);
           },
           true);
+
+      if constexpr (fleksUseGpu) {
+        std::size_t totalNew = 0;
+        for (int idx = 0; idx < nActive; ++idx)
+          totalNew += cellParticles[idx].size();
+        if (totalNew > 0) {
+          amrex::Gpu::PinnedVector<ParticleType> boxBuf;
+          boxBuf.reserve(totalNew);
+          for (int idx = 0; idx < nActive; ++idx) {
+            for (auto& p : cellParticles[idx]) {
+              set_ids(p);
+              boxBuf.push_back(p);
+            }
+          }
+          auto& tile = get_particle_tile(iLev, mfi);
+          const std::size_t oldN = tile.numParticles();
+          tile.resize(oldN + totalNew);
+          amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, boxBuf.begin(),
+                                boxBuf.end(),
+                                tile.GetArrayOfStructs().begin() + oldN);
+          amrex::Gpu::streamSynchronize();
+        }
+        continue;
+      }
 
       for (int idx = 0; idx < nActive; ++idx) {
         if (cellParticles[idx].empty())

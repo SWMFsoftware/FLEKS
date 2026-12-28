@@ -196,9 +196,10 @@ void WaveIC::set_fields(PicICFields& fields) const {
     // Guide field Bx0 already deposited by fill_E_B_fields().
     amrex::Real Bx0 = 1.0;
     if (guideField_) {
+      HostFabCache bCache;
       MFIter mfi(fields.node_B(iLev));
       if (mfi.isValid()) {
-        const Array4<Real const>& a = fields.node_B(iLev).array(mfi);
+        const auto a = bCache.array(fields.node_B(iLev), mfi);
         const Box& b = mfi.validbox();
         const IntVect mid = (b.smallEnd() + b.bigEnd()) / 2;
         Bx0 = a(mid, ix_);
