@@ -18,6 +18,7 @@
 #include <AMReX_VisMF.H>
 
 #include "Constants.h"
+#include "GpuBackend.h"
 #include "Grid.h"
 #include "GridAccess.h"
 #include "GridUtility.h"
@@ -200,6 +201,206 @@ public:
   }
   amrex::Real get_shock_pe_l_si() const { return shockPeL; }
   amrex::Real get_shock_pe_r_si() const { return shockPeR; }
+};
+
+// Compact POD view of FluidInterface field arrays and Ohm's law parameters for
+// device-side boundary evaluation.
+struct FluidFieldView {
+  static constexpr int kOhmUe = 1, kOhmUi = 2, kOhmUMHD = 3;
+
+  amrex::Array4<amrex::Real const> nodeArr;
+  amrex::Array4<amrex::Real const> centerBArr;
+
+  bool hasNodeFluid = false;
+  bool hasCenterB = false;
+  bool initFromSWMF = false;
+  bool useHybridPIC = false;
+  bool useElectronFluid = true;
+  bool useMultiFluid = false;
+  bool useMultiSpecies = false;
+  bool useResist = false;
+  int OhmU = kOhmUe;
+  int nS = 0;
+  int nIon = -1;
+  int iBx = -1, iBy = -1, iBz = -1;
+  int iEx = -1, iEy = -1, iEz = -1;
+  int iJx = -1, iJy = -1, iJz = -1;
+  amrex::Real invSumMass = 0.0;
+  amrex::Real etaNO = 0.0;
+
+  KernelArray<int> iRho_I, iUx_I, iUy_I, iUz_I;
+  KernelArray<amrex::Real> MoMi_S, QoQi_S;
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real get_node_B(
+      int i, int j, int k, int iVar) const {
+    const int comp = (iVar == 0) ? iBx : ((iVar == 1) ? iBy : iBz);
+    return nodeArr(i, j, k, comp);
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real get_center_B(
+      int i, int j, int k, int iVar) const {
+    return centerBArr(i, j, k, iVar);
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real get_number_density(
+      int i, int j, int k, int is) const {
+    if (!initFromSWMF && is < iRho_I.size()) {
+      return nodeArr(i, j, k, iRho_I[is]) / MoMi_S[is];
+    }
+    if (useHybridPIC) {
+      const int idx = (useMultiFluid || useMultiSpecies) ? is : 0;
+      if (idx < iRho_I.size() && iRho_I[idx] >= 0) {
+        const amrex::Real rho = nodeArr(i, j, k, iRho_I[idx]);
+        return (is < MoMi_S.size() && MoMi_S[is] > 0.0) ? (rho / MoMi_S[is])
+                                                        : rho;
+      }
+      return 0.0;
+    }
+    if (useElectronFluid) {
+      return nodeArr(i, j, k, iRho_I[is]) / MoMi_S[is];
+    }
+    if (useMultiFluid || useMultiSpecies) {
+      if (is == 0) {
+        amrex::Real numDens = 0.0;
+        for (int iIon = 0; iIon < nIon; ++iIon)
+          numDens += nodeArr(i, j, k, iRho_I[iIon]) / MoMi_S[iIon + 1];
+        return numDens;
+      }
+      return nodeArr(i, j, k, iRho_I[is - 1]) / MoMi_S[is];
+    }
+    return nodeArr(i, j, k, iRho_I[0]) * invSumMass;
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real get_u_comp(
+      int i, int j, int k, int is, const KernelArray<int>& iU_I, int iJ) const {
+    if (!initFromSWMF && useElectronFluid && is < iU_I.size() &&
+        iU_I[is] >= 0) {
+      return nodeArr(i, j, k, iU_I[is]);
+    }
+    if (useHybridPIC) {
+      const int idx = useMultiFluid ? is : 0;
+      return (idx < iU_I.size() && iU_I[idx] >= 0) ? nodeArr(i, j, k, iU_I[idx])
+                                                   : amrex::Real(0.0);
+    }
+    if (useElectronFluid) {
+      return nodeArr(i, j, k, iU_I[is]);
+    }
+    if (useMultiFluid) {
+      if (is == 0) {
+        const amrex::Real jVal = nodeArr(i, j, k, iJ);
+        const amrex::Real ne = get_number_density(i, j, k, 0);
+        amrex::Real u = jVal / (QoQi_S[0] * ne);
+        for (int iIon = 0; iIon < nIon; ++iIon) {
+          const amrex::Real ui =
+              (!initFromSWMF && useElectronFluid && (iIon + 1) < iU_I.size() &&
+               iU_I[iIon + 1] >= 0)
+                  ? nodeArr(i, j, k, iU_I[iIon + 1])
+                  : nodeArr(i, j, k, iU_I[iIon]);
+          const amrex::Real ni = get_number_density(i, j, k, iIon + 1);
+          u += ni * ui / ne;
+        }
+        return u;
+      }
+      return nodeArr(i, j, k, iU_I[is - 1]);
+    }
+    amrex::Real moq = MoMi_S[0] / QoQi_S[0];
+    if (is == 0) {
+      amrex::Real rhoit = 0.0, qit = 0.0;
+      for (int iIon = 0; iIon < nIon; ++iIon) {
+        const amrex::Real numi = get_number_density(i, j, k, iIon + 1);
+        rhoit += numi * MoMi_S[iIon + 1];
+        qit += numi * QoQi_S[iIon + 1];
+      }
+      moq = (qit != 0.0) ? (rhoit / qit) : amrex::Real(0.0);
+    }
+    amrex::Real rhot = 0.0;
+    for (int is0 = 0; is0 < nS; ++is0)
+      rhot += MoMi_S[is0] * get_number_density(i, j, k, is0);
+    amrex::Real u = nodeArr(i, j, k, iU_I[0]);
+    if (rhot != 0.0)
+      u -= moq * nodeArr(i, j, k, iJ) / rhot;
+    return u;
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void get_hybrid_ui(
+      int i, int j, int k, amrex::Real& ux, amrex::Real& uy,
+      amrex::Real& uz) const {
+    if (nS <= 1) {
+      ux = get_u_comp(i, j, k, 0, iUx_I, iJx);
+      uy = get_u_comp(i, j, k, 0, iUy_I, iJy);
+      uz = get_u_comp(i, j, k, 0, iUz_I, iJz);
+      return;
+    }
+    amrex::Real qSum = 0.0, uxSum = 0.0, uySum = 0.0, uzSum = 0.0;
+    for (int s = 0; s < nS; ++s) {
+      const amrex::Real qs = (s < QoQi_S.size()) ? QoQi_S[s] : amrex::Real(1.0);
+      const amrex::Real qn = qs * get_number_density(i, j, k, s);
+      if (qn != 0.0) {
+        qSum += qn;
+        uxSum += qn * get_u_comp(i, j, k, s, iUx_I, iJx);
+        uySum += qn * get_u_comp(i, j, k, s, iUy_I, iJy);
+        uzSum += qn * get_u_comp(i, j, k, s, iUz_I, iJz);
+      }
+    }
+    if (qSum != 0.0) {
+      ux = uxSum / qSum;
+      uy = uySum / qSum;
+      uz = uzSum / qSum;
+    } else {
+      ux = get_u_comp(i, j, k, 0, iUx_I, iJx);
+      uy = get_u_comp(i, j, k, 0, iUy_I, iJy);
+      uz = get_u_comp(i, j, k, 0, iUz_I, iJz);
+    }
+  }
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real get_node_E(
+      int i, int j, int k, int iVar) const {
+    if (useElectronFluid) {
+      const int comp = (iVar == 0) ? iEx : ((iVar == 1) ? iEy : iEz);
+      return nodeArr(i, j, k, comp);
+    }
+    amrex::Real ux = 0.0, uy = 0.0, uz = 0.0;
+    if (useHybridPIC) {
+      get_hybrid_ui(i, j, k, ux, uy, uz);
+    } else if (OhmU == kOhmUe) {
+      if (iVar != 0)
+        ux = get_u_comp(i, j, k, 0, iUx_I, iJx);
+      if (iVar != 1)
+        uy = get_u_comp(i, j, k, 0, iUy_I, iJy);
+      if (iVar != 2)
+        uz = get_u_comp(i, j, k, 0, iUz_I, iJz);
+    } else if (OhmU == kOhmUi) {
+      if (iVar != 0)
+        ux = get_u_comp(i, j, k, 1, iUx_I, iJx);
+      if (iVar != 1)
+        uy = get_u_comp(i, j, k, 1, iUy_I, iJy);
+      if (iVar != 2)
+        uz = get_u_comp(i, j, k, 1, iUz_I, iJz);
+    } else if (OhmU == kOhmUMHD) {
+      const amrex::Real r0 = MoMi_S[0] / (MoMi_S[0] + MoMi_S[1]);
+      const amrex::Real r1 = amrex::Real(1.0) - r0;
+      if (iVar != 0)
+        ux = r0 * get_u_comp(i, j, k, 0, iUx_I, iJx) +
+             r1 * get_u_comp(i, j, k, 1, iUx_I, iJx);
+      if (iVar != 1)
+        uy = r0 * get_u_comp(i, j, k, 0, iUy_I, iJy) +
+             r1 * get_u_comp(i, j, k, 1, iUy_I, iJy);
+      if (iVar != 2)
+        uz = r0 * get_u_comp(i, j, k, 0, iUz_I, iJz) +
+             r1 * get_u_comp(i, j, k, 1, iUz_I, iJz);
+    }
+    const amrex::Real bx = (iVar != 0) ? nodeArr(i, j, k, iBx) : 0.0;
+    const amrex::Real by = (iVar != 1) ? nodeArr(i, j, k, iBy) : 0.0;
+    const amrex::Real bz = (iVar != 2) ? nodeArr(i, j, k, iBz) : 0.0;
+    amrex::Real e = (iVar == 0)   ? (uz * by - uy * bz)
+                    : (iVar == 1) ? (ux * bz - uz * bx)
+                                  : (uy * bx - ux * by);
+    if (useResist) {
+      const int iJ = (iVar == 0) ? iJx : ((iVar == 1) ? iJy : iJz);
+      e += etaNO * nodeArr(i, j, k, iJ);
+    }
+    return e;
+  }
 };
 
 class FluidInterface : public GridAccess, public FluidInterfaceParameters {
@@ -388,6 +589,18 @@ public:
   amrex::MultiFab& get_node_fluid(int iLev) { return nodeFluid[iLev]; }
   const amrex::MultiFab& get_node_fluid(int iLev) const {
     return nodeFluid[iLev];
+  }
+  bool has_node_fluid(int iLev) const {
+    return iLev >= 0 && iLev < static_cast<int>(nodeFluid.size()) &&
+           !nodeFluid[iLev].empty();
+  }
+  amrex::MultiFab& get_center_B_mf(int iLev) { return centerB[iLev]; }
+  const amrex::MultiFab& get_center_B_mf(int iLev) const {
+    return centerB[iLev];
+  }
+  bool has_center_B_mf(int iLev) const {
+    return iLev >= 0 && iLev < static_cast<int>(centerB.size()) &&
+           !centerB[iLev].empty();
   }
   bool is_node_fluid_ready() const { return isnodeFluidReady; }
   bool is_init_from_swmf() const { return initFromSWMF; }
@@ -1365,6 +1578,54 @@ public:
         (get_p(mfi, ijkL, 0, iLev) - get_p(mfi, ijkR, 0, iLev));
 
     return gradpe;
+  }
+
+  bool can_make_field_view() const {
+    return iRho_I.size() <= nKernelArrayMax &&
+           iUx_I.size() <= nKernelArrayMax && iUy_I.size() <= nKernelArrayMax &&
+           iUz_I.size() <= nKernelArrayMax &&
+           MoMi_S.size() <= nKernelArrayMax && QoQi_S.size() <= nKernelArrayMax;
+  }
+
+  FluidFieldView field_view(int iLev, const amrex::MFIter& mfi) const {
+    FluidFieldView v;
+    if (iLev >= 0 && iLev < static_cast<int>(nodeFluid.size()) &&
+        !nodeFluid[iLev].empty()) {
+      v.nodeArr = nodeFluid[iLev][mfi].const_array();
+      v.hasNodeFluid = true;
+    }
+    if (iLev >= 0 && iLev < static_cast<int>(centerB.size()) &&
+        !centerB[iLev].empty()) {
+      v.centerBArr = centerB[iLev][mfi].const_array();
+      v.hasCenterB = true;
+    }
+    v.initFromSWMF = initFromSWMF;
+    v.useHybridPIC = useHybridPIC;
+    v.useElectronFluid = useElectronFluid;
+    v.useMultiFluid = useMultiFluid;
+    v.useMultiSpecies = useMultiSpecies;
+    v.useResist = useResist;
+    v.OhmU = OhmU;
+    v.nS = nS;
+    v.nIon = nIon;
+    v.iBx = iBx;
+    v.iBy = iBy;
+    v.iBz = iBz;
+    v.iEx = iEx;
+    v.iEy = iEy;
+    v.iEz = iEz;
+    v.iJx = iJx;
+    v.iJy = iJy;
+    v.iJz = iJz;
+    v.invSumMass = invSumMass;
+    v.etaNO = etaNO;
+    v.iRho_I = make_kernel_array<int>(iRho_I);
+    v.iUx_I = make_kernel_array<int>(iUx_I);
+    v.iUy_I = make_kernel_array<int>(iUy_I);
+    v.iUz_I = make_kernel_array<int>(iUz_I);
+    v.MoMi_S = make_kernel_array<amrex::Real>(MoMi_S);
+    v.QoQi_S = make_kernel_array<amrex::Real>(QoQi_S);
+    return v;
   }
 
   amrex::Real get_grad_pe_z(const amrex::MFIter& mfi, amrex::IntVect ijk,

@@ -878,7 +878,7 @@ void interp_from_coarse_to_fine(amrex::FabArray<FAB>& coarse,
   if (AMREX_SPACEDIM > 2 && cgeom.isPeriodic(2) &&
       cgeom.Domain().length(2) == 1) {
     const int numComp = f.nComp();
-    for (amrex::MFIter mfi(f); mfi.isValid(); ++mfi) {
+    for (amrex::MFIter mfi(f, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const auto& vbox = mfi.validbox();
       const auto& fbox = mfi.fabbox();
       auto farr = f[mfi].array();
@@ -970,7 +970,7 @@ void skip_cells_divE_correction(amrex::FabArray<FAB>& dst,
                                 bool skipLevEdge0 = false) {
   const int nComp = dst.nComp();
   const bool skipEdge = skipLevEdge0 && (iLev == 0);
-  for (amrex::MFIter mfi(dst); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(dst, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.fabbox();
     auto data = dst[mfi].array();
     const auto statusArr = fstatus[mfi].array();
@@ -993,7 +993,7 @@ void skip_cells_divE_correction(amrex::FabArray<FAB>& dst,
 template <class FAB>
 void mask_body(amrex::FabArray<FAB>& dst, const amrex::iMultiFab& fstatus) {
   const int nComp = dst.nComp();
-  for (amrex::MFIter mfi(dst); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(dst, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.fabbox();
     auto data = dst[mfi].array();
     const auto statusArr = fstatus[mfi].array();
@@ -1033,7 +1033,7 @@ template <class FAB>
 void mask_body_interior(amrex::FabArray<FAB>& dst,
                         const amrex::iMultiFab& fstatus) {
   const int nComp = dst.nComp();
-  for (amrex::MFIter mfi(dst); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(dst, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.fabbox();
     auto data = dst[mfi].array();
     const auto statusArr = fstatus[mfi].array();
@@ -1072,7 +1072,7 @@ void rescale_body_surface_nodes(amrex::FabArray<FAB>& dst,
   const int chi[3] = { AMREX_D_DECL(cellDomain.bigEnd(0), cellDomain.bigEnd(1),
                                     cellDomain.bigEnd(2)) };
 
-  for (amrex::MFIter mfi(dst); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(dst, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.fabbox();
     auto data = dst[mfi].array();
     const auto cellArr = cellStatus[mfi].array();
@@ -1133,7 +1133,7 @@ void scale_by_body_outside_fraction(amrex::FabArray<FAB>& dst,
   const int chi[3] = { AMREX_D_DECL(cellDomain.bigEnd(0), cellDomain.bigEnd(1),
                                     cellDomain.bigEnd(2)) };
 
-  for (amrex::MFIter mfi(dst); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(dst, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.validbox();
     auto data = dst[mfi].array();
     const auto cellArr = cellStatus[mfi].array();
@@ -1193,7 +1193,7 @@ void fill_fine_lev_bny_from_coarse(amrex::FabArray<FAB>& coarse,
                              f.nGrow());
 
   const int numComp = f.nComp();
-  for (amrex::MFIter mfi(f); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(f, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.fabbox();
     auto data = f[mfi].array();
     const auto statusArr = fstatus[mfi].array();
@@ -1234,7 +1234,7 @@ void fill_fine_lev_outer_bny_from_coarse(
                              f.nGrow());
 
   const int numComp = f.nComp();
-  for (amrex::MFIter mfi(f); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(f, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.fabbox();
     const amrex::Box keepBox = amrex::grow(mfi.validbox(), nKeep);
     auto data = f[mfi].array();
@@ -1271,7 +1271,7 @@ void fill_fine_lev_new_from_coarse(
                              f.nGrow());
 
   const int numComp = f.nComp();
-  for (amrex::MFIter mfi(f); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(f, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.validbox();
     auto data = f[mfi].array();
     const auto statusArr = fstatus[mfi].array();
@@ -1306,7 +1306,7 @@ void fill_fine_lev_edge_from_coarse(
                              f.nGrow());
 
   const int numComp = f.nComp();
-  for (amrex::MFIter mfi(f); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(f, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.fabbox();
     auto data = f[mfi].array();
     const auto statusArr = fstatus[mfi].array();
@@ -1344,7 +1344,7 @@ void sum_coarse_to_fine_lev_bny_node(
   }
 
   const int numComp = f.nComp();
-  for (amrex::MFIter mfi(f); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(f, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.validbox();
     auto data = f[mfi].array();
     const auto statusArr = fstatus[mfi].array();
@@ -1403,7 +1403,7 @@ void sum_coarse_to_fine_lev_bny_cell(
   interp_from_coarse_to_fine(c, ftmp, 0, nComp, ratio, cgeom, fgeom, &mapper);
 
   const int numComp = f.nComp();
-  for (amrex::MFIter mfi(f); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(f, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.validbox();
     auto data = f[mfi].array();
     const auto statusArr = fstatus[mfi].array();
@@ -1437,7 +1437,7 @@ void interp_from_coarse_to_fine_for_domain_edge(
                              &amrex::node_bilinear_interp);
 
   const int numComp = f.nComp();
-  for (amrex::MFIter mfi(f); mfi.isValid(); ++mfi) {
+  for (amrex::MFIter mfi(f, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& box = mfi.validbox();
     auto data = f[mfi].array();
     const auto statusArr = fstatus[mfi].array();
