@@ -34,16 +34,26 @@ concurrency:
 
 jobs:
   gpu-compile-check:
-    name: Compile with CUDA (nvcc)
+    name: Compile with CUDA ${{ matrix.cuda }} (sm_${{ matrix.cuda_arch }})
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cuda: "12.6"
+            cuda_pkg: "12-6"
+            cuda_arch: "80"
+          - cuda: "13.3"
+            cuda_pkg: "13-3"
+            cuda_arch: "120"
 
     steps:
       - name: Checkout FLEKS (for local composite actions)
         uses: actions/checkout@v6
 
-      - name: Install CUDA Toolkit
+      - name: Install CUDA ${{ matrix.cuda }} Toolkit
         run: |
           set -euo pipefail
           UBUNTU_VER=$(lsb_release -sr | tr -d '.')
@@ -54,36 +64,37 @@ jobs:
             -o Dir::Etc::sourceparts="-" \
             -o APT::Get::List-Cleanup="0" || sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cuda-nvcc-12-6 \
-            cuda-cudart-dev-12-6 \
-            cuda-driver-dev-12-6 \
-            cuda-profiler-api-12-6 \
-            cuda-cccl-12-6 \
-            libcurand-dev-12-6 \
-            libcusparse-dev-12-6
-          sudo ln -sfn /usr/local/cuda-12.6 /usr/local/cuda
-          echo "/usr/local/cuda-12.6/bin" >> "$GITHUB_PATH"
-          echo "CUDA_PATH=/usr/local/cuda-12.6" >> "$GITHUB_ENV"
-          echo "CUDA_HOME=/usr/local/cuda-12.6" >> "$GITHUB_ENV"
+            "cuda-nvcc-${{ matrix.cuda_pkg }}" \
+            "cuda-cudart-dev-${{ matrix.cuda_pkg }}" \
+            "cuda-driver-dev-${{ matrix.cuda_pkg }}" \
+            "cuda-profiler-api-${{ matrix.cuda_pkg }}" \
+            "cuda-nvtx-${{ matrix.cuda_pkg }}" \
+            "cuda-cccl-${{ matrix.cuda_pkg }}" \
+            "libcurand-dev-${{ matrix.cuda_pkg }}" \
+            "libcusparse-dev-${{ matrix.cuda_pkg }}"
+          sudo ln -sfn "/usr/local/cuda-${{ matrix.cuda }}" /usr/local/cuda
+          echo "/usr/local/cuda-${{ matrix.cuda }}/bin" >> "$GITHUB_PATH"
+          echo "CUDA_PATH=/usr/local/cuda-${{ matrix.cuda }}" >> "$GITHUB_ENV"
+          echo "CUDA_HOME=/usr/local/cuda-${{ matrix.cuda }}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=/usr/local/cuda-${{ matrix.cuda }}/lib64/stubs:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
       - name: Setup SWMF dependency tree
         uses: ./.github/actions/setup-swmf
         with:
           fleks-path: SWMF/PC/FLEKS
           fleks-cache-exclude: PC/FLEKS
-          amrex-cache-suffix: 3d-cuda-sm80
+          amrex-cache-suffix: 3d-cuda-${{ matrix.cuda_pkg }}-sm${{ matrix.cuda_arch }}
           config-components: PC/FLEKS,GM/BATSRUS
           verify-amrex: 'false'
 
-      - name: Compile FLEKS with CUDA (nvcc)
+      - name: Compile FLEKS with CUDA ${{ matrix.cuda }} (nvcc)
         working-directory: SWMF/PC/FLEKS
         shell: bash
         run: |
           set -euo pipefail
 
-          # Target sm_80 (A100) for fast single-arch compile during CI
-          echo "=== Configuring FLEKS with CUDA ==="
-          ./Config.pl -cuda=80 -amrex3d -lev=2 -u=Exo
+          echo "=== Configuring FLEKS with CUDA ${{ matrix.cuda }} (sm_${{ matrix.cuda_arch }}) ==="
+          ./Config.pl -cuda=${{ matrix.cuda_arch }} -amrex3d -lev=2 -u=Exo
 
           echo "=== Compiling FLEKS EXE ==="
           LOG="gpu_build.log"
@@ -93,10 +104,10 @@ jobs:
           set -e
 
           if [ "$BUILD_STATUS" -ne 0 ]; then
-            echo "::error::FLEKS CUDA compilation failed."
+            echo "::error::FLEKS CUDA ${{ matrix.cuda }} compilation failed."
             cat "$LOG"
             {
-              echo "### ❌ GPU Compile Check Failed"
+              echo "### ❌ GPU Compile Check Failed (CUDA ${{ matrix.cuda }}, sm_${{ matrix.cuda_arch }})"
               echo ""
               echo "Compilation with \`nvcc\` failed:"
               echo '```'
@@ -112,10 +123,10 @@ jobs:
           grep -E -i "$WARN_PATTERN" "$LOG" | grep -E -iv "$MAKE_NOISE_PATTERN" > gpu_warnings.txt || true
 
           if [ -s gpu_warnings.txt ]; then
-            echo "::warning::Compiler warnings detected during GPU build:"
+            echo "::warning::Compiler warnings detected during CUDA ${{ matrix.cuda }} build:"
             cat gpu_warnings.txt
             {
-              echo "### ⚠️ GPU Build Warnings"
+              echo "### ⚠️ GPU Build Warnings (CUDA ${{ matrix.cuda }}, sm_${{ matrix.cuda_arch }})"
               echo ""
               echo '```'
               cat gpu_warnings.txt
@@ -125,8 +136,8 @@ jobs:
 
           echo "=== GPU Build Succeeded ==="
           {
-            echo "### ✅ GPU Compile Check"
+            echo "### ✅ GPU Compile Check (CUDA ${{ matrix.cuda }}, sm_${{ matrix.cuda_arch }})"
             echo ""
-            echo "Successfully compiled FLEKS with CUDA support (\`nvcc\`, \`sm_80\`) against AMReX 3D."
+            echo "Successfully compiled FLEKS with CUDA ${{ matrix.cuda }} (\`nvcc\`, \`sm_${{ matrix.cuda_arch }}\`) against AMReX 3D."
             echo "- Relocatable device code, lambda capture checks (\`--Werror ext-lambda-captures-this\`), and device linking passed."
           } >> "$GITHUB_STEP_SUMMARY"
