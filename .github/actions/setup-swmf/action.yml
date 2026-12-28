@@ -21,6 +21,12 @@ inputs:
       dimension(s) this job builds (e.g. "2d3d", "3d").
     required: true
     default: 3d
+  swmf-cache-variant:
+    description: >-
+      Variant tag appended to the SWMF cache key to isolate GPU builds from CPU
+      workflows (e.g. "cpu" or "cuda-12-6-sm80").
+    required: false
+    default: cpu
   config-components:
     description: >-
       The "-v=Empty,..." component list passed to SWMF's Config.pl to populate
@@ -81,9 +87,9 @@ runs:
       uses: actions/cache@v5
       with:
         path: SWMF/util/AMREX
-        # "-v3" invalidates earlier caches that were saved with an unoptimized
-        # / debug AMReX build (-debug yes).
-        key: ${{ runner.os }}-amrex-v4-${{ steps.amrex-hash.outputs.hash }}-${{ inputs.amrex-cache-suffix }}
+        # "-v5" isolates CPU vs GPU keys with an explicit "-end-" terminator so
+        # actions/cache prefix matching cannot restore a CUDA build for a CPU job.
+        key: ${{ runner.os }}-amrex-v5-${{ inputs.amrex-cache-suffix }}-end-${{ steps.amrex-hash.outputs.hash }}
 
     - name: Cache SWMF
       id: cache-swmf
@@ -93,7 +99,7 @@ runs:
           SWMF
           !SWMF/${{ inputs.fleks-cache-exclude }}
           !SWMF/util/AMREX
-        key: ${{ runner.os }}-swmf-v6-${{ hashFiles('SWMF/Config.pl') }}
+        key: ${{ runner.os }}-swmf-v7-${{ inputs.swmf-cache-variant }}-${{ hashFiles('SWMF/Config.pl') }}
 
     - name: Checkout FLEKS (Current Commit)
       uses: actions/checkout@v6
@@ -109,9 +115,9 @@ runs:
         # Scope ccache by amrex-cache-suffix (3d, 2d, 3d-omp, 2d-debug) so jobs
         # with distinct compiler flags (-fopenmp, -DAMREX_SPACEDIM, -O0 -g) keep
         # warm per-variant object caches instead of evicting or missing each other.
-        key: ${{ runner.os }}-ccache-v3-${{ inputs.amrex-cache-suffix }}-${{ hashFiles('SWMF/Config.pl', 'SWMF/PC/FLEKS/**/*.cpp', 'SWMF/PC/FLEKS/**/*.h', 'SWMF/PT/FLEKS/**/*.cpp', 'SWMF/PT/FLEKS/**/*.h') }}
+        key: ${{ runner.os }}-ccache-v4-${{ inputs.amrex-cache-suffix }}-end-${{ hashFiles('SWMF/Config.pl', 'SWMF/PC/FLEKS/**/*.cpp', 'SWMF/PC/FLEKS/**/*.h', 'SWMF/PT/FLEKS/**/*.cpp', 'SWMF/PT/FLEKS/**/*.h') }}
         restore-keys: |
-          ${{ runner.os }}-ccache-v3-${{ inputs.amrex-cache-suffix }}-
+          ${{ runner.os }}-ccache-v4-${{ inputs.amrex-cache-suffix }}-end-
 
     - name: Install or Update SWMF Components
       working-directory: SWMF
@@ -184,12 +190,19 @@ runs:
         if [ ! -f util/AMREX/GNUmakefile ]; then
           rm -rf util/AMREX
         fi
+        # Guard CPU workflows against any stale CUDA InstallDir symlink.
+        if [ "${{ inputs.swmf-cache-variant }}" == "cpu" ] && [ -L util/AMREX/InstallDir ]; then
+          target="$(readlink util/AMREX/InstallDir)"
+          case "$target" in
+            *_cuda*) rm -f util/AMREX/InstallDir ;;
+          esac
+        fi
         # Configure the target AMReX dimension so it is built up-front in
         # release mode (--debug no).
         AMREX_DIM_FLAG=""
         case "${{ inputs.amrex-cache-suffix }}" in
-          2d|2D|2d-*) AMREX_DIM_FLAG="-amrex2d" ;;
-          3d|3D|3d-*) AMREX_DIM_FLAG="-amrex3d" ;;
+          2d|2D|2d-*|*-2d) AMREX_DIM_FLAG="-amrex2d" ;;
+          3d|3D|3d-*|*-3d) AMREX_DIM_FLAG="-amrex3d" ;;
         esac
 
         # Configure the SWMF component tree, which populates the share/ and

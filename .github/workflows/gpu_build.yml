@@ -83,7 +83,8 @@ jobs:
         with:
           fleks-path: SWMF/PC/FLEKS
           fleks-cache-exclude: PC/FLEKS
-          amrex-cache-suffix: 3d-cuda-${{ matrix.cuda_pkg }}-sm${{ matrix.cuda_arch }}
+          amrex-cache-suffix: cuda-${{ matrix.cuda_pkg }}-sm${{ matrix.cuda_arch }}-3d
+          swmf-cache-variant: cuda-${{ matrix.cuda_pkg }}-sm${{ matrix.cuda_arch }}
           config-components: PC/FLEKS,GM/BATSRUS
           verify-amrex: 'false'
 

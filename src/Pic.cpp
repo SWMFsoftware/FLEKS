@@ -1918,6 +1918,10 @@ void Pic::re_sampling() {
   timing_func(nameFunc);
 
   if (doReSampling) {
+    if (fleksUseGpu) {
+      Abort("GPU particle resampling (#RESAMPLING) is not ported yet (planned "
+            "for Branch 6).");
+    }
     const bool useTarget =
         pInfo.doPreSplitting || (pInfo.isPPVconstant && !is_fake_2d());
     bool splitInVelocity = false;
