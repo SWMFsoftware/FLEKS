@@ -83,7 +83,7 @@ void Pic::composite_prolong(Vector<MultiFab>& mf, int nComp) {
       const Array4<Real>& fine = mf[iLev][mfi].array();
       const Array4<Real const>& crse = ctmp[mfi].array();
       const auto& cellStatus = cell_status(iLev)[mfi].array();
-      amrex::Loop(box, [&](int i, int j, int k) {
+      amrex::LoopOnCpu(box, [&](int i, int j, int k) {
         if (!is_coarse_fine_edge(cellStatus, i, j, k))
           return;
         int ic, jc, kc;
@@ -155,7 +155,7 @@ void Pic::composite_fold(Vector<MultiFab>& mf, int nComp,
       const Array4<Real>& crse = ctmp[mfi].array();
       const auto& status = node_status(iLev)[mfi].array();
       const auto& cellStatus = cell_status(iLev)[mfi].array();
-      amrex::Loop(box, [&](int i, int j, int k) {
+      amrex::LoopOnCpu(box, [&](int i, int j, int k) {
         if (!is_coarse_fine_edge(cellStatus, i, j, k) ||
             !bit::is_owner(status(i, j, k)))
           return;

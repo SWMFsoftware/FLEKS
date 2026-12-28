@@ -1508,7 +1508,9 @@ AMREX_FORCE_INLINE amrex::Real deterministic_host_sum(int n, F&& f) {
 namespace fleks_cuda_detail {
 template <class F> struct RealIndexTransform {
   F f;
-  AMREX_GPU_HOST_DEVICE amrex::Real operator()(int i) const { return f(i); }
+  AMREX_GPU_DEVICE AMREX_FORCE_INLINE amrex::Real operator()(int i) const {
+    return f(i);
+  }
 };
 
 template <class F> inline auto make_reduction_values(F&& f) {
