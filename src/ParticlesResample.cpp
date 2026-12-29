@@ -40,16 +40,15 @@ bool validate_merged_weights(const AoSType& particles, const Vector<int>& idx_I,
   return true;
 }
 
-inline Real shift_presplit_wrapped(Real pos, Real lo, Real hi, Real frac) {
+inline void shift_presplit_symmetric(Real& pos1, Real& pos2, Real lo, Real hi,
+                                     Real frac) {
   const Real span = hi - lo;
   if (span <= Real(0.0))
-    return pos;
-  Real rel = (pos - lo) + frac * span;
-  if (rel >= span)
-    rel -= span;
-  else if (rel < Real(0.0))
-    rel += span;
-  return std::clamp(lo + rel, lo, hi);
+    return;
+  const Real c = std::clamp(pos1, lo, hi);
+  const Real halfSep = std::min({ Real(0.5) * frac * span, c - lo, hi - c });
+  pos1 = c - halfSep;
+  pos2 = c + halfSep;
 }
 
 inline void presplit_split_axis_and_frac(Real absWeight, Real targetWeight,
@@ -488,7 +487,10 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           pold.push_back(&(particles[ip]));
         }
         const Long prevNew = newparticles.size();
-        split_particles_by_velocity(pold, newparticles, &localRng, false);
+        Vector<ParticleType*> splitParents;
+        split_particles_by_velocity(
+            pold, newparticles, &localRng, false,
+            (isPreSplitCell && !isNeutral) ? &splitParents : nullptr);
         if (isPreSplitCell && !isNeutral) {
           for (Long k = prevNew; k < newparticles.size(); ++k) {
             int ax = 0;
@@ -496,8 +498,9 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
             presplit_split_axis_and_frac(
                 Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), avg,
                 nActiveDim, iCycle, static_cast<int>(k - prevNew), ax, frac);
-            newparticles[k].pos(ax) = shift_presplit_wrapped(
-                newparticles[k].pos(ax), cellMin[ax], cellMax[ax], frac);
+            shift_presplit_symmetric(splitParents[k - prevNew]->pos(ax),
+                                     newparticles[k].pos(ax), cellMin[ax],
+                                     cellMax[ax], frac);
           }
         }
       } else {
@@ -538,8 +541,8 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
               Real frac = Real(0.5);
               presplit_split_axis_and_frac(std::abs(qp1), avg, nActiveDim,
                                            iCycle, ip, ax, frac);
-              pnew.pos(ax) = shift_presplit_wrapped(pnew.pos(ax), cellMin[ax],
-                                                    cellMax[ax], frac);
+              shift_presplit_symmetric(p.pos(ax), pnew.pos(ax), cellMin[ax],
+                                       cellMax[ax], frac);
             } else {
               const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
               Real coef = (u2 < 1e-13) ? 0.0 : dl / sqrt(u2);
@@ -724,7 +727,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::split_particles_by_velocity(
     Vector<ParticleType*>& plist, Vector<ParticleType>& newparticles,
-    RandNum* rng, bool assignIds) {
+    RandNum* rng, bool assignIds, Vector<ParticleType*>* splitParents) {
 
   if (plist.size() < 2)
     return;
@@ -812,6 +815,10 @@ void Particles<NStructReal, NStructInt>::split_particles_by_velocity(
     if (doSucceed) {
       newparticles.push_back(p3);
       newparticles.push_back(p4);
+      if (splitParents != nullptr) {
+        splitParents->push_back(&p1);
+        splitParents->push_back(&p2);
+      }
     }
   }
 }
@@ -1075,7 +1082,10 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
           pold.push_back(&(particles[ip]));
         }
         const Long prevNew = newparticles.size();
-        split_particles_by_velocity(pold, newparticles, &localRng, false);
+        Vector<ParticleType*> splitParents;
+        split_particles_by_velocity(
+            pold, newparticles, &localRng, false,
+            (isPreSplitCell && !isNeutral) ? &splitParents : nullptr);
         if (isPreSplitCell && !isNeutral) {
           for (Long k = prevNew; k < newparticles.size(); ++k) {
             int ax = 0;
@@ -1083,8 +1093,9 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
             presplit_split_axis_and_frac(
                 Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), targetWeight,
                 nActiveDim, iCycle, static_cast<int>(k - prevNew), ax, frac);
-            newparticles[k].pos(ax) = shift_presplit_wrapped(
-                newparticles[k].pos(ax), cellMin[ax], cellMax[ax], frac);
+            shift_presplit_symmetric(splitParents[k - prevNew]->pos(ax),
+                                     newparticles[k].pos(ax), cellMin[ax],
+                                     cellMax[ax], frac);
           }
         }
       } else {
@@ -1111,8 +1122,8 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
             Real frac = Real(0.5);
             presplit_split_axis_and_frac(std::abs(qp1), targetWeight,
                                          nActiveDim, iCycle, ip, ax, frac);
-            pnew.pos(ax) = shift_presplit_wrapped(pnew.pos(ax), cellMin[ax],
-                                                  cellMax[ax], frac);
+            shift_presplit_symmetric(p.pos(ax), pnew.pos(ax), cellMin[ax],
+                                     cellMax[ax], frac);
             pnew.rdata(iup_) = up1;
             pnew.rdata(ivp_) = vp1;
             pnew.rdata(iwp_) = wp1;
@@ -1942,7 +1953,8 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
   template void T::split(Real, bool, bool);                                    \
   template void T::merge(Real, bool);                                          \
   template void T::split_particles_by_velocity(                                \
-      Vector<T::ParticleType*>&, Vector<T::ParticleType>&, RandNum*, bool);    \
+      Vector<T::ParticleType*>&, Vector<T::ParticleType>&, RandNum*, bool,     \
+      Vector<T::ParticleType*>*);                                              \
   template bool T::split_by_seperate_velocity(                                 \
       T::ParticleType&, T::ParticleType&, T::ParticleType&, T::ParticleType&,  \
       RandNum*, bool);                                                         \

@@ -2001,10 +2001,11 @@ public:
   void split(amrex::Real limit, bool seperateVelocity = false,
              bool useTargetPPC = false);
 
-  void split_particles_by_velocity(amrex::Vector<ParticleType*>& plist,
-                                   amrex::Vector<ParticleType>& newparticles,
-                                   RandNum* rng = nullptr,
-                                   bool assignIds = true);
+  void split_particles_by_velocity(
+      amrex::Vector<ParticleType*>& plist,
+      amrex::Vector<ParticleType>& newparticles, RandNum* rng = nullptr,
+      bool assignIds = true,
+      amrex::Vector<ParticleType*>* splitParents = nullptr);
   bool split_by_seperate_velocity(ParticleType& p1, ParticleType& p2,
                                   ParticleType& p3, ParticleType& p4,
                                   RandNum* rng = nullptr,
