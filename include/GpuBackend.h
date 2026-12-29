@@ -1943,4 +1943,132 @@ template <class F1, class F2> inline void parallel_sections(F1&& f1, F2&& f2) {
 #endif
 }
 
+// Portable dynamic shared-memory block launch helpers (GPU-only kernel path).
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE int gpu_block_idx_x() noexcept {
+#ifdef AMREX_USE_GPU
+  return static_cast<int>(blockIdx.x);
+#else
+  return 0;
+#endif
+}
+
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE int gpu_thread_idx_x() noexcept {
+#ifdef AMREX_USE_GPU
+  return static_cast<int>(threadIdx.x);
+#else
+  return 0;
+#endif
+}
+
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE void gpu_block_sync() noexcept {
+#ifdef AMREX_USE_GPU
+  __syncthreads();
+#endif
+}
+
+template <typename T>
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE T* gpu_shared_mem() noexcept {
+#ifdef AMREX_USE_GPU
+  amrex::Gpu::SharedMemory<T> smem;
+  return smem.dataPtr();
+#else
+  return nullptr;
+#endif
+}
+
+// Pass `f` straight to amrex::launch without wrapping in another device lambda
+// so nvcc 12.6 accepts local lambda types.
+template <int NThreads, typename F>
+inline void launch_tiled_smem_gpu(int nBlocks, std::size_t smemBytes,
+                                  F const& f) noexcept {
+#ifdef AMREX_USE_GPU
+  if (nBlocks > 0) {
+    amrex::launch<NThreads>(nBlocks, smemBytes, amrex::Gpu::gpuStream(), f);
+  }
+#else
+  amrex::ignore_unused(nBlocks, smemBytes, f);
+#endif
+}
+
+// Caller-owned CUB radix sort (uint32 keys, int values) so temp storage is
+// freed cleanly with its owner before amrex::Finalize().
+inline void gpu_radix_sort_pairs_u32_i32(
+    const std::uint32_t* keysIn, std::uint32_t* keysOut, const int* valsIn,
+    int* valsOut, int n, int endBit,
+    amrex::Gpu::DeviceVector<std::uint8_t>& tempStorage) {
+#ifdef AMREX_USE_CUDA
+  if (n <= 0)
+    return;
+  const int bits = std::max(1, std::min(endBit, 32));
+  std::size_t tempBytes = 0;
+  cub::DeviceRadixSort::SortPairs(nullptr, tempBytes, keysIn, keysOut, valsIn,
+                                  valsOut, n, 0, bits, amrex::Gpu::gpuStream());
+  if (tempStorage.size() < tempBytes) {
+    tempStorage.resize(tempBytes);
+  }
+  cub::DeviceRadixSort::SortPairs(tempStorage.data(), tempBytes, keysIn,
+                                  keysOut, valsIn, valsOut, n, 0, bits,
+                                  amrex::Gpu::gpuStream());
+#else
+  amrex::ignore_unused(keysIn, keysOut, valsIn, valsOut, n, endBit,
+                       tempStorage);
+#endif
+}
+
+// Sub-warp shuffle across Width contiguous lanes (power of 2, <= 32).
+// Computes the exact active sub-warp mask so partial warps and divergent
+// neighbor sub-warps are always safe.
+template <int Width>
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE amrex::Real gpu_subwarp_shfl(
+    amrex::Real val, int srcLane) noexcept {
+#ifdef AMREX_USE_CUDA
+  const unsigned int base =
+      (threadIdx.x & 31u) & ~(static_cast<unsigned int>(Width) - 1u);
+  const unsigned int mask = ((Width >= 32) ? 0xffffffffu : ((1u << Width) - 1u))
+                            << base;
+  return __shfl_sync(mask, val, srcLane, Width);
+#else
+  amrex::ignore_unused(srcLane);
+  return val;
+#endif
+}
+
+// Deterministic CUB DeviceReduce::Sum over a device array, using caller-owned
+// temp storage and a 1-element device output slot, returning the sum on host.
+// Optionally copies dExtraScalar into *hExtraOut in the same single sync.
+inline amrex::Real gpu_sum_real_device(
+    const amrex::Real* dIn, int n, amrex::Real* dOut,
+    amrex::Gpu::DeviceVector<std::uint8_t>& tempStorage,
+    const amrex::Real* dExtraScalar = nullptr,
+    amrex::Real* hExtraOut = nullptr) {
+#ifdef AMREX_USE_CUDA
+  if (n <= 0) {
+    if (dExtraScalar && hExtraOut) {
+      amrex::Gpu::dtoh_memcpy_async(hExtraOut, dExtraScalar,
+                                    sizeof(amrex::Real));
+      amrex::Gpu::streamSynchronize();
+    }
+    return amrex::Real(0);
+  }
+  std::size_t tempBytes = 0;
+  cub::DeviceReduce::Sum(nullptr, tempBytes, dIn, dOut, n,
+                         amrex::Gpu::gpuStream());
+  if (tempStorage.size() < tempBytes) {
+    tempStorage.resize(tempBytes);
+  }
+  cub::DeviceReduce::Sum(tempStorage.data(), tempBytes, dIn, dOut, n,
+                         amrex::Gpu::gpuStream());
+  amrex::Real hostOut = amrex::Real(0);
+  amrex::Gpu::dtoh_memcpy_async(&hostOut, dOut, sizeof(amrex::Real));
+  if (dExtraScalar && hExtraOut) {
+    amrex::Gpu::dtoh_memcpy_async(hExtraOut, dExtraScalar, sizeof(amrex::Real));
+  }
+  amrex::Gpu::streamSynchronize();
+  return hostOut;
+#else
+  amrex::ignore_unused(dIn, n, dOut, tempStorage, dExtraScalar, hExtraOut);
+  return amrex::Real(0);
+#endif
+}
+
 #endif
