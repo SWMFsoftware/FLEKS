@@ -1358,6 +1358,7 @@ public:
   // Change the region at the start of a step and convert the cells that enter
   // or leave it.
   void update_pic_region();
+  void convert_pic_cells();
   amrex::Vector<int> find_pic_triggers();
   amrex::Real region_imbalance() const;
   // The PIC region has changed so much that the boxes should move to other

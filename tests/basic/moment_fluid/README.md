@@ -49,11 +49,16 @@ must match Gauss's law to 1e-12. Reruns have a region without cells, which must 
 particles, and a region with all cells, which must give the energies of full PIC to 1e-10.
 With triggers and a region at rest, no block of this quiet plasma may change. With
 `p_perp = 4 p_par` the anisotropy is 0.471, so a threshold of 0.46 must select all cells and
-0.48 none. Bad input must stop the run. A rerun of `region3d` moves its region in all three directions
+0.48 none. In
+a faster region with `dnCheck = 5` and `nHold = 10`, cells must enter in the steps 6 and 11
+and leave in step 11. A restart after step 5 must give the same. Bad input must stop the run.
+A rerun of `region3d` moves its region in all three directions
 and checks mass, energy and charge to 1e-9.
 
 In `region_trigger`, the region must follow the sheets for 18 cells. No trigger may fire in
-a fluid block after the start, because then the buffer would be too small. The share of
+a fluid block after the start, because then the buffer would be too small. The random
+positions of the first particles give each part of the region a small charge error, which the
+later changes must not increase. The share of
 the cells in the region must agree with `tools/replay_pic_region.py`. A rerun with a fixed
 region of the same first cells must give the same energies until the next check, to 1e-10,
 because both start with the particles of the initial condition. Other reruns have another

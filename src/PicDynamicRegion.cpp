@@ -261,20 +261,26 @@ bool Pic::find_first_pic_region() {
 }
 
 //==========================================================
-// fill_pic_cells() has set the state of the PIC cells to the moments of their
-// particles.
 void Pic::update_pic_region() {
   PicRegionMap& region = grid.pic_region();
-  if (!region.is_time_to_check(tc->get_cycle()))
-    return;
-  timing_func("Pic::update_pic_region");
-  const bool isParallel = ParallelDescriptor::NProcs() > 1;
-  if (isParallel && balancedLoad_ == 0.0)
-    balancedLoad_ = region_imbalance();
-  Vector<int> isMarked = find_pic_triggers();
-  if (!region.update(tc->get_time() - tc->get_dt(), tc->get_cycle(), isMarked))
-    return;
+  // The time and the cycle are those of the end of this step already.
+  const long nStep = tc->get_cycle() - 1;
+  if (region.is_time_to_check(nStep)) {
+    timing_func("Pic::update_pic_region");
+    if (ParallelDescriptor::NProcs() > 1 && balancedLoad_ == 0.0)
+      balancedLoad_ = region_imbalance();
+    Vector<int> isMarked = find_pic_triggers();
+    if (region.update(tc->get_time() - tc->get_dt(), nStep, isMarked))
+      convert_pic_cells();
+  }
+}
 
+//==========================================================
+// Convert the cells that entered or left the region in the last update of its
+// map. fill_pic_cells() has set the state of the PIC cells to the moments of
+// their particles.
+void Pic::convert_pic_cells() {
+  const PicRegionMap& region = grid.pic_region();
   const int iLev = 0;
   const BoxArray& ba = boxArray(iLev);
   const DistributionMapping& dm = DistributionMap(iLev);
@@ -311,8 +317,8 @@ void Pic::update_pic_region() {
 
   // Spread the work again if this can make it much more even.
   constexpr Real maxGrowth = 1.2;
-  needsLoadBalance_ =
-      isParallel && region_imbalance() > maxGrowth * balancedLoad_;
+  needsLoadBalance_ = ParallelDescriptor::NProcs() > 1 &&
+                      region_imbalance() > maxGrowth * balancedLoad_;
 }
 
 //==========================================================

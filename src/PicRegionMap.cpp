@@ -132,16 +132,16 @@ void PicRegionMap::add_buffer(Vector<int>& blocks) const {
 }
 
 //==========================================================
-bool PicRegionMap::update(Real time, long cycle, Vector<int>& isMarked) {
+bool PicRegionMap::update(Real time, long nStep, Vector<int>& isMarked) {
   if (is_moving())
     find_shape_blocks(time);
   add_buffer(isMarked);
   Vector<int> blocks(isInside.size());
   for (int b = 0; b < blocks.size(); ++b) {
     if (inShapes[b] || isMarked[b])
-      lastNeeded[b] = cycle;
+      lastNeeded[b] = nStep;
     blocks[b] =
-        lastNeeded[b] == cycle || cycle - lastNeeded[b] < param.nHold ? 1 : 0;
+        lastNeeded[b] == nStep || nStep - lastNeeded[b] < param.nHold ? 1 : 0;
   }
   if (blocks == isInside)
     return false;
@@ -197,19 +197,19 @@ Real PicRegionMap::share() const {
 }
 
 //==========================================================
-std::string PicRegionMap::to_string(long cycle) const {
+std::string PicRegionMap::to_string(long nStep) const {
   std::stringstream text;
   for (int d = 0; d < nDim; ++d)
     text << nBlock[d] << " ";
   text << "\n";
   for (int b = 0; b < isInside.size(); ++b)
-    text << (isInside[b] ? cycle - lastNeeded[b] : -1)
+    text << (isInside[b] ? nStep - lastNeeded[b] : -1)
          << ((b + 1) % nBlock[0] ? " " : "\n");
   return text.str();
 }
 
 //==========================================================
-void PicRegionMap::from_string(const std::string& text, long cycle) {
+void PicRegionMap::from_string(const std::string& text, long nStep) {
   std::stringstream in(text);
   bool isGood = true;
   for (int d = 0; d < nDim; ++d) {
@@ -218,11 +218,11 @@ void PicRegionMap::from_string(const std::string& text, long cycle) {
     isGood = isGood && n == nBlock[d];
   }
   for (int b = 0; b < isInside.size(); ++b) {
-    long nStep = -1;
-    isGood = isGood && in >> nStep;
-    isInside[b] = nStep >= 0;
+    long age = -1;
+    isGood = isGood && in >> age;
+    isInside[b] = age >= 0;
     if (isInside[b])
-      lastNeeded[b] = cycle - nStep;
+      lastNeeded[b] = nStep - age;
   }
   if (!isGood)
     Abort("#DYNAMICREGION: the blocks in the restart files do not fit the "

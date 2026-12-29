@@ -688,10 +688,10 @@ def _pic_cells(deck, step=0):
     move = re.search(r"^#DYNAMICREGION\nT.*\n" + r"(\S+).*\n" * 10, deck, re.M)
     time, speed = 0.0, [0.0] * 3
     if move:
-        # The region changes at the start of a step.
+        # The region changes at the start of a step, when a multiple of dn steps is done.
         n_block, dn = int(move[1]), int(move[2])
         dt = float(re.search(r"^(\S+)\s+dt\n", deck, re.M)[1])
-        time = max(step // dn * dn - 1, 0) * dt
+        time = max(step - 1, 0) // dn * dn * dt
         # From km/s to the unit of 100 km/s.
         speed = [float(v) / 100.0 for v in move.groups()[7:]]
     axes = []
@@ -796,9 +796,9 @@ def _check_region(rows, text):
     return True, text
 
 
-def _region_reports(text):
-    """Sums of the cells that entered and left the region, and the largest relative
-    changes of the electron density and errors of the charge of a part."""
+def _region_rows(text):
+    """One row per report: the cells that entered and left the region, and the largest
+    relative change of the electron density and error of the charge of a part."""
     found = re.findall(
         r"(\d+) cells entered and (\d+) left, largest change of the electron "
         r"density (\S+), charge error (\S+)",
@@ -806,7 +806,12 @@ def _region_reports(text):
     )
     if not found:
         raise CheckError("No report of a dynamic region")
-    entered, left, density, charge = np.array(found, float).T
+    return np.array(found, float)
+
+
+def _region_reports(text):
+    """The sums of the first two columns of _region_rows() and the maxima of the others."""
+    entered, left, density, charge = _region_rows(text).T
     return entered.sum(), left.sum(), density.max(), charge.max()
 
 
@@ -827,6 +832,7 @@ def _check_region_trigger(rows, text):
     """The triggers find the current sheets, and the region follows them."""
     out = _stdout()
     entered, left, _, charge = _region_reports(out)
+    errors = _region_rows(out)[:, 3]
     share = np.array(re.findall(r"PIC region: (\S+)% of the cells", out), float)
     fired = _trigger_reports(out)
     text += (
@@ -839,9 +845,12 @@ def _check_region_trigger(rows, text):
         return False, text
     if not (fired[:, 0].min() > 50 and fired[:, 3].max() == 0):
         return False, text + ", but a trigger fired outside the region or not at all"
-    # The random positions of the first particles give a sheet a small net charge.
-    if not charge < 1e-4:
-        return False, text + f", charge error of a part {charge:.0e}"
+    # The random positions of the first particles give a sheet a small net charge. The
+    # conversions keep it and must not add to it.
+    first = errors[errors > 0.0][0]
+    text += f", charge error of a part {first:.1e} at first and up to {charge:.1e}"
+    if not charge < min(1e-4, 1.1 * first):
+        return False, text
     n_part = [share[-1] * 4096, rows[-1]["nPart0"], rows[-1]["nPart1"]]
     if not max(n_part) < 1.2 * min(n_part):
         return False, f"{n_part[1:]} particles in {share[-1]}% of the cells"
@@ -861,7 +870,8 @@ def _check_region_trigger(rows, text):
         return False, text
 
     # The first cells of the region start with the particles of the initial condition. A
-    # fixed region with the same cells is the same run until the triggers are checked again.
+    # fixed region with the same cells is the same run until the triggers are checked again,
+    # which is after 5 steps.
     def fixed(deck):
         shapes = "".join(
             f"#REGION\n{name}\t\tname\nbox\t\tshape\n-9\t\tx1\n9\t\tx2\n"
@@ -870,11 +880,11 @@ def _check_region_trigger(rows, text):
         )
         return shapes + re.sub(r"(?m)^none(\s+regionStr)", r"+low +high\1", deck)
 
-    _, start = _rerun({"MaxIter": 4, "useDynamicRegion": "F"}, edit=fixed)
+    _, start = _rerun({"MaxIter": 5, "useDynamicRegion": "F"}, edit=fixed)
     keys = ("Ee", "Eb", "Epart0", "Epart1", "nPart0", "nPart1")
     change = max(abs(a[k] / b[k] - 1.0) for a, b in zip(start, rows) for k in keys)
     text += f", {change:.0e} from a fixed region at the start"
-    if not (len(start) == 5 and change < 1e-10):
+    if not (len(start) == 6 and change < 1e-10):
         return False, text
 
     # Another number of processes gives the same energies.
@@ -903,6 +913,39 @@ def _check_region_trigger(rows, text):
         if message not in " ".join(out.split()):
             return False, f"Bad input did not stop with '{message}'"
     return True, text + ", bad input stops"
+
+
+def _check_region_schedule(text):
+    """The region changes when 5 and 10 steps are done, which is in the steps 6 and 11. A
+    block leaves it when it was not needed for 10 steps. A restart from the files that were
+    written right before the first change gives the same run."""
+    saved = os.path.join(RUN_DIR, "saved")
+    changes = dict(dnReport=1, uxRegion=100, uyRegion=0, nHold=10, MaxIter=12)
+    out, rows = _rerun(changes)
+    shutil.rmtree(saved, ignore_errors=True)
+    try:
+        _rerun(
+            {**changes, "MaxIter": 5},
+            edit=lambda deck: _save_restart(deck, 5),
+            read=lambda folder: shutil.copytree(_restart_out(folder), saved),
+        )
+        again, last = _rerun(changes, restart=saved)
+    finally:
+        shutil.rmtree(saved, ignore_errors=True)
+    found = [
+        [(first + np.flatnonzero(c)).tolist() for c in _region_rows(o)[:, :2].T]
+        for o, first in ((out, 1), (again, 6))
+    ]
+    text += f", cells enter in the steps {found[0][0]} and leave in {found[0][1]}"
+    if found != 2 * [[[6, 11], [11]]]:
+        return False, text + f", after a restart in {found[1]}"
+    change = max(
+        abs(a[k] - b[k]) / b["Epart"]
+        for a, b in zip(last, rows[5:])
+        for k in ("Ee", "Eb", "Epart0", "Epart1")
+    )
+    text += f", {change:.0e} after a restart"
+    return len(rows) == 13 and len(last) == 8 and change < 1e-10, text
 
 
 def _check_region_move(text):
@@ -1184,7 +1227,9 @@ def _validate(pic_diags, test_name):
             if is_good:
                 is_good, text = _check_region_split(text)
         elif is_good and case == "region_move":
-            is_good, text = _check_region_move(text)
+            is_good, text = _check_region_schedule(text)
+            if is_good:
+                is_good, text = _check_region_move(text)
         elif is_good and case == "region3d":
             is_good, text = _check_region_move_3d(text)
         return is_good, text

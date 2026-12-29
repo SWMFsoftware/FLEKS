@@ -273,6 +273,10 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 - **Secondary islands** above 0.25 $B_0d_i$ form in none of 10 sheets at rest and in 3 of 10 with drift. Together with the runs above this gives 26 of 116 sheets with a PIC region.
 - **Not repeated:** the runs with other limits or a wider buffer, and the measurement of the speed. The PIC share is nearly the same as before.
 
+**Corrected after a review (2026-12-28).** All runs above were made before these corrections.
+
+- **Schedule.** The first check uses the initial state, and the next ones came after 9, 19, 29, ... finished steps instead of 10, 20, 30. The first interval and the first hold time were one step too short. This does not matter for the results above: the interval only got shorter, so the buffer was safer.
+
 **Not covered:** other problems than GEM. 3D reconnection on 6 processes has [its own plan and results](2026-12-27-3d-reconnection.md).
 
 ### Stage 5 — Documentation

@@ -960,7 +960,7 @@ A particle that leaves the region does not come back after half a gyration. A ne
 
 \subsubsection{The choice of the cells}
 
-The region consists of blocks of \texttt{nCellBlock} cells in each direction. Every process keeps the list of all blocks. At the start and then every \texttt{dnCheck} steps:
+The region consists of blocks of \texttt{nCellBlock} cells in each direction. Every process keeps the list of all blocks. At the start and then after every \texttt{dnCheck} steps:
 \begin{enumerate}
   \item Mark the blocks in which a trigger fires. With $\langle\cdot\rangle$ for the mean over the cells of a block, $e$ for the electrons, and $\mathbf{P}_e$ with the trace $3p_e$ for their pressure tensor, the triggers are
 \begin{gather}

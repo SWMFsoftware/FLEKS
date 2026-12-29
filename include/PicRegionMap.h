@@ -59,8 +59,10 @@ public:
   // False without #PICREGION: all cells can have particles.
   bool is_used() const { return isUsed; }
   bool is_dynamic() const { return isUsed && param.use; }
-  bool is_time_to_check(long cycle) const {
-    return is_dynamic() && cycle % param.dnCheck == 0;
+  // nStep is the number of finished steps, here and below. The first check, at
+  // 0, is Pic::find_first_pic_region().
+  bool is_time_to_check(long nStep) const {
+    return is_dynamic() && nStep > 0 && nStep % param.dnCheck == 0;
   }
 
   // The index can be outside the domain, which is periodic.
@@ -75,7 +77,7 @@ public:
   int block_of(const amrex::IntVect& cell) const;
   // Find the blocks for a new time. isMarked is 1 in the blocks where a trigger
   // has fired, on any process. Returns false if no block has changed.
-  bool update(amrex::Real time, long cycle, amrex::Vector<int>& isMarked);
+  bool update(amrex::Real time, long nStep, amrex::Vector<int>& isMarked);
   // Was the cell in the region before the last update()?
   bool was_inside(const amrex::IntVect& cell) const {
     return wasInside[block_of(cell)] != 0;
@@ -94,10 +96,10 @@ public:
   // Fraction of the cells in the region.
   amrex::Real share() const;
 
-  // The blocks as text for the restart files after a step: -1 outside the
-  // region, and the number of steps since the block was needed inside.
-  std::string to_string(long cycle) const;
-  void from_string(const std::string& text, long cycle);
+  // The blocks as text for the restart files: -1 outside the region, and the
+  // number of steps since the block was needed inside.
+  std::string to_string(long nStep) const;
+  void from_string(const std::string& text, long nStep);
 
 private:
   // Is the center of a cell in the shapes, which move by shift?
@@ -125,7 +127,7 @@ private:
   amrex::IntVect blockSize{ 1 }, nBlock{ 1 };
   // inShapes: the permanent part of the region.
   amrex::Vector<int> isInside, wasInside, inShapes;
-  // The step in which a block was needed the last time.
+  // The number of finished steps when a block was needed the last time.
   amrex::Vector<long> lastNeeded;
   amrex::Vector<int> parts, oldParts, oldPartOf;
   int nPart = 0, nOldPart = 0;

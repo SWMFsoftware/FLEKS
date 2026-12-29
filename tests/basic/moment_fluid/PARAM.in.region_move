@@ -49,20 +49,20 @@ T                       useDissipation
 #REGION
 low                     regionName
 box                     shape
--6.0                    xMin
--0.5                    xMax
--4.0                    yMin
-4.0                     yMax
+-5.9                    xMin
+-0.4                    xMax
+-3.9                    yMin
+4.1                     yMax
 -9.0                    zMin
 9.0                     zMax
 
 #REGION
 high                    regionName
 box                     shape
-2.01                    xMin
-6.0                     xMax
--2.0                    yMin
-2.0                     yMax
+2.1                     xMin
+6.1                     xMax
+-1.9                    yMin
+2.1                     yMax
 -9.0                    zMin
 9.0                     zMax
 
