@@ -24,15 +24,20 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE T pe_slope_t(const int limType,
                                                       const T dL,
                                                       const T dR) noexcept {
   constexpr T zero = T(0);
-  if (limType == 0 || dL * dR <= zero)
+  const bool pos = (dL > zero) && (dR > zero);
+  const bool neg = (dL < zero) && (dR < zero);
+  if (limType == 0 || (!pos && !neg))
     return zero;
   if (limType == 1) { // minmod
-    return (dL > zero) ? amrex::min(dL, dR) : amrex::max(dL, dR);
-  } else if (limType == 2) { // van leer
-    return T(2) * dL * dR / (dL + dR);
+    return pos ? amrex::min(dL, dR) : amrex::max(dL, dR);
+  } else if (limType == 2) { // van leer (scaled to avoid product
+                             // under/overflow)
+    const T dSmall = pos ? amrex::min(dL, dR) : amrex::max(dL, dR);
+    const T dBig = pos ? amrex::max(dL, dR) : amrex::min(dL, dR);
+    return T(2) * (dSmall / (T(1) + dSmall / dBig));
   } else if (limType == 3) { // mc
-    const T c = T(0.5) * (dL + dR);
-    const T s = (dL > zero) ? T(1) : T(-1);
+    const T c = T(0.5) * dL + T(0.5) * dR;
+    const T s = pos ? T(1) : T(-1);
     return s * amrex::min(T(2) * upwind_abs(dL),
                           amrex::min(T(2) * upwind_abs(dR), upwind_abs(c)));
   }
