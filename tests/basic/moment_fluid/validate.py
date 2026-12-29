@@ -1043,6 +1043,21 @@ def _check_region_move(text):
         ):
             return False, f"maxAnisotropy = {limit} gives {n_part:.0f} electrons"
 
+    # Some cells with a mean of six particles have only one, whose pressure is roundoff. No
+    # pressure tensor has an anisotropy above sqrt(2), so this trigger must never fire.
+    sparse = {"nParticle per cell in X": 2, "nParticle per cell in Y": 3, "MaxIter": 40}
+    sparse.update(quiet, nCellBlock=1, dnCheck=1, dnReport=1, maxAnisotropy=1.5)
+    for n_moment in (6, 10):
+        out, _ = _rerun(
+            sparse,
+            edit=lambda d: boxes((-9, 9, -9, 9, -9, 9))(
+                re.sub(r"(?m)^10( +nMoment)", rf"{n_moment}\1", d)
+            ),
+        )
+        fired = _trigger_reports(out)[:, 1]
+        if len(fired) != 40 or fired.any():
+            return False, f"{fired.sum():.0f} cells with an impossible anisotropy"
+
     def full(deck):
         for name in ("MOMENTFLUID", "PICREGION", "DYNAMICREGION"):
             deck = re.sub(rf"(?ms)^#{name}\n.*?\n\n", "", deck)

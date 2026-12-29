@@ -170,18 +170,19 @@ void MomentFluid::fill_particle_cells(int s, const MultiFab& nodeB,
     const Array4<Real const> cb = cellB[mfi].const_array();
     const Array4<Real const> on = mask[mfi].const_array();
     const Array4<Real> a = state[s][0][mfi].array();
-    // An empty cell, or one with a single particle, has no pressure. The state
-    // only enters the stencils of the fluid cells next to it.
+    // An empty cell, or one with a single particle, has no pressure. Its state
+    // only enters the stencils of the fluid cells next to it and the triggers
+    // of a dynamic region.
     constexpr Real tiny = 1e-10;
     parallel_for_omp(
         mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
           if (on(i, j, k) != 0.0)
             return;
           state_from_moments(m, cb, a, i, j, k, nP);
-          const bool hasMass = a(i, j, k, iR_) > 0.0;
-          if (hasMass && mean_pressure(a, i, j, k, nP) > 0.0)
+          Real p[6];
+          if (particle_tensor(m, i, j, k, p))
             return;
-          if (!hasMass)
+          if (!(a(i, j, k, iR_) > 0.0))
             for (int c = 0; c < iP_; ++c)
               a(i, j, k, c) = (c == iR_) ? tiny : 0.0;
           for (int c = 0; c < nP; ++c)

@@ -25,6 +25,7 @@
 
 using namespace amrex;
 using moment_fluid::corner_diff;
+using moment_fluid::particle_tensor;
 using moment_fluid::sym;
 
 namespace {
@@ -140,7 +141,7 @@ Vector<int> Pic::find_pic_triggers() {
   fluid.get_tensor_state(s, nodeB[iLev], state);
   if (param.maxAnisotropy > 0.0 && fluid.n_moment(s) < 10) {
     // The state of a PIC cell has only the pressures of the fluid model. The
-    // particles know the whole tensor.
+    // particles know the whole tensor, unless they are too few for a pressure.
     MultiFab moments(ba, dm, PicParticles::nFluidState, 0);
     moments.setVal(0.0);
     parts[iSpecies]->add_cell_moments(moments, iLev);
@@ -148,12 +149,10 @@ Vector<int> Pic::find_pic_triggers() {
       const Array4<Real const> m = moments[mfi].const_array();
       const Array4<Real> a = state[mfi].array();
       LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
-        if (m(i, j, k, 0) > 0.0)
-          for (int c = 0; c < 3; ++c)
-            for (int d = c; d < 3; ++d)
-              a(i, j, k, 4 + sym(c, d)) =
-                  m(i, j, k, 4 + sym(c, d)) -
-                  m(i, j, k, 1 + c) * m(i, j, k, 1 + d) / m(i, j, k, 0);
+        Real p[6];
+        if (particle_tensor(m, i, j, k, p))
+          for (int c = 0; c < 6; ++c)
+            a(i, j, k, 4 + c) = p[c];
       });
     }
   }

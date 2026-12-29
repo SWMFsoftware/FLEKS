@@ -289,6 +289,22 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void store_pressure(
   }
 }
 
+// Pressure tensor of the particles of a cell from their mass, momentum and
+// momentum flux densities m. Returns false for a cell without particles or with
+// a single one, whose pressure is only roundoff.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool particle_tensor(
+    Array4<Real const> const& m, int i, int j, int k, Real p[6]) {
+  const Real rho = m(i, j, k, 0);
+  if (!(rho > 0.0))
+    return false;
+  for (int c = 0; c < 3; ++c)
+    for (int d = c; d < 3; ++d)
+      p[sym(c, d)] = m(i, j, k, 4 + sym(c, d)) -
+                     m(i, j, k, 1 + c) * m(i, j, k, 1 + d) / rho;
+  const Real flux = m(i, j, k, 4) + m(i, j, k, 5) + m(i, j, k, 6);
+  return p[0] + p[1] + p[2] > 1e-12 * flux;
+}
+
 // Fluid state from the mass, momentum and momentum flux densities m, in the
 // magnetic field cb.
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void state_from_moments(

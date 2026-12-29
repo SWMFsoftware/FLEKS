@@ -968,7 +968,7 @@ The region consists of blocks of \texttt{nCellBlock} cells in each direction. Ev
 \frac{\|\langle\mathbf{P}_e\rangle - \langle p_e\rangle\mathbf{I}\|}{\sqrt3\,\langle p_e\rangle} > \texttt{maxAnisotropy},\qquad
 \frac{m_e v_e^2}{k_B} > \texttt{maxTe},
 \end{gather}
-  where $v_e^2 = \langle p_e\rangle/\langle\rho_e\rangle$ and $\|\cdot\|$ is the Frobenius norm. The moments come from the particles in the PIC cells, with the whole tensor also for fluids of five and six moments, and from the fluid in the others. The curl of $\mathbf{B}$ at the cell centers comes from the mean differences between opposite faces, and has much less noise than the current of the particles.
+  where $v_e^2 = \langle p_e\rangle/\langle\rho_e\rangle$ and $\|\cdot\|$ is the Frobenius norm. The moments come from the particles in the PIC cells, with the whole tensor also for fluids of five and six moments, and from the fluid in the others. The pressure of a single particle is only roundoff. A cell with fewer than two particles therefore gets an isotropic pressure with a thermal speed of $10^{-5}$ code units. A block with only such cells has a very large drift, no anisotropy and almost no temperature. The curl of $\mathbf{B}$ at the cell centers comes from the mean differences between opposite faces, and has much less noise than the current of the particles.
   \item Add \texttt{nBuffer} blocks on every side of the marked blocks, and the blocks that touch the shapes of \texttt{\#PICREGION}. These shapes can move with a constant velocity.
   \item These blocks are PIC blocks from now on. Another PIC block becomes fluid if it has not been needed for \texttt{nHold} steps.
 \end{enumerate}
