@@ -1344,12 +1344,13 @@ box                         shape
 +sheet                      regionStr
 
 Use particles for all species inside a region and the moment fluids of #MOMENTFLUID
-outside. The region is fixed without #DYNAMICREGION. The regionStr parameter is a list of
-regions that are defined by #REGION. The region is the union of the shapes with a + sign
-minus those with a - sign. A cell belongs to the region if its center is inside. The
-region can have several parts and can touch the periodic boundaries. It must contain some
-but not all cells. With #DYNAMICREGION, it can contain any number of cells, and "none"
-stands for an empty region.
+outside. The region is fixed without #DYNAMICREGION. The regionStr parameter is a list
+of regions that are defined by #REGION. The region is the union of the shapes with a +
+sign minus those with a - sign. The code stops if a name has no sign or no #REGION. A
+cell belongs to the region if its center is inside. The region can have several parts
+and can touch the periodic boundaries. It must contain some but not all cells. With
+#DYNAMICREGION, it can contain any number of cells, and "none" stands for an empty
+region.
 
 The particles inside use the unchanged scheme of the full PIC method with #PARTICLES. A
 particle that leaves the region becomes part of the fluid. New particles enter with the

@@ -81,6 +81,21 @@ void shift_and_heat(const Array4<Real>& m, const IntVect& cell, const Real* du,
 
 //==========================================================
 void Pic::define_pic_region(const Vector<std::shared_ptr<Shape> >& shapes) {
+  // Without this check a mistyped name would silently give another region.
+  if (momentFluidParam.picRegion != "none") {
+    std::istringstream names(momentFluidParam.picRegion);
+    std::string name;
+    while (names >> name) {
+      const bool isKnown =
+          std::any_of(shapes.begin(), shapes.end(), [&](const auto& shape) {
+            return shape->get_name() == name.substr(1);
+          });
+      if ((name[0] != '+' && name[0] != '-') || !isKnown)
+        Abort("Invalid #PICREGION: '" + name +
+              "' is not a + or - sign with the name of a #REGION.");
+    }
+  }
+
   const DynamicRegionParam& param = momentFluidParam.dynamicRegion;
   Array<Real, nDim3> speed;
   for (int d = 0; d < nDim3; ++d)

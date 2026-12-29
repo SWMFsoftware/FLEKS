@@ -1117,6 +1117,9 @@ def _check_region_move(text):
         ({"nCellBlock": 5}, None, "must be a multiple of nCellBlock"),
         ({"nParticle per cell in X": 5, "nParticle per cell in Y": 5}, None, "even number"),
         ({}, lambda d: re.sub(r"#PICREGION\n.*\n", "", d), "needs #PICREGION"),
+        ({}, lambda d: d.replace("+low +high", "+low +hihg"), "'+hihg' is not"),
+        ({}, lambda d: d.replace("+low +high", "+low -hihg"), "'-hihg' is not"),
+        ({}, lambda d: d.replace("+low +high", "+low high"), "'high' is not"),
     ):
         out, _ = _rerun(changes, must_stop=True, edit=edit)
         if message not in out:
