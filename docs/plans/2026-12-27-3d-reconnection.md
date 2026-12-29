@@ -228,7 +228,7 @@ Long runs with flat sheets confirm it (one run each). The second row uses the ti
 - **Bent sheets still pass, with one run** compared with the mean of the five full PIC runs. The error of the electron heating is gone in this run. The flux at $\Omega_it=16$ is 1% below the mean of full PIC. It was 18% below with the old start and the same seed. After the time window the largest differences are +10% at $\Omega_it=14$ and +15% at the end, $\Omega_it=20$.
 - **The rate is about 3% too high in both 3D runs.** Each case has only one run, so this can be chance. Five seeds with the old start gave an interval of ±2.8% for the bent sheets.
 - **2D reconnection is unchanged** (sheets at rest, five seeds): rate +0.3% [−1.0, +1.6], electron share −0.006 [−0.016, +0.004], mean PIC share 25%. The electron heating differs by −1% [−4, +1], before −5% [−9, −1]. The flux at the end is 2.8% [1.8, 3.9] higher than in full PIC, before 1.7% [0.5, 2.8].
-- **Memory is still too high with flat sheets:** 19.6 GB, compared with 17.8 GB in full PIC. This is reached late in the run, as before. With bent sheets it is 12.9 GB, 27% less than in full PIC. The five runs with the old start needed 13.3 to 13.7 GB.
+- **Memory is still too high with flat sheets:** 19.6 GB, compared with 17.8 GB in full PIC. This is reached late in the run, as before. With bent sheets it is 12.8 GB, 27% less than in full PIC. The five runs with the old start needed 13.3 to 13.7 GB.
 - **Speed is not known for these runs,** because the 2D runs used the computer at the same time.
 
 ### Stage 4 — Documentation
