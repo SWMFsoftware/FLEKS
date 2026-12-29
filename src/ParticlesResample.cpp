@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <numeric>
 
 #include <AMReX_ParReduce.H>
 #include <AMReX_Scan.H>
@@ -46,6 +47,7 @@ namespace fleks_resample_detail {
 template <class ParticleType> struct ResampleBoxBatch {
   amrex::Vector<amrex::IntVect> cells;
   amrex::Vector<int> nPart;
+  amrex::Gpu::PinnedVector<int> hostIdx;
   amrex::Gpu::PinnedVector<ParticleType> hostBuf;
   amrex::Gpu::DeviceVector<int> idx;
   amrex::Gpu::DeviceVector<ParticleType> devBuf;
@@ -134,6 +136,7 @@ bool gather_resample_box_gpu(
   // Pass 3: gather particles from selected cells into a compact buffer.
   amrex::Gpu::DeviceVector<int> curPos(nBins, 0);
   batch.idx.resize(totalSelected);
+  batch.hostIdx.resize(totalSelected);
   batch.devBuf.resize(totalSelected);
   batch.hostBuf.resize(totalSelected);
   int* const curPtr = curPos.data();
@@ -153,20 +156,47 @@ bool gather_resample_box_gpu(
   amrex::Gpu::PinnedVector<int> hostSelCount(nBins);
   amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, selCount.begin(),
                         selCount.end(), hostSelCount.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, batch.idx.begin(),
+                        batch.idx.end(), batch.hostIdx.begin());
   amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, batch.devBuf.begin(),
                         batch.devBuf.end(), batch.hostBuf.begin());
   amrex::Gpu::streamSynchronize();
 
   batch.cells.clear();
   batch.nPart.clear();
+  std::vector<int> order;
+  std::vector<int> tmpIdx;
+  std::vector<ParticleType> tmpBuf;
+  int offset = 0;
   for (int b = 0; b < nBins; ++b) {
-    if (hostSelCount[b] <= 0)
+    const int nCellPart = hostSelCount[b];
+    if (nCellPart <= 0)
       continue;
+    if (nCellPart > 1) {
+      // Restore source tile index order within each cell so sort ties do not
+      // depend on GPU atomic arrival order.
+      order.resize(nCellPart);
+      std::iota(order.begin(), order.end(), 0);
+      const int* const cellIdxPtr = batch.hostIdx.data() + offset;
+      std::sort(order.begin(), order.end(), [cellIdxPtr](int a, int bIdx) {
+        return cellIdxPtr[a] < cellIdxPtr[bIdx];
+      });
+      tmpIdx.resize(nCellPart);
+      tmpBuf.resize(nCellPart);
+      ParticleType* const cellBufPtr = batch.hostBuf.data() + offset;
+      for (int i = 0; i < nCellPart; ++i) {
+        tmpIdx[i] = cellIdxPtr[order[i]];
+        tmpBuf[i] = cellBufPtr[order[i]];
+      }
+      std::copy(tmpIdx.begin(), tmpIdx.end(), batch.hostIdx.data() + offset);
+      std::copy(tmpBuf.begin(), tmpBuf.end(), cellBufPtr);
+    }
     const amrex::IntVect cell(AMREX_D_DECL(lo.x + b % len.x,
                                            lo.y + (b / len.x) % len.y,
                                            lo.z + b / (len.x * len.y)));
     batch.cells.push_back(cell);
-    batch.nPart.push_back(hostSelCount[b]);
+    batch.nPart.push_back(nCellPart);
+    offset += nCellPart;
   }
   return !batch.cells.empty();
 }
@@ -177,6 +207,8 @@ void scatter_resample_box_gpu(TileType& tile,
                               const amrex::Vector<ParticleType>& newParticles) {
   const int n = static_cast<int>(batch.idx.size());
   if (n > 0) {
+    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, batch.hostIdx.begin(),
+                          batch.hostIdx.end(), batch.idx.begin());
     amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, batch.hostBuf.begin(),
                           batch.hostBuf.end(), batch.devBuf.begin());
     ParticleType* const pData = tile.GetArrayOfStructs()().data();
@@ -224,7 +256,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
     const Real cellDx = Geom(iLev).CellSize()[ix_];
     const Real cellDy = Geom(iLev).CellSize()[iy_];
     const Real cellDz = nDim > 2 ? Geom(iLev).CellSize()[iz_] : 0.0;
-    const Real maxNPPC = static_cast<Real>(nPartPerCell.max());
+    const Real maxNPPC = static_cast<Real>(std::max(1, nPartPerCell.max()));
 
     auto processCell = [&](const IntVect& cell, ParticleType* particles,
                            int nPart, const Array4<int const>& tppc,
@@ -707,7 +739,8 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
     const Real cellDx = Geom(iLev).CellSize()[ix_];
     const Real cellDy = Geom(iLev).CellSize()[iy_];
     const Real cellDz = nDim > 2 ? Geom(iLev).CellSize()[iz_] : 0.0;
-    const Real baseDl = 0.1 * cellDx / nPartPerCell.max();
+    const Real maxNPPC = static_cast<Real>(std::max(1, nPartPerCell.max()));
+    const Real baseDl = 0.1 * cellDx / maxNPPC;
 
     auto processCell = [&](const IntVect& cell, ParticleType* particles,
                            int nPart, const Array4<int const>& tppc,
