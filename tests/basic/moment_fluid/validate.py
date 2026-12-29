@@ -123,7 +123,9 @@ def _swap_species(deck):
     return "\n".join(lines) + "\n"
 
 
-def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None, restart=None):
+def _rerun(
+    changes, n_proc=None, must_stop=False, edit=None, read=None, restart=None, args=()
+):
     """Run the deck again with other parameter values {name: value}.
 
     The function edit can change the text of the deck further.
@@ -131,6 +133,7 @@ def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None, restart=
     Returns the output and the rows of the log. The run must finish, or stop
     with an error if must_stop is set. read(folder) can read the plots before the
     folder is deleted. The run starts from the restart files in the folder restart.
+    args are arguments of the program.
     """
     if n_proc is None:
         n_proc = _n_proc()
@@ -152,7 +155,7 @@ def _rerun(changes, n_proc=None, must_stop=False, edit=None, read=None, restart=
         deck = "#INCLUDE\nPC/restartIN/FLEKS1_restart.H\n\n" + deck
     with open(os.path.join(path, "PARAM.in"), "w") as f:
         f.write(deck)
-    cmd = [os.path.realpath(os.path.join(RUN_DIR, "FLEKS.exe"))]
+    cmd = [os.path.realpath(os.path.join(RUN_DIR, "FLEKS.exe")), *args]
     if n_proc > 1:
         cmd = ["mpirun", "-n", str(n_proc)] + cmd
     try:
@@ -396,6 +399,36 @@ def _check_density_contrast(text):
     text += f", velocity in a density contrast {max(found):.3f}"
     # Without the wave in the restart files the velocity would be zero.
     return bool(min(found) > 0.1 and max(found) < 1.0), text
+
+
+def _check_cold_axis(text):
+    """Ten moments can have a pressure along x that is negative by roundoff. The square
+    root of it must not stop a run with floating point traps, also where cells collide."""
+    saved = os.path.join(RUN_DIR, "rerun_restart")
+
+    def cool(index, values):
+        values[..., 1] = 0.1 * PAIR_SOUND * (1.0 - 2.0 * (index[0] // 4 % 2))
+        values[..., 4] = np.where(index[1] % 2, -1e-18, 0.0)
+
+    def edit(deck):
+        return _save_restart(deck, 1)
+
+    changes = {**SQUARE, "pert": 0.0}
+    traps = [f"amrex.fpe_trap_{kind}=1" for kind in ("invalid", "zero", "overflow")]
+    shutil.rmtree(saved, ignore_errors=True)
+    try:
+        _rerun(
+            {**changes, "MaxIter": 1},
+            edit=edit,
+            read=lambda folder: shutil.copytree(_restart_out(folder), saved),
+        )
+        _fluid_boxes(saved, 1, cool)
+        _, rows = _rerun({**changes, "MaxIter": 5}, edit=edit, restart=saved, args=traps)
+    finally:
+        shutil.rmtree(saved, ignore_errors=True)
+    change = _energy_change(rows)
+    text += f", energy change {change:.0e} without a pressure along x"
+    return bool(rows[-1]["nStep"] == 5 and change < 1e-10), text
 
 
 def _check_charge_two(text):
@@ -1396,6 +1429,7 @@ def _validate(pic_diags, test_name):
         for check in (
             _check_neutral_waves,
             _check_density_contrast,
+            _check_cold_axis,
             _check_charge_two,
         ):
             if is_good:

@@ -332,8 +332,10 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real
 stiffness(Array4<Real const> const& s, IntVect const& c, int nP, int d) {
   if (nP == 1)
     return gammaFluid * s(c, iP_);
+  // A plasma that is cold along d can have a negative pressure there from
+  // roundoff.
   if (nP == 6)
-    return 3.0 * s(c, iP_ + d);
+    return 3.0 * amrex::max(s(c, iP_ + d), Real(0.0));
   const Real skew = s(c, iP_ + 1);
   return 3.0 * (s(c, iP_) + amrex::max(2.0 * skew, -skew) / 3.0);
 }

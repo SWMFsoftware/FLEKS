@@ -110,7 +110,10 @@ void MomentFluid::raise_switch(int s) {
           };
           const Real level = (amrex::max(bend(c0), bend(c1)) - 0.02) / 0.08;
           const Real speed = std::sqrt(amrex::min(sound2(c0), sound2(c1)));
-          const Real squeeze = (a(c0, iU_ + d) - a(c1, iU_ + d)) / speed;
+          const Real jump = a(c0, iU_ + d) - a(c1, iU_ + d);
+          // Any compression is supersonic without a pressure along d.
+          const Real squeeze =
+              speed > 0.0 ? jump / speed : (jump > 0.0 ? 2.0 : 0.0);
           sw = amrex::max(sw, level, squeeze - 1.0);
           phi(i, j, k, d) =
               amrex::max(phi(i, j, k, d), amrex::min(sw, Real(1.0)));
