@@ -216,6 +216,7 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
   uUpwindE.clear();
   aVacUpwindB.clear();
   nodeChiP.clear();
+  nodeUpwindFaceJump.clear();
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (usePIC && reportParticleQuality) {

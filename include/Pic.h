@@ -180,6 +180,14 @@ private:
   amrex::Real etaHyperCh = 0.01;
   amrex::Vector<amrex::Real> etaHyperLev;
 
+// GPU upwind face-jump precision: FP32 with FP64 first differences by default
+// (matches FP64 physics tests while halving scratch memory and dropping
+// register pressure). Compile with -DFLEKS_UPWIND_FP32=0 for FP64 GPU upwind.
+// CPU builds always use amrex::Real.
+#ifndef FLEKS_UPWIND_FP32
+#define FLEKS_UPWIND_FP32 1
+#endif
+
   // Upwind (Rusanov) dissipation of the nodal Ohm's-law E (#HYBRIDUPWIND):
   //   E += sum_d (a_d/2) e_d x (B^R_d - B^L_d),
   // with MUSCL-reconstructed B on the two sides of the node along d and the
@@ -467,6 +475,13 @@ private:
   amrex::Vector<amrex::MultiFab> nodeJexpl;
   amrex::Vector<amrex::MultiFab> nodeBstage; // B interpolated to nodes at RK
                                              // stages
+  using UpwindJumpReal =
+      std::conditional_t<(fleksUseGpu && (FLEKS_UPWIND_FP32 != 0)), float,
+                         amrex::Real>;
+  // Persistent per-level multi-box face-jump scratch (nComp = 4 in 2D, 6 in
+  // 3D, nGrow = 1 on nodal Eout boxes). Safe inside PersistentNoSyncRegion.
+  amrex::Vector<amrex::FabArray<amrex::BaseFab<UpwindJumpReal> > >
+      nodeUpwindFaceJump;
   // Per-step scratch reused across stages: the advected Pe, then div(q), then
   // the scalar ion pressure. Also the Pe the Ohm's law differentiates when
   // #ELECTRONPRESSURE is off, so never read it as the electron pressure --
@@ -990,6 +1005,7 @@ public:
     nodeJ.resize(n_lev_max());
     nodeJexpl.resize(n_lev_max());
     nodeBstage.resize(n_lev_max());
+    nodeUpwindFaceJump.resize(n_lev_max());
     centerPe.resize(n_lev_max());
     nodeEambi.resize(n_lev_max());
     nodeRhoTemp.resize(n_lev_max());

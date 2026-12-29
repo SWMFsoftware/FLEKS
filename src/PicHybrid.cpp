@@ -292,6 +292,57 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
     const bool useHallTermLocal = useHallTerm;
     const bool inlineJLocal = inlineJ;
     const bool inlineBLocal = inlineB;
+    const UpwindJumpReal sensorFloorUpT =
+        static_cast<UpwindJumpReal>(sensorFloorUp);
+
+    // Persistent multi-box face-jump scratch + 2 fused kernels (safe inside
+    // PersistentNoSyncRegion because buffers live on Pic across calls).
+    if (doUpwind) {
+      if (static_cast<int>(nodeUpwindFaceJump.size()) <= iLev)
+        nodeUpwindFaceJump.resize(n_lev_max());
+      auto& fjMF = nodeUpwindFaceJump[iLev];
+      const int nFJComp = (nDim > 2) ? 6 : 4;
+      if (fjMF.empty() || fjMF.boxArray() != Eout.boxArray() ||
+          fjMF.DistributionMap() != Eout.DistributionMap()) {
+        fjMF.define(Eout.boxArray(), Eout.DistributionMap(), nFJComp,
+                    IntVect(AMREX_D_DECL(1, 1, 1)));
+      }
+      const auto arrFJOut = fjMF.arrays();
+      amrex::ParallelFor(
+          fjMF, IntVect(AMREX_D_DECL(1, 1, 1)),
+          [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k) noexcept {
+            const auto arrFJ = arrFJOut[nb];
+            const auto arrBin = arrBinAll[nb];
+            const amrex::Dim3 fjLo = amrex::lbound(arrFJ);
+            const amrex::Dim3 fjHi = amrex::ubound(arrFJ);
+            const int iLo = fjLo.x + 1, iHi = fjHi.x - 1;
+            const int jLo = fjLo.y + 1, jHi = fjHi.y - 1;
+            const int kLo = (nDim > 2) ? (fjLo.z + 1) : fjLo.z;
+            const int kHi = (nDim > 2) ? (fjHi.z - 1) : fjHi.z;
+            if (i > iHi || j > jHi || (nDim > 2 && k > kHi))
+              return;
+            if (upwindDir[ix_] && i >= iLo) {
+              arrFJ(i, j, k, 0) = upwind_face_jump_typed<ix_, UpwindJumpReal>(
+                  arrBin, i, j, k, iy_, limTypeUp, sensorFloorUpT);
+              arrFJ(i, j, k, 1) = upwind_face_jump_typed<ix_, UpwindJumpReal>(
+                  arrBin, i, j, k, iz_, limTypeUp, sensorFloorUpT);
+            }
+            if (upwindDir[iy_] && j >= jLo) {
+              arrFJ(i, j, k, 2) = upwind_face_jump_typed<iy_, UpwindJumpReal>(
+                  arrBin, i, j, k, ix_, limTypeUp, sensorFloorUpT);
+              arrFJ(i, j, k, 3) = upwind_face_jump_typed<iy_, UpwindJumpReal>(
+                  arrBin, i, j, k, iz_, limTypeUp, sensorFloorUpT);
+            }
+            if (nDim > 2 && upwindDir[iz_] && k >= kLo) {
+              arrFJ(i, j, k, 4) = upwind_face_jump_typed<iz_, UpwindJumpReal>(
+                  arrBin, i, j, k, ix_, limTypeUp, sensorFloorUpT);
+              arrFJ(i, j, k, 5) = upwind_face_jump_typed<iz_, UpwindJumpReal>(
+                  arrBin, i, j, k, iy_, limTypeUp, sensorFloorUpT);
+            }
+          });
+    }
+    const auto arrFJAll = doUpwind ? nodeUpwindFaceJump[iLev].const_arrays()
+                                   : amrex::MultiArray4<UpwindJumpReal const>{};
 
     amrex::ParallelFor(Eout, [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                                   int k) noexcept {
@@ -378,12 +429,10 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
         bz = arrB(i, j, k, iz_);
       }
 
-      // Convection term: E = -U_i x B
       Real ex = -(vi * bz - wi * by);
       Real ey = -(wi * bx - ui * bz);
       Real ez = -(ui * by - vi * bx);
 
-      // J = curl(B)/(4*pi)
       Real jx = 0.0, jy = 0.0, jz = 0.0;
       if (needJ) {
         if (inlineJLocal) {
@@ -460,6 +509,7 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       }
 
       if (doUpwind && (rho > 0 || fixedSpeedUp > 0)) {
+        const auto arrFJ = arrFJAll[nb];
         Real cFast = 0.0, bAbs = 0.0;
         Real ue[nDim3] = { ui, vi, wi };
         if (fixedSpeedUp <= 0) {
@@ -479,10 +529,24 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
                                         : std::abs(ue[ix_]) + cFast +
                                               coefWhistlerUp * 0.25 * bAbs *
                                                   invRhoEff * invDxUp[ix_]);
-          ey -= halfA * upwind_node_jump_comp_inline<ix_>(
-                            arrBin, i, j, k, iz_, limTypeUp, sensorFloorUp);
-          ez += halfA * upwind_node_jump_comp_inline<ix_>(
-                            arrBin, i, j, k, iy_, limTypeUp, sensorFloorUp);
+          const Real jY =
+              (nDim > 2)
+                  ? 0.25 * (static_cast<Real>(arrFJ(i, j - 1, k - 1, 0)) +
+                            static_cast<Real>(arrFJ(i, j, k - 1, 0)) +
+                            static_cast<Real>(arrFJ(i, j - 1, k, 0)) +
+                            static_cast<Real>(arrFJ(i, j, k, 0)))
+                  : 0.5 * (static_cast<Real>(arrFJ(i, j - 1, k, 0)) +
+                           static_cast<Real>(arrFJ(i, j, k, 0)));
+          const Real jZ =
+              (nDim > 2)
+                  ? 0.25 * (static_cast<Real>(arrFJ(i, j - 1, k - 1, 1)) +
+                            static_cast<Real>(arrFJ(i, j, k - 1, 1)) +
+                            static_cast<Real>(arrFJ(i, j - 1, k, 1)) +
+                            static_cast<Real>(arrFJ(i, j, k, 1)))
+                  : 0.5 * (static_cast<Real>(arrFJ(i, j - 1, k, 1)) +
+                           static_cast<Real>(arrFJ(i, j, k, 1)));
+          ey -= halfA * jZ;
+          ez += halfA * jY;
         }
         if (upwindDir[iy_]) {
           const Real halfA =
@@ -490,10 +554,24 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
                                         : std::abs(ue[iy_]) + cFast +
                                               coefWhistlerUp * 0.25 * bAbs *
                                                   invRhoEff * invDxUp[iy_]);
-          ex += halfA * upwind_node_jump_comp_inline<iy_>(
-                            arrBin, i, j, k, iz_, limTypeUp, sensorFloorUp);
-          ez -= halfA * upwind_node_jump_comp_inline<iy_>(
-                            arrBin, i, j, k, ix_, limTypeUp, sensorFloorUp);
+          const Real jX =
+              (nDim > 2)
+                  ? 0.25 * (static_cast<Real>(arrFJ(i - 1, j, k - 1, 2)) +
+                            static_cast<Real>(arrFJ(i, j, k - 1, 2)) +
+                            static_cast<Real>(arrFJ(i - 1, j, k, 2)) +
+                            static_cast<Real>(arrFJ(i, j, k, 2)))
+                  : 0.5 * (static_cast<Real>(arrFJ(i - 1, j, k, 2)) +
+                           static_cast<Real>(arrFJ(i, j, k, 2)));
+          const Real jZ =
+              (nDim > 2)
+                  ? 0.25 * (static_cast<Real>(arrFJ(i - 1, j, k - 1, 3)) +
+                            static_cast<Real>(arrFJ(i, j, k - 1, 3)) +
+                            static_cast<Real>(arrFJ(i - 1, j, k, 3)) +
+                            static_cast<Real>(arrFJ(i, j, k, 3)))
+                  : 0.5 * (static_cast<Real>(arrFJ(i - 1, j, k, 3)) +
+                           static_cast<Real>(arrFJ(i, j, k, 3)));
+          ex += halfA * jZ;
+          ez -= halfA * jX;
         }
         if (nDim > 2 && upwindDir[iz_]) {
           const Real halfA =
@@ -501,10 +579,16 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
                                         : std::abs(ue[iz_]) + cFast +
                                               coefWhistlerUp * 0.25 * bAbs *
                                                   invRhoEff * invDxUp[iz_]);
-          ex -= halfA * upwind_node_jump_comp_inline<iz_>(
-                            arrBin, i, j, k, iy_, limTypeUp, sensorFloorUp);
-          ey += halfA * upwind_node_jump_comp_inline<iz_>(
-                            arrBin, i, j, k, ix_, limTypeUp, sensorFloorUp);
+          const Real jX = 0.25 * (static_cast<Real>(arrFJ(i - 1, j - 1, k, 4)) +
+                                  static_cast<Real>(arrFJ(i, j - 1, k, 4)) +
+                                  static_cast<Real>(arrFJ(i - 1, j, k, 4)) +
+                                  static_cast<Real>(arrFJ(i, j, k, 4)));
+          const Real jY = 0.25 * (static_cast<Real>(arrFJ(i - 1, j - 1, k, 5)) +
+                                  static_cast<Real>(arrFJ(i, j - 1, k, 5)) +
+                                  static_cast<Real>(arrFJ(i - 1, j, k, 5)) +
+                                  static_cast<Real>(arrFJ(i, j, k, 5)));
+          ex -= halfA * jY;
+          ey += halfA * jX;
         }
       }
 
