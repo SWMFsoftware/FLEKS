@@ -1,6 +1,7 @@
 #ifndef _PICREGIONMAP_H_
 #define _PICREGIONMAP_H_
 
+#include <istream>
 #include <string>
 
 #include <AMReX_Array.H>
@@ -99,7 +100,7 @@ public:
   // The blocks as text for the restart files: -1 outside the region, and the
   // number of steps since the block was needed inside.
   std::string to_string(long nStep) const;
-  void from_string(const std::string& text, long nStep);
+  void read(std::istream& in, long nStep);
 
 private:
   // Is the center of a cell in the shapes, which move by shift?

@@ -67,7 +67,8 @@ blocks with a drift at the first check must be the same. A rerun with a fixed
 region of the same first cells must give the same energies until the next check, to 1e-10,
 because both start with the particles of the initial condition. Other reruns have another
 number of processes, a temperature threshold that selects all cells, an adaptive time step,
-for which the first report must contain the way of the electrons, and bad input.
+for which the first report must contain the way of the electrons, and bad input. A restart
+between two checks must report the same way of the electrons.
 
 Every case checks that total energy and the mass of each species are conserved
 and, without a PIC region, that a fluid species has no particles. NaN in a log or plot, a missing plot and a

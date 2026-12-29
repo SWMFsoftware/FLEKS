@@ -209,8 +209,7 @@ std::string PicRegionMap::to_string(long nStep) const {
 }
 
 //==========================================================
-void PicRegionMap::from_string(const std::string& text, long nStep) {
-  std::stringstream in(text);
+void PicRegionMap::read(std::istream& in, long nStep) {
   bool isGood = true;
   for (int d = 0; d < nDim; ++d) {
     int n = 0;

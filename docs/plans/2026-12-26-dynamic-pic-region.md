@@ -281,6 +281,7 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 - **Replay tool.** It read the wrong velocity unit if a plot had no density of the ions, overestimated the drift by the factor of `#SCALINGFACTOR`, and showed no anisotropy if the plot had no pressure tensor. The replays in Section 2 are not affected.
 - **Stencil of the replay.** It took $\nabla\times\mathbf B$ from centered differences at the nodes. FLEKS uses the differences between opposite faces at the cell centers. In the test `region_trigger`, the drift of blocks above 0.1 was wrong by up to 66%, and the largest drift by 2–3%. The shares in Section 2 hardly change: 24.3% becomes 24.4% for the first GEM run with the chosen rule, and 33.3% becomes 32.5% for the first part of a drifting run.
 - **Cells with a single particle.** Their pressure is only roundoff, which could fire the anisotropy trigger or stop the drift trigger. This needs blocks of one cell or nearly empty blocks. No run above has them.
+- **Restart.** The warning about the buffer was missing from a restart until the next check. The speed of the electrons is now in the restart files.
 
 **Not covered:** other problems than GEM. 3D reconnection on 6 processes has [its own plan and results](2026-12-27-3d-reconnection.md).
 

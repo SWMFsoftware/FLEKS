@@ -17,6 +17,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 
 #include "GridUtility.h"
 #include "MomentFluidKernels.h"
@@ -94,7 +95,8 @@ void Pic::save_restart_region(const std::string& prefix) const {
   if (!region.is_dynamic() || !ParallelDescriptor::IOProcessor())
     return;
   std::ofstream file(prefix + "_picRegion.txt");
-  file << region.to_string(tc->get_cycle());
+  file << region.to_string(tc->get_cycle()) << std::setprecision(17)
+       << electronSpeed_ << "\n";
 }
 
 //==========================================================
@@ -110,7 +112,11 @@ void Pic::read_restart_region() {
           name + " is missing.");
   Vector<char> text;
   ParallelDescriptor::ReadAndBcastFile(name, text);
-  region.from_string(text.dataPtr(), tc->get_cycle());
+  std::istringstream in(text.dataPtr());
+  region.read(in, tc->get_cycle());
+  // Older files end here. The next check finds the speed again.
+  if (!(in >> electronSpeed_))
+    electronSpeed_ = 0.0;
 }
 
 //==========================================================

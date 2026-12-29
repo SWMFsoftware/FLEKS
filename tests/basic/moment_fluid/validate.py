@@ -907,6 +907,23 @@ def _check_region_trigger(rows, text):
     if not (n_replay and int(n_replay[1]) == n_first == 64):
         return False, f"{n_first:.0f} blocks fire at first, not as in\n{run.stdout}"
 
+    # A restart between two checks still knows how fast the electrons are.
+    saved = os.path.join(RUN_DIR, "saved")
+    shutil.rmtree(saved, ignore_errors=True)
+    try:
+        out, _ = _rerun(
+            {"MaxIter": 7, "dnReport": 1},
+            edit=lambda deck: _save_restart(deck, 7),
+            read=lambda folder: shutil.copytree(_restart_out(folder), saved),
+        )
+        again, _ = _rerun({"MaxIter": 8, "dnReport": 1}, restart=saved)
+    finally:
+        shutil.rmtree(saved, ignore_errors=True)
+    before, after = (re.findall(r"electrons move (\S+) cells", o) for o in (out, again))
+    text += f", {before[-1]} cells before and {after[0]} after a restart"
+    if not (len(before) == 7 and before[-1] == after[0] != "0"):
+        return False, text
+
     # Another number of processes gives the same energies.
     n_proc = 1 if _n_proc() > 1 else 2
     _, other = _rerun({"MaxIter": 30}, n_proc=n_proc)
