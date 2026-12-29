@@ -15,6 +15,38 @@
 
 using namespace amrex;
 
+namespace fleks_deposit_detail {
+
+inline int ceil_log2_u32(std::uint32_t v) noexcept {
+  int bits = 0;
+  std::uint32_t p = 1;
+  while (p < v && bits < 32) {
+    p <<= 1;
+    ++bits;
+  }
+  return bits > 0 ? bits : 1;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void fill_particle_moments(
+    Real up, Real vp, Real wp, Real qp, Real pMoments[nMoments]) noexcept {
+  pMoments[iNum_] = Real(1.0);
+  pMoments[iRho_] = qp;
+  const Real mx = qp * up;
+  const Real my = qp * vp;
+  const Real mz = qp * wp;
+  pMoments[iMx_] = mx;
+  pMoments[iMy_] = my;
+  pMoments[iMz_] = mz;
+  pMoments[iPxx_] = mx * up;
+  pMoments[iPyy_] = my * vp;
+  pMoments[iPzz_] = mz * wp;
+  pMoments[iPxy_] = mx * vp;
+  pMoments[iPxz_] = mx * wp;
+  pMoments[iPyz_] = my * wp;
+}
+
+} // namespace fleks_deposit_detail
+
 namespace {
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void deposit_charge(
@@ -490,74 +522,493 @@ Real Particles<NStructReal, NStructInt>::sum_moments(
       const Dim3 lo = init_dim3(0);
       const Dim3 hi = init_dim3(1);
 
-      ReduceOps<ReduceOpSum> reduceOp;
-      ReduceData<Real> reduceData(reduceOp);
+      // Level-batched cell-binned CUB radix sort + corner-per-thread sub-warp
+      // cooperative load with __shfl_sync + parity checkerboard (0 global
+      // atomics and 0 shared-memory atomics for in-box particles).
+      auto& sc = depositScratch;
+      sc.hBoxMeta.clear();
+      sc.hPartPtrs.clear();
+      sc.hMomArrs.clear();
 
+      const Box dom = Geom(iLev).Domain();
+      int totalNP = 0;
+      int totalKeys = 0;
+      int maxBinNy = 1;
+      int maxBinNz = 1;
       for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
         const int np = static_cast<int>(pti.numParticles());
         if (np == 0)
           continue;
-        const ParticleType* const pData = pti.GetArrayOfStructs()().data();
-        const Array4<Real> momentsArr = momentsMF[iLev][pti].array();
+        Box bBox = pti.validbox();
+        for (int d = 0; d < AMREX_SPACEDIM; ++d) {
+          if (dom.length(d) > 1)
+            bBox.grow(d, 1);
+        }
+        const Box mBox = momentsMF[iLev][pti].box();
+        const Box safeCellBox(mBox.smallEnd(),
+                              mBox.bigEnd() - IntVect::TheUnitVector());
+        bBox &= safeCellBox;
+        if (bBox.isEmpty())
+          continue;
+        const Dim3 bLo = amrex::lbound(bBox);
+        const Dim3 bLen = amrex::length(bBox);
+        const int nBins = bLen.x * bLen.y * bLen.z;
+        sc.hBoxMeta.push_back(DepositBoxMeta{ pti.index(), np, totalNP,
+                                              totalKeys, nBins, bLo, bLen });
+        sc.hPartPtrs.push_back(
+            reinterpret_cast<std::uintptr_t>(pti.GetArrayOfStructs()().data()));
+        sc.hMomArrs.push_back(momentsMF[iLev][pti].array());
+        totalNP += np;
+        totalKeys += nBins;
+        maxBinNy = std::max(maxBinNy, bLen.y);
+        maxBinNz = std::max(maxBinNz, bLen.z);
+      }
 
-        reduceOp.eval(
-            np, reduceData,
-            [=] AMREX_GPU_DEVICE(int ip) noexcept -> GpuTuple<Real> {
-              const ParticleType& p = pData[ip];
-              if (p.id() < 0)
-                return { Real(0.0) };
+      const int nBoxes = static_cast<int>(sc.hBoxMeta.size());
+      if (nBoxes > 0 && totalNP > 0 && totalKeys > 0) {
+        sc.dBoxMeta.resize(nBoxes);
+        sc.dPartPtrs.resize(nBoxes);
+        sc.dMomArrs.resize(nBoxes);
+        sc.dFallbackEnergy.resize(2);
+        sc.keysIn.resize(totalNP);
+        sc.keysOut.resize(totalNP);
+        sc.valsIn.resize(totalNP);
+        sc.valsOut.resize(totalNP);
+        sc.cellStart.resize(totalKeys);
+        sc.cellEnd.resize(totalKeys);
+        sc.cellEnergy.resize(totalKeys);
 
+        amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hBoxMeta.begin(),
+                              sc.hBoxMeta.end(), sc.dBoxMeta.begin());
+        amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hPartPtrs.begin(),
+                              sc.hPartPtrs.end(), sc.dPartPtrs.begin());
+        amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hMomArrs.begin(),
+                              sc.hMomArrs.end(), sc.dMomArrs.begin());
+
+        Real* const dFallbackE = sc.dFallbackEnergy.data();
+        std::uint32_t* const keysInPtr = sc.keysIn.data();
+        std::uint32_t* const keysOutPtr = sc.keysOut.data();
+        int* const valsInPtr = sc.valsIn.data();
+        int* const valsOutPtr = sc.valsOut.data();
+        int* const startPtr = sc.cellStart.data();
+        int* const endPtr = sc.cellEnd.data();
+        Real* const cellEPtr = sc.cellEnergy.data();
+        const std::uintptr_t* const partPtrs = sc.dPartPtrs.data();
+        const Array4<Real>* const momArrs = sc.dMomArrs.data();
+        const DepositBoxMeta* const boxMetaPtr = sc.dBoxMeta.data();
+        const std::uint32_t sentinel = static_cast<std::uint32_t>(totalKeys);
+
+        amrex::ParallelFor(2, [=] AMREX_GPU_DEVICE(int i)
+                                  noexcept { dFallbackE[i] = Real(0); });
+
+        for (int bi = 0; bi < nBoxes; ++bi) {
+          const DepositBoxMeta meta = sc.hBoxMeta[bi];
+          amrex::ParallelFor(meta.np, [=] AMREX_GPU_DEVICE(int ip) noexcept {
+            const ParticleType* const pData =
+                reinterpret_cast<const ParticleType*>(partPtrs[bi]);
+            const ParticleType& p = pData[ip];
+            const int gip = meta.partOff + ip;
+            valsInPtr[gip] = ip;
+            if (p.id() < 0) {
+              keysInPtr[gip] = sentinel;
+              return;
+            }
+            const RealVect pos = p.pos();
+            int i0 = static_cast<int>(
+                amrex::Math::floor((pos[0] - ploTile[0]) * invDxTile[0]));
+            int j0 = static_cast<int>(
+                amrex::Math::floor((pos[1] - ploTile[1]) * invDxTile[1]));
+#if (AMREX_SPACEDIM > 2)
+            int k0 = static_cast<int>(
+                amrex::Math::floor((pos[2] - ploTile[2]) * invDxTile[2]));
+#else
+            constexpr int k0 = 0;
+#endif
+            const int lx = i0 - meta.binLo.x;
+            const int ly = j0 - meta.binLo.y;
+            const int lz = k0 - meta.binLo.z;
+            if (lx < 0 || lx >= meta.binLen.x || ly < 0 ||
+                ly >= meta.binLen.y ||
+                (nDim > 2 && (lz < 0 || lz >= meta.binLen.z))) {
               const Real up = p.rdata(iup);
               const Real vp = p.rdata(ivp);
               const Real wp = p.rdata(iwp);
               const Real qp = p.rdata(iqp);
-
               IntVect loIdx;
               RealVect dShift;
               Real coef[2][2][2];
-              find_node_interpolation(p.pos(), ploTile, invDxTile, loIdx,
-                                      dShift, coef);
-
+              find_node_interpolation(pos, ploTile, invDxTile, loIdx, dShift,
+                                      coef);
               Real pMoments[nMoments];
-              pMoments[iNum_] = Real(1.0);
-              pMoments[iRho_] = qp;
-              const Real mx = qp * up;
-              const Real my = qp * vp;
-              const Real mz = qp * wp;
-              pMoments[iMx_] = mx;
-              pMoments[iMy_] = my;
-              pMoments[iMz_] = mz;
-              pMoments[iPxx_] = mx * up;
-              pMoments[iPyy_] = my * vp;
-              pMoments[iPzz_] = mz * wp;
-              pMoments[iPxy_] = mx * vp;
-              pMoments[iPxz_] = mx * wp;
-              pMoments[iPyz_] = my * wp;
-
-              const int i0 = loIdx[ix_];
-              const int j0 = loIdx[iy_];
+              fleks_deposit_detail::fill_particle_moments(up, vp, wp, qp,
+                                                          pMoments);
+              const Array4<Real> mArr = momArrs[bi];
+              const int mi0 = loIdx[ix_];
+              const int mj0 = loIdx[iy_];
 #if (AMREX_SPACEDIM > 2)
-              const int k0 = loIdx[iz_];
+              const int mk0 = loIdx[iz_];
 #else
-              constexpr int k0 = 0;
+              constexpr int mk0 = 0;
 #endif
               for (int iVar = 0; iVar < nMoments; ++iVar) {
                 const Real mVal = pMoments[iVar];
-                for (int kk = lo.z; kk <= hi.z; ++kk) {
-                  for (int jj = lo.y; jj <= hi.y; ++jj) {
-                    for (int ii = lo.x; ii <= hi.x; ++ii) {
-                      deposit_add(&momentsArr(i0 + ii, j0 + jj, k0 + kk, iVar),
+                for (int kk = lo.z; kk <= hi.z; ++kk)
+                  for (int jj = lo.y; jj <= hi.y; ++jj)
+                    for (int ii = lo.x; ii <= hi.x; ++ii)
+                      deposit_add(&mArr(mi0 + ii, mj0 + jj, mk0 + kk, iVar),
                                   coef[ii][jj][kk] * mVal);
-                    }
-                  }
+              }
+              deposit_add(&dFallbackE[0], qp * (up * up + vp * vp + wp * wp));
+              keysInPtr[gip] = sentinel;
+              return;
+            }
+            const int lb = lx + meta.binLen.x * (ly + meta.binLen.y * lz);
+            keysInPtr[gip] = static_cast<std::uint32_t>(meta.binOff + lb);
+          });
+        }
+
+        const int endBit = fleks_deposit_detail::ceil_log2_u32(
+            static_cast<std::uint32_t>(totalKeys + 1));
+        gpu_radix_sort_pairs_u32_i32(keysInPtr, keysOutPtr, valsInPtr,
+                                     valsOutPtr, totalNP, endBit, sc.cubTemp);
+
+        amrex::ParallelFor(totalKeys, [=] AMREX_GPU_DEVICE(int b) noexcept {
+          startPtr[b] = 0;
+          endPtr[b] = 0;
+          cellEPtr[b] = Real(0);
+        });
+        amrex::ParallelFor(totalNP, [=] AMREX_GPU_DEVICE(int idx) noexcept {
+          const std::uint32_t key = keysOutPtr[idx];
+          if (key >= sentinel)
+            return;
+          if (idx == 0 || keysOutPtr[idx - 1] != key)
+            startPtr[key] = idx;
+          if (idx + 1 == totalNP || keysOutPtr[idx + 1] != key)
+            endPtr[key] = idx + 1;
+        });
+
+        // Build parity-color metadata across all boxes in one pinned buffer.
+        const int cyMax = (maxBinNy > 1) ? 2 : 1;
+        const int czMax = (nDim > 2 && maxBinNz > 1) ? 2 : 1;
+        int colorMetaOff[8] = {};
+        int colorMetaCnt[8] = {};
+        int colorCellCnt[8] = {};
+        int nColors = 0;
+        sc.hColorMeta.clear();
+        for (int cz = 0; cz < czMax; ++cz) {
+          for (int cy = 0; cy < cyMax; ++cy) {
+            for (int cx = 0; cx < 2; ++cx) {
+              const int c = nColors++;
+              colorMetaOff[c] = static_cast<int>(sc.hColorMeta.size());
+              int cCells = 0;
+              for (int bi = 0; bi < nBoxes; ++bi) {
+                const auto& m = sc.hBoxMeta[bi];
+                const int iFirst = m.binLo.x + ((cx - (m.binLo.x & 1)) & 1);
+                const int iLast = m.binLo.x + m.binLen.x - 1;
+                const int nxC =
+                    (iFirst <= iLast) ? ((iLast - iFirst) / 2 + 1) : 0;
+                int jFirst = m.binLo.y;
+                int nyC = m.binLen.y;
+                if (cyMax > 1) {
+                  jFirst = m.binLo.y + ((cy - (m.binLo.y & 1)) & 1);
+                  const int jLast = m.binLo.y + m.binLen.y - 1;
+                  nyC = (jFirst <= jLast) ? ((jLast - jFirst) / 2 + 1) : 0;
+                }
+                int kFirst = m.binLo.z;
+                int nzC = m.binLen.z;
+                if (czMax > 1) {
+                  kFirst = m.binLo.z + ((cz - (m.binLo.z & 1)) & 1);
+                  const int kLast = m.binLo.z + m.binLen.z - 1;
+                  nzC = (kFirst <= kLast) ? ((kLast - kFirst) / 2 + 1) : 0;
+                }
+                const int nC = nxC * nyC * nzC;
+                if (nC <= 0)
+                  continue;
+                sc.hColorMeta.push_back(DepositColorBoxMeta{
+                    bi, iFirst, jFirst, kFirst, nxC, nyC, nzC, cCells });
+                cCells += nC;
+              }
+              colorMetaCnt[c] =
+                  static_cast<int>(sc.hColorMeta.size()) - colorMetaOff[c];
+              colorCellCnt[c] = cCells;
+            }
+          }
+        }
+
+        const int totalColorMeta = static_cast<int>(sc.hColorMeta.size());
+        sc.dColorMeta.resize(totalColorMeta);
+        if (totalColorMeta > 0) {
+          amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hColorMeta.begin(),
+                                sc.hColorMeta.end(), sc.dColorMeta.begin());
+        }
+        const DepositColorBoxMeta* const cMetaPtr = sc.dColorMeta.data();
+
+        constexpr int nCorners = (AMREX_SPACEDIM == 3) ? 8 : 4;
+        const bool useHighPpcBlock =
+            (static_cast<long long>(totalNP) >= 128LL * totalKeys);
+
+        for (int c = 0; c < nColors; ++c) {
+          const int cCells = colorCellCnt[c];
+          const int cOff = colorMetaOff[c];
+          const int cBoxCnt = colorMetaCnt[c];
+          if (cCells <= 0 || cBoxCnt <= 0)
+            continue;
+
+          if (!useHighPpcBlock) {
+            amrex::ParallelFor(cCells * nCorners, [=] AMREX_GPU_DEVICE(
+                                                      int tid) noexcept {
+              const int cellOrd = tid / nCorners;
+              const int lane = tid % nCorners;
+              const int ii = lane & 1;
+              const int jj = (lane >> 1) & 1;
+              const int kk = (nDim > 2) ? ((lane >> 2) & 1) : 0;
+
+              int loB = 0;
+              int hiB = cBoxCnt - 1;
+              while (loB < hiB) {
+                const int mid = (loB + hiB + 1) >> 1;
+                if (cMetaPtr[cOff + mid].cellOff <= cellOrd)
+                  loB = mid;
+                else
+                  hiB = mid - 1;
+              }
+              const DepositColorBoxMeta cm = cMetaPtr[cOff + loB];
+              const DepositBoxMeta bm = boxMetaPtr[cm.bi];
+              const int localOrd = cellOrd - cm.cellOff;
+              const int ixC = localOrd % cm.nxC;
+              const int iyC = (localOrd / cm.nxC) % cm.nyC;
+              const int izC = localOrd / (cm.nxC * cm.nyC);
+              const int i0 = cm.iFirst + 2 * ixC;
+              const int j0 = cm.jFirst + (cyMax > 1 ? 2 * iyC : iyC);
+              const int k0 = cm.kFirst + (czMax > 1 ? 2 * izC : izC);
+              const int lb = (i0 - bm.binLo.x) +
+                             bm.binLen.x * ((j0 - bm.binLo.y) +
+                                            bm.binLen.y * (k0 - bm.binLo.z));
+              const int gb = bm.binOff + lb;
+              const int beg = startPtr[gb];
+              const int end = endPtr[gb];
+              if (beg >= end)
+                return;
+
+              const ParticleType* const pData =
+                  reinterpret_cast<const ParticleType*>(partPtrs[cm.bi]);
+              Real acc[nMoments];
+              for (int v = 0; v < nMoments; ++v)
+                acc[v] = Real(0);
+              Real eAcc = Real(0);
+
+              for (int base = beg; base < end; base += nCorners) {
+                const int cnt = amrex::min(nCorners, end - base);
+                Real fxL = Real(0), fyL = Real(0);
+#if (AMREX_SPACEDIM > 2)
+                Real fzL = Real(0);
+#endif
+                Real qpL = Real(0), mxL = Real(0), myL = Real(0);
+                Real mzL = Real(0), pxxL = Real(0), pyyL = Real(0);
+                Real pzzL = Real(0), pxyL = Real(0), pxzL = Real(0);
+                Real pyzL = Real(0);
+                if (lane < cnt) {
+                  const int pidx = valsOutPtr[base + lane];
+                  const ParticleType& p = pData[pidx];
+                  const Real up = p.rdata(iup);
+                  const Real vp = p.rdata(ivp);
+                  const Real wp = p.rdata(iwp);
+                  qpL = p.rdata(iqp);
+                  fxL = (p.pos(0) - ploTile[0]) * invDxTile[0] - i0;
+                  fyL = (p.pos(1) - ploTile[1]) * invDxTile[1] - j0;
+#if (AMREX_SPACEDIM > 2)
+                  fzL = (p.pos(2) - ploTile[2]) * invDxTile[2] - k0;
+#endif
+                  mxL = qpL * up;
+                  myL = qpL * vp;
+                  mzL = qpL * wp;
+                  pxxL = mxL * up;
+                  pyyL = myL * vp;
+                  pzzL = mzL * wp;
+                  pxyL = mxL * vp;
+                  pxzL = mxL * wp;
+                  pyzL = myL * wp;
+                  eAcc += qpL * (up * up + vp * vp + wp * wp);
+                }
+                for (int r = 0; r < cnt; ++r) {
+                  const Real fx = gpu_subwarp_shfl<nCorners>(fxL, r);
+                  const Real fy = gpu_subwarp_shfl<nCorners>(fyL, r);
+                  Real w =
+                      (ii ? fx : (Real(1) - fx)) * (jj ? fy : (Real(1) - fy));
+#if (AMREX_SPACEDIM > 2)
+                  const Real fz = gpu_subwarp_shfl<nCorners>(fzL, r);
+                  w *= (kk ? fz : (Real(1) - fz));
+#endif
+                  acc[iRho_] += w * gpu_subwarp_shfl<nCorners>(qpL, r);
+                  acc[iMx_] += w * gpu_subwarp_shfl<nCorners>(mxL, r);
+                  acc[iMy_] += w * gpu_subwarp_shfl<nCorners>(myL, r);
+                  acc[iMz_] += w * gpu_subwarp_shfl<nCorners>(mzL, r);
+                  acc[iPxx_] += w * gpu_subwarp_shfl<nCorners>(pxxL, r);
+                  acc[iPyy_] += w * gpu_subwarp_shfl<nCorners>(pyyL, r);
+                  acc[iPzz_] += w * gpu_subwarp_shfl<nCorners>(pzzL, r);
+                  acc[iPxy_] += w * gpu_subwarp_shfl<nCorners>(pxyL, r);
+                  acc[iPxz_] += w * gpu_subwarp_shfl<nCorners>(pxzL, r);
+                  acc[iPyz_] += w * gpu_subwarp_shfl<nCorners>(pyzL, r);
+                  acc[iNum_] += w;
                 }
               }
+              for (int off = nCorners / 2; off >= 1; off >>= 1)
+                eAcc += gpu_subwarp_shfl<nCorners>(eAcc, lane ^ off);
 
-              return { qp * (up * up + vp * vp + wp * wp) };
+              const Array4<Real> mArr = momArrs[cm.bi];
+              for (int v = 0; v < nMoments; ++v)
+                mArr(i0 + ii, j0 + jj, k0 + kk, v) += acc[v];
+              if (lane == 0)
+                cellEPtr[gb] = eAcc;
             });
-      }
+          } else {
+            constexpr int nThreads = 128;
+            constexpr int nSubWarps = nThreads / nCorners;
+            constexpr std::size_t smemBytes =
+                static_cast<std::size_t>(nSubWarps * nCorners *
+                                         (nMoments + 1)) *
+                sizeof(Real);
+            launch_tiled_smem_gpu<nThreads>(
+                cCells, smemBytes, [=] AMREX_GPU_DEVICE() noexcept {
+                  const int cellOrd = gpu_block_idx_x();
+                  const int tid = gpu_thread_idx_x();
+                  const int lane = tid % nCorners;
+                  const int subW = tid / nCorners;
+                  const int ii = lane & 1;
+                  const int jj = (lane >> 1) & 1;
+                  const int kk = (nDim > 2) ? ((lane >> 2) & 1) : 0;
 
-      energy += amrex::get<0>(reduceData.value(reduceOp));
+                  int loB = 0;
+                  int hiB = cBoxCnt - 1;
+                  while (loB < hiB) {
+                    const int mid = (loB + hiB + 1) >> 1;
+                    if (cMetaPtr[cOff + mid].cellOff <= cellOrd)
+                      loB = mid;
+                    else
+                      hiB = mid - 1;
+                  }
+                  const DepositColorBoxMeta cm = cMetaPtr[cOff + loB];
+                  const DepositBoxMeta bm = boxMetaPtr[cm.bi];
+                  const int localOrd = cellOrd - cm.cellOff;
+                  const int ixC = localOrd % cm.nxC;
+                  const int iyC = (localOrd / cm.nxC) % cm.nyC;
+                  const int izC = localOrd / (cm.nxC * cm.nyC);
+                  const int i0 = cm.iFirst + 2 * ixC;
+                  const int j0 = cm.jFirst + (cyMax > 1 ? 2 * iyC : iyC);
+                  const int k0 = cm.kFirst + (czMax > 1 ? 2 * izC : izC);
+                  const int lb =
+                      (i0 - bm.binLo.x) +
+                      bm.binLen.x *
+                          ((j0 - bm.binLo.y) + bm.binLen.y * (k0 - bm.binLo.z));
+                  const int gb = bm.binOff + lb;
+                  const int beg = startPtr[gb];
+                  const int end = endPtr[gb];
+
+                  Real acc[nMoments];
+                  for (int v = 0; v < nMoments; ++v)
+                    acc[v] = Real(0);
+                  Real eAcc = Real(0);
+
+                  if (beg < end) {
+                    const ParticleType* const pData =
+                        reinterpret_cast<const ParticleType*>(partPtrs[cm.bi]);
+                    for (int base = beg + subW * nCorners; base < end;
+                         base += nSubWarps * nCorners) {
+                      const int cnt = amrex::min(nCorners, end - base);
+                      Real fxL = Real(0), fyL = Real(0);
+#if (AMREX_SPACEDIM > 2)
+                      Real fzL = Real(0);
+#endif
+                      Real qpL = Real(0), mxL = Real(0), myL = Real(0);
+                      Real mzL = Real(0), pxxL = Real(0), pyyL = Real(0);
+                      Real pzzL = Real(0), pxyL = Real(0), pxzL = Real(0);
+                      Real pyzL = Real(0);
+                      if (lane < cnt) {
+                        const int pidx = valsOutPtr[base + lane];
+                        const ParticleType& p = pData[pidx];
+                        const Real up = p.rdata(iup);
+                        const Real vp = p.rdata(ivp);
+                        const Real wp = p.rdata(iwp);
+                        qpL = p.rdata(iqp);
+                        fxL = (p.pos(0) - ploTile[0]) * invDxTile[0] - i0;
+                        fyL = (p.pos(1) - ploTile[1]) * invDxTile[1] - j0;
+#if (AMREX_SPACEDIM > 2)
+                        fzL = (p.pos(2) - ploTile[2]) * invDxTile[2] - k0;
+#endif
+                        mxL = qpL * up;
+                        myL = qpL * vp;
+                        mzL = qpL * wp;
+                        pxxL = mxL * up;
+                        pyyL = myL * vp;
+                        pzzL = mzL * wp;
+                        pxyL = mxL * vp;
+                        pxzL = mxL * wp;
+                        pyzL = myL * wp;
+                        eAcc += qpL * (up * up + vp * vp + wp * wp);
+                      }
+                      for (int r = 0; r < cnt; ++r) {
+                        const Real fx = gpu_subwarp_shfl<nCorners>(fxL, r);
+                        const Real fy = gpu_subwarp_shfl<nCorners>(fyL, r);
+                        Real w = (ii ? fx : (Real(1) - fx)) *
+                                 (jj ? fy : (Real(1) - fy));
+#if (AMREX_SPACEDIM > 2)
+                        const Real fz = gpu_subwarp_shfl<nCorners>(fzL, r);
+                        w *= (kk ? fz : (Real(1) - fz));
+#endif
+                        acc[iRho_] += w * gpu_subwarp_shfl<nCorners>(qpL, r);
+                        acc[iMx_] += w * gpu_subwarp_shfl<nCorners>(mxL, r);
+                        acc[iMy_] += w * gpu_subwarp_shfl<nCorners>(myL, r);
+                        acc[iMz_] += w * gpu_subwarp_shfl<nCorners>(mzL, r);
+                        acc[iPxx_] += w * gpu_subwarp_shfl<nCorners>(pxxL, r);
+                        acc[iPyy_] += w * gpu_subwarp_shfl<nCorners>(pyyL, r);
+                        acc[iPzz_] += w * gpu_subwarp_shfl<nCorners>(pzzL, r);
+                        acc[iPxy_] += w * gpu_subwarp_shfl<nCorners>(pxyL, r);
+                        acc[iPxz_] += w * gpu_subwarp_shfl<nCorners>(pxzL, r);
+                        acc[iPyz_] += w * gpu_subwarp_shfl<nCorners>(pyzL, r);
+                        acc[iNum_] += w;
+                      }
+                    }
+                  }
+
+                  Real* const smem = gpu_shared_mem<Real>();
+                  const int slot = (subW * nCorners + lane) * (nMoments + 1);
+                  for (int v = 0; v < nMoments; ++v)
+                    smem[slot + v] = acc[v];
+                  smem[slot + nMoments] = eAcc;
+                  gpu_block_sync();
+
+                  for (int off = nSubWarps / 2; off >= 1; off >>= 1) {
+                    if (subW < off) {
+                      const int dst = (subW * nCorners + lane) * (nMoments + 1);
+                      const int src =
+                          ((subW + off) * nCorners + lane) * (nMoments + 1);
+                      for (int v = 0; v <= nMoments; ++v)
+                        smem[dst + v] += smem[src + v];
+                    }
+                    gpu_block_sync();
+                  }
+
+                  if (subW == 0 && beg < end) {
+                    const Array4<Real> mArr = momArrs[cm.bi];
+                    const int dst = lane * (nMoments + 1);
+                    for (int v = 0; v < nMoments; ++v)
+                      mArr(i0 + ii, j0 + jj, k0 + kk, v) += smem[dst + v];
+                    if (lane == 0) {
+                      Real eTot = smem[dst + nMoments];
+                      for (int l = 1; l < nCorners; ++l)
+                        eTot += smem[l * (nMoments + 1) + nMoments];
+                      cellEPtr[gb] = eTot;
+                    }
+                  }
+                });
+          }
+        }
+
+        Real hostFallback = Real(0);
+        energy += gpu_sum_real_device(cellEPtr, totalKeys, &dFallbackE[1],
+                                      sc.cubTemp, dFallbackE, &hostFallback);
+        energy += hostFallback;
+      }
     } else {
       auto depositDirect = [&](const AoS& particles,
                                const Array4<Real>& momentsArr) -> Real {

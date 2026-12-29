@@ -23,6 +23,48 @@
 #include "SourceInterface.h"
 #include "TimeCtr.h"
 
+struct DepositBoxMeta {
+  int gridIdx = 0;
+  int np = 0;
+  int partOff = 0;
+  int binOff = 0;
+  int nBins = 0;
+  amrex::Dim3 binLo = { 0, 0, 0 };
+  amrex::Dim3 binLen = { 1, 1, 1 };
+};
+
+struct DepositColorBoxMeta {
+  int bi = 0;
+  int iFirst = 0;
+  int jFirst = 0;
+  int kFirst = 0;
+  int nxC = 0;
+  int nyC = 0;
+  int nzC = 0;
+  int cellOff = 0;
+};
+
+// Persistent per-species GPU scratch for CUB cell-binned moment deposition.
+struct FleksDepositScratch {
+  amrex::Gpu::DeviceVector<std::uint32_t> keysIn;
+  amrex::Gpu::DeviceVector<std::uint32_t> keysOut;
+  amrex::Gpu::DeviceVector<int> valsIn;
+  amrex::Gpu::DeviceVector<int> valsOut;
+  amrex::Gpu::DeviceVector<int> cellStart;
+  amrex::Gpu::DeviceVector<int> cellEnd;
+  amrex::Gpu::DeviceVector<amrex::Real> cellEnergy;
+  amrex::Gpu::DeviceVector<std::uint8_t> cubTemp;
+  amrex::Gpu::DeviceVector<DepositBoxMeta> dBoxMeta;
+  amrex::Gpu::DeviceVector<DepositColorBoxMeta> dColorMeta;
+  amrex::Gpu::DeviceVector<std::uintptr_t> dPartPtrs;
+  amrex::Gpu::DeviceVector<amrex::Array4<amrex::Real> > dMomArrs;
+  amrex::Gpu::DeviceVector<amrex::Real> dFallbackEnergy;
+  amrex::Gpu::PinnedVector<DepositBoxMeta> hBoxMeta;
+  amrex::Gpu::PinnedVector<DepositColorBoxMeta> hColorMeta;
+  amrex::Gpu::PinnedVector<std::uintptr_t> hPartPtrs;
+  amrex::Gpu::PinnedVector<amrex::Array4<amrex::Real> > hMomArrs;
+};
+
 class InitialCondition; // forward: Particles only stores a non-owning pointer
 class DiscontinuityBoundaryManager;
 
@@ -2154,6 +2196,8 @@ public:
   }
 
   void calculate_particle_quality(amrex::Vector<amrex::MultiFab>& quality);
+
+  FleksDepositScratch depositScratch;
 };
 
 class IOParticles : public PicParticles {
