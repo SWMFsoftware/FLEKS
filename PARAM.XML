@@ -308,7 +308,8 @@ implementation. Optional sub-parameters include:
   waveLengthX, waveLengthY Wavelengths / domain size for perturbation
   pertType                Perturbation mode ("standard" or "gaussian")
   uxFlow, uyFlow, uzFlow  Uniform flow of the whole configuration in code units, with
-                          E = -u x B
+                          E = -u x B. The flow must be perpendicular to the current: 0
+                          for uzFlow, and also for uxFlow with useUniformPressure
 </command>
 
 <command name="TESTPARTICLENUMBER">

@@ -366,6 +366,9 @@ void GemIC::set_fields(PicICFields& fields) const {
 
     // E = -u x B of the uniform flow
     const amrex::Real u[3] = { uFlow_[ix_], uFlow_[iy_], uFlow_[iz_] };
+    // div(E) = 4 pi u.J needs a net charge, which the particles do not have.
+    if (u[2] != 0.0 || (useUniformPressure && u[0] != 0.0))
+      Abort("#GEMIC: the flow must be perpendicular to the current.");
     if (u[0] != 0.0 || u[1] != 0.0 || u[2] != 0.0)
       for (MFIter mfi(nodeE); mfi.isValid(); ++mfi) {
         const Box box = mfi.fabbox() & nodeB[mfi].box();

@@ -948,6 +948,7 @@ def _check_region_trigger(rows, text):
         ({"nCellBlock": 32}, "grid box must be a multiple of nCellBlock"),
         ({"nHold": -1}, "must not be negative"),
         ({"useDynamicRegion": "F"}, "must contain some but not all cells"),
+        ({"uyFlow": "0.1  uzFlow"}, "flow must be perpendicular to the current"),
     ):
         out, _ = _rerun(changes, must_stop=True)
         if message not in " ".join(out.split()):
