@@ -1437,7 +1437,8 @@ the region for the plots of a finished run.
 
 The number of cells of the grid, and with triggers also of every grid box, must be a
 multiple of nCellBlock in every direction. Electrons must not cross the buffer between two
-checks. The code writes a warning if they can. With several processes, the code balances
+checks. The code writes a warning if they can with the present time step.
+With several processes, the code balances
 the load when the changes of the region have made the work of the processes uneven,
 independent of #LOADBALANCE.
 

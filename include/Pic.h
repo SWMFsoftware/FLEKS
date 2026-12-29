@@ -554,6 +554,9 @@ private:
   // region_imbalance() after the last load balance, or 0 if it is not known.
   amrex::Real balancedLoad_ = 0.0;
   bool needsLoadBalance_ = false;
+  // Fastest electrons of the blocks where a trigger fired at the last check, in
+  // cells per unit of time.
+  amrex::Real electronSpeed_ = 0.0;
   // Input that #MOMENTFLUID replaces, for a later session without fluids.
   amrex::Real thetaInput_ = 0.51, coefDiffInput_ = 0.1;
   // Moments of every species in the restart files, 0 for particles, and if

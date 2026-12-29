@@ -887,6 +887,18 @@ def _check_region_trigger(rows, text):
     if not (len(start) == 6 and change < 1e-10):
         return False, text
 
+    # The first report has the way of the electrons, also with an adaptive time step, which
+    # is not known when the first cells are chosen.
+    def adaptive(deck):
+        step = "#TIMESTEPPING\nF\t\tuseFixedDt\n0.2\t\tcfl\n"
+        return re.sub(r"#TIMESTEPPING\n.*\n.*\n", step, deck)
+
+    out, _ = _rerun({"MaxIter": 1}, edit=adaptive)
+    way = float(re.search(r"electrons move (\S+) cells between two checks", out)[1])
+    text += f", electrons move {way:.1f} cells before the first check"
+    if not 0.1 < way < 10.0:
+        return False, text
+
     # Another number of processes gives the same energies.
     n_proc = 1 if _n_proc() > 1 else 2
     _, other = _rerun({"MaxIter": 30}, n_proc=n_proc)

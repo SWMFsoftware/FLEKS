@@ -223,10 +223,7 @@ Vector<int> Pic::find_pic_triggers() {
   for (int t = 0; t < 3; ++t)
     r.nFired[t] = nFired[t];
   r.nLate += nLate;
-  const Real interval = param.dnCheck * tc->get_dt();
-  r.nCellHot =
-      std::max(r.nCellHot,
-               maxSpeed * interval * *std::max_element(inv.begin(), inv.end()));
+  electronSpeed_ = maxSpeed * *std::max_element(inv.begin(), inv.end());
   return isMarked;
 }
 
@@ -274,6 +271,11 @@ void Pic::update_pic_region() {
     if (region.update(tc->get_time() - tc->get_dt(), nStep, isMarked))
       convert_pic_cells();
   }
+  // In every step, because an adaptive time step is not known yet when the
+  // first cells are chosen, and it can grow after a check.
+  const Real interval = momentFluidParam.dynamicRegion.dnCheck * tc->get_dt();
+  regionReport_.nCellHot =
+      std::max(regionReport_.nCellHot, electronSpeed_ * interval);
 }
 
 //==========================================================
