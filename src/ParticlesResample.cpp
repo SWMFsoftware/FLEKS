@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <numeric>
 
@@ -36,6 +38,32 @@ bool validate_merged_weights(const AoSType& particles, const Vector<int>& idx_I,
     }
   }
   return true;
+}
+
+inline Real shift_presplit_half_cell(Real pos, Real lo, Real hi) {
+  const Real span = hi - lo;
+  if (span <= Real(0.0))
+    return pos;
+  Real rel = (pos - lo) + Real(0.5) * span;
+  if (rel >= span)
+    rel -= span;
+  else if (rel < Real(0.0))
+    rel += span;
+  return std::clamp(lo + rel, lo, hi);
+}
+
+inline int presplit_split_axis(Real absWeight, Real targetWeight,
+                               int nActiveDim, int iCycle, int ip) {
+  if (nActiveDim <= 1)
+    return 0;
+  const Real ratio =
+      (targetWeight > Real(0.0)) ? (absWeight / targetWeight) : Real(1.0);
+  const int rlog = (ratio > Real(1.0))
+                       ? static_cast<int>(std::llround(std::log2(ratio)))
+                       : 0;
+  if (rlog >= 1)
+    return (rlog - 1) % nActiveDim;
+  return (iCycle + ip) % nActiveDim;
 }
 
 } // namespace
@@ -358,6 +386,10 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
   if (useCellTiles && !(do_tiling && tile_size == iv))
     return;
 
+  const int nInitial = product(nPartPerCell);
+  const int nActiveDim = (nDim > 2 && isFake2D) ? 2 : nDim;
+  const int iCycle = (tc != nullptr) ? tc->get_cycle() : 0;
+
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     const amrex::Real vacuumMass = vacuum * dx[iLev].product();
     const bool isNeutral = is_neutral();
@@ -384,11 +416,13 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
 
       Real avg = 0;
       Real dl = 0;
+      bool isPreSplitCell = false;
       if (useTargetPPC) {
         const int target = tppc(cell);
         if (target <= 0)
           return;
         avg = totalMass / target;
+        isPreSplitCell = !(isPPVconstant && !isFake2D) && (target > nInitial);
         // Pre-splitting spreads the fragments over the cell; with #CONSTANTPPV
         // they stay close (a large shift can leave the domain).
         dl = (isPPVconstant && !isFake2D)
@@ -421,6 +455,22 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
       // are the same for different number of processors
       std::sort(particles, particles + nPart, compare_two_parts);
 
+      const Real xMin = Geom(iLev).LoEdge(cell[ix_], ix_) + cellDx * 1e-10,
+                 xMax = Geom(iLev).HiEdge(cell[ix_], ix_) - cellDx * 1e-10;
+
+      const Real yMin = Geom(iLev).LoEdge(cell[iy_], iy_) + cellDy * 1e-10,
+                 yMax = Geom(iLev).HiEdge(cell[iy_], iy_) - cellDy * 1e-10;
+
+      const Real zMin = nDim > 2
+                            ? Geom(iLev).LoEdge(cell[iz_], iz_) + cellDz * 1e-10
+                            : 0.0,
+                 zMax = nDim > 2
+                            ? Geom(iLev).HiEdge(cell[iz_], iz_) - cellDz * 1e-10
+                            : 0.0;
+
+      const Real cellMin[3] = { xMin, yMin, zMin };
+      const Real cellMax[3] = { xMax, yMax, zMax };
+
       if (seperateVelocity) {
         RandNum localRng;
         localRng.set_seed(calc_random_seed(iLev, cell, IntVect(444)));
@@ -431,21 +481,18 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
             continue;
           pold.push_back(&(particles[ip]));
         }
+        const Long prevNew = newparticles.size();
         split_particles_by_velocity(pold, newparticles, &localRng, false);
+        if (isPreSplitCell && !isNeutral) {
+          for (Long k = prevNew; k < newparticles.size(); ++k) {
+            const int ax = presplit_split_axis(
+                Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), avg,
+                nActiveDim, iCycle, static_cast<int>(k - prevNew));
+            newparticles[k].pos(ax) = shift_presplit_half_cell(
+                newparticles[k].pos(ax), cellMin[ax], cellMax[ax]);
+          }
+        }
       } else {
-        const Real xMin = Geom(iLev).LoEdge(cell[ix_], ix_) + cellDx * 1e-10,
-                   xMax = Geom(iLev).HiEdge(cell[ix_], ix_) - cellDx * 1e-10;
-
-        const Real yMin = Geom(iLev).LoEdge(cell[iy_], iy_) + cellDy * 1e-10,
-                   yMax = Geom(iLev).HiEdge(cell[iy_], iy_) - cellDy * 1e-10;
-
-        const Real zMin = nDim > 2 ? Geom(iLev).LoEdge(cell[iz_], iz_) +
-                                         cellDz * 1e-10
-                                   : 0.0,
-                   zMax = nDim > 2 ? Geom(iLev).HiEdge(cell[iz_], iz_) -
-                                         cellDz * 1e-10
-                                   : 0.0;
-
         RandNum localRng;
         if (isNeutral) {
           localRng.set_seed(calc_random_seed(iLev, cell, IntVect(999)));
@@ -469,34 +516,45 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           p.rdata(iqp_) = qp1 / (nNew + 1.0);
 
           if (!isNeutral) {
-            const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
-            Real coef = (u2 < 1e-13) ? 0.0 : dl / sqrt(u2);
-            const Real dpx = coef * up1;
-            const Real dpy = coef * vp1;
-            const Real dpz = coef * wp1;
-
-            Real xp2 = std::clamp(xp1 + dpx, xMin, xMax);
-            Real yp2 = std::clamp(yp1 + dpy, yMin, yMax);
-            Real zp2 = std::clamp(zp1 + dpz, zMin, zMax);
-
-            xp1 = std::clamp(xp1 - dpx, xMin, xMax);
-            yp1 = std::clamp(yp1 - dpy, yMin, yMax);
-            zp1 = std::clamp(zp1 - dpz, zMin, zMax);
-
-            p.pos(ix_) = xp1;
-            p.pos(iy_) = yp1;
-            if (nDim > 2)
-              p.pos(iz_) = zp1;
-
             // NOTE: Initializing via make_particle() matches legacy behavior.
             // Copying parent particle metadata (pnew = p) preserves PT
             // attributes, but diverges from legacy test references (e.g. SWMF
             // test22).
             auto pnew = make_particle();
-            pnew.pos(ix_) = xp2;
-            pnew.pos(iy_) = yp2;
-            if (nDim > 2)
-              pnew.pos(iz_) = zp2;
+            if (isPreSplitCell) {
+              pnew.pos(ix_) = xp1;
+              pnew.pos(iy_) = yp1;
+              if (nDim > 2)
+                pnew.pos(iz_) = zp1;
+              const int ax = presplit_split_axis(std::abs(qp1), avg, nActiveDim,
+                                                 iCycle, ip);
+              pnew.pos(ax) = shift_presplit_half_cell(pnew.pos(ax), cellMin[ax],
+                                                      cellMax[ax]);
+            } else {
+              const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
+              Real coef = (u2 < 1e-13) ? 0.0 : dl / sqrt(u2);
+              const Real dpx = coef * up1;
+              const Real dpy = coef * vp1;
+              const Real dpz = coef * wp1;
+
+              Real xp2 = std::clamp(xp1 + dpx, xMin, xMax);
+              Real yp2 = std::clamp(yp1 + dpy, yMin, yMax);
+              Real zp2 = std::clamp(zp1 + dpz, zMin, zMax);
+
+              xp1 = std::clamp(xp1 - dpx, xMin, xMax);
+              yp1 = std::clamp(yp1 - dpy, yMin, yMax);
+              zp1 = std::clamp(zp1 - dpz, zMin, zMax);
+
+              p.pos(ix_) = xp1;
+              p.pos(iy_) = yp1;
+              if (nDim > 2)
+                p.pos(iz_) = zp1;
+
+              pnew.pos(ix_) = xp2;
+              pnew.pos(iy_) = yp2;
+              if (nDim > 2)
+                pnew.pos(iz_) = zp2;
+            }
             pnew.rdata(iup_) = up1;
             pnew.rdata(ivp_) = vp1;
             pnew.rdata(iwp_) = wp1;
@@ -866,6 +924,8 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
   timing_func("Pts::split");
 
   const int nInitial = product(nPartPerCell);
+  const int nActiveDim = (nDim > 2 && isFake2D) ? 2 : nDim;
+  const int iCycle = (tc != nullptr) ? tc->get_cycle() : 0;
 
   IntVect iv = { AMREX_D_DECL(1, 1, 1) };
   if (useCellTiles && !(do_tiling && tile_size == iv))
@@ -904,6 +964,7 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
       Real dl = baseDl;
       int nLowerLimit = 0;
       int nGoal = 0;
+      bool isPreSplitCell = false;
 
       if (useTppcFab) {
         // Both #PRESPLITTING (2-cell collar via target_PPC) and #CONSTANTPPV
@@ -913,6 +974,7 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
         nGoal = target;
         if (useTargetForPreSplit) {
           if (target > nInitial) {
+            isPreSplitCell = true;
             dl = dl / get_ref_ratio(iLev).max();
           }
         } else {
@@ -923,6 +985,7 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
         nLowerLimit = nInitial * limit;
         nGoal = nInitial;
         if (useStatusFab && bit::is_refined_neighbour(status(cell))) {
+          isPreSplitCell = true;
           nLowerLimit = nLowerLimit * refFactor;
           nGoal = nGoal * refFactor;
           dl = dl / refMax;
@@ -949,6 +1012,10 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
       }
       if (vacuumMass > 0.0 && totalMass < vacuumMass)
         return;
+
+      const Real targetWeight = (nGoal > 0 && totalMass > Real(0.0))
+                                    ? (totalMass / static_cast<Real>(nGoal))
+                                    : Real(0.0);
 
       // Sort the particles by the location first to make sure the results
       // are the same for different number of processors
@@ -983,6 +1050,9 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
                             ? Geom(iLev).HiEdge(cell[iz_], iz_) - cellDz * 1e-10
                             : 0.0;
 
+      const Real cellMin[3] = { xMin, yMin, zMin };
+      const Real cellMax[3] = { xMax, yMax, zMax };
+
       RandNum localRng;
       if (isNeutral || seperateVelocity) {
         localRng.set_seed(calc_random_seed(iLev, cell, IntVect(888)));
@@ -994,7 +1064,17 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
         for (int ip = 0; ip < nSplit; ip++) {
           pold.push_back(&(particles[ip]));
         }
+        const Long prevNew = newparticles.size();
         split_particles_by_velocity(pold, newparticles, &localRng, false);
+        if (isPreSplitCell && !isNeutral) {
+          for (Long k = prevNew; k < newparticles.size(); ++k) {
+            const int ax = presplit_split_axis(
+                Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), targetWeight,
+                nActiveDim, iCycle, static_cast<int>(k - prevNew));
+            newparticles[k].pos(ax) = shift_presplit_half_cell(
+                newparticles[k].pos(ax), cellMin[ax], cellMax[ax]);
+          }
+        }
       } else {
         for (int ip = 0; ip < nSplit; ip++) {
           auto& p = particles[ip];
@@ -1006,6 +1086,27 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
           Real vp1 = p.rdata(ivp_);
           Real wp1 = p.rdata(iwp_);
 
+          int nNew = isNeutral ? 7 : 1;
+          p.rdata(iqp_) = qp1 / (nNew + 1.0);
+
+          if (!isNeutral && isPreSplitCell) {
+            auto pnew = make_particle();
+            pnew.pos(ix_) = xp1;
+            pnew.pos(iy_) = yp1;
+            if (nDim > 2)
+              pnew.pos(iz_) = zp1;
+            const int ax = presplit_split_axis(std::abs(qp1), targetWeight,
+                                               nActiveDim, iCycle, ip);
+            pnew.pos(ax) = shift_presplit_half_cell(pnew.pos(ax), cellMin[ax],
+                                                    cellMax[ax]);
+            pnew.rdata(iup_) = up1;
+            pnew.rdata(ivp_) = vp1;
+            pnew.rdata(iwp_) = wp1;
+            pnew.rdata(iqp_) = qp1 / 2.0;
+            newparticles.push_back(pnew);
+            continue;
+          }
+
           const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
 
           Real coef = (u2 < 1e-13) ? 0.0 : dl / sqrt(u2);
@@ -1016,9 +1117,6 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
           Real xp2 = xp1 + dpx;
           Real yp2 = yp1 + dpy;
           Real zp2 = zp1 + dpz;
-
-          int nNew = isNeutral ? 7 : 1;
-          p.rdata(iqp_) = qp1 / (nNew + 1.0);
 
           for (int iNew = 0; iNew < nNew; iNew++) {
             if (isNeutral) {
