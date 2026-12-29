@@ -57,6 +57,88 @@ def _load_frame(path):
     return {names[i]: arr[:, i] for i in range(ncol)}
 
 
+def _read_l1_cell_counts(
+    run_dir,
+    species_idx,
+    x_range=(0.25, 1.0),
+    y_range=(-0.875, 0.875),
+    z_range=(-0.875, 0.875),
+    dx=0.125,
+):
+    """Bin Level_1 restart particle positions into true 3D cell counts."""
+    pdir = os.path.join(
+        run_dir, "PC", "restartOUT", f"FLEKS1_particles{species_idx}"
+    )
+    hdr_path = os.path.join(pdir, "Header")
+    if not os.path.isfile(hdr_path):
+        return None, f"Missing restart Header at {hdr_path}"
+    with open(hdr_path, "r", encoding="utf-8") as f:
+        lines = [ln.strip() for ln in f if ln.strip() != ""]
+
+    ndim = int(lines[1])
+    nreal = int(lines[2])
+    pos = 3 + nreal
+    nint = int(lines[pos])
+    pos += 1 + nint
+    # Header fields: is_checkpoint, nparticles, maxnextid, finest_level.
+    finest_lev = int(lines[pos + 3])
+    pos += 4
+    if finest_lev < 1 or ndim != 3:
+        return None, f"Expected 3D multi-level restart, got ndim={ndim}, finest_lev={finest_lev}"
+    ngrids = [int(lines[pos + lev]) for lev in range(finest_lev + 1)]
+    pos += finest_lev + 1
+    # Skip Level_0 grid metadata to reach Level_1 entries.
+    pos += ngrids[0]
+
+    int_bytes = (2 + nint) * 4
+    nfloat = ndim + nreal
+    chunks = {}
+    for g in range(ngrids[1]):
+        which, count, offset = map(int, lines[pos + g].split())
+        if count > 0:
+            chunks.setdefault(which, []).append((count, offset))
+
+    xs, ys, zs = [], [], []
+    for which, clist in chunks.items():
+        data_path = os.path.join(pdir, "Level_1", f"DATA_{which:05d}")
+        if not os.path.isfile(data_path):
+            return None, f"Missing restart data file at {data_path}"
+        with open(data_path, "rb") as f:
+            for count, offset in clist:
+                f.seek(offset + count * int_bytes)
+                raw = f.read(count * nfloat * 8)
+                if len(raw) != count * nfloat * 8:
+                    return None, f"Short read in {data_path} (got {len(raw)} bytes)"
+                arr = np.frombuffer(raw, dtype="<f8").reshape(count, nfloat)
+                xs.append(arr[:, 0])
+                ys.append(arr[:, 1])
+                zs.append(arr[:, 2])
+
+    if not xs:
+        return None, f"No Level_1 particles found for species {species_idx}"
+
+    x = np.concatenate(xs)
+    y = np.concatenate(ys)
+    z = np.concatenate(zs)
+
+    x0, x1 = x_range
+    y0, y1 = y_range
+    z0, z1 = z_range
+    nx = int(round((x1 - x0) / dx))
+    ny = int(round((y1 - y0) / dx))
+    nz = int(round((z1 - z0) / dx))
+    mask = (x >= x0) & (x < x1) & (y >= y0) & (y < y1) & (z >= z0) & (z < z1)
+    if not np.any(mask):
+        return None, f"No Level_1 particles in inflow box for species {species_idx}"
+
+    ix = np.clip(np.floor((x[mask] - x0) / dx).astype(int), 0, nx - 1)
+    iy = np.clip(np.floor((y[mask] - y0) / dx).astype(int), 0, ny - 1)
+    iz = np.clip(np.floor((z[mask] - z0) / dx).astype(int), 0, nz - 1)
+    counts = np.zeros((nx, ny, nz), dtype=np.int64)
+    np.add.at(counts, (ix, iy, iz), 1)
+    return counts, None
+
+
 def _per_x_means(x, ne, ni, mask):
     """Return per-x-plane transverse-averaged (ne, ni) arrays on *mask*."""
     xs = np.round(x[mask], 6)
@@ -464,6 +546,8 @@ def validate_plot(test_name=None):
             f"ni=[{np.min(ni_t):.3f}, {np.max(ni_t):.3f}], max|ni-ne|={dn_t:.3f}"
         )
 
+    # Separate nodal z=0 uniformity check (ppcS0/ppcS1 in .out are
+    # trilinearly interpolated nodal counts, not raw cell occupancy).
     fine_inflow = (np.abs(y) < 0.85) & (x >= 0.25) & (x < 1.0)
     if not np.any(fine_inflow):
         return False, "No points in L1 fine_inflow region [0.25, 1.0)"
@@ -472,22 +556,54 @@ def validate_plot(test_name=None):
     std_ne = float(np.std(ne[fine_inflow]))
     std_ni = float(np.std(ni[fine_inflow]))
     logger.debug(
-        "  L1 fine_inflow [0.25, 1.0): min_ppc=(%.2f, %.2f), std(ne, ni)=(%.3f, %.3f)",
+        "  L1 nodal fine_inflow [0.25, 1.0): min_ppc=(%.2f, %.2f), std(ne, ni)=(%.3f, %.3f)",
         min_ppc0, min_ppc1, std_ne, std_ni,
     )
     if min_ppc0 < 2.0 or min_ppc1 < 2.0:
         return False, (
-            f"L1 fine_inflow pre-split PPC void/starvation: "
+            f"L1 nodal fine_inflow PPC starvation: "
             f"min(ppcS0)={min_ppc0:.2f}, min(ppcS1)={min_ppc1:.2f} (min 2.0)"
         )
     if std_ne >= 0.45 or std_ni >= 0.45:
         return False, (
-            f"L1 fine_inflow pre-split density clumping: "
+            f"L1 nodal fine_inflow density clumping: "
             f"std(ne)={std_ne:.3f}, std(ni)={std_ni:.3f} (limit 0.45)"
         )
 
+    # True 3D L1 cell-occupancy check binned directly from final restart files.
+    occ_msgs = []
+    for sp in (0, 1):
+        counts, err = _read_l1_cell_counts(RUN_DIR, sp)
+        if err is not None:
+            return False, err
+        flat = counts.ravel()
+        n_empty = int(np.sum(flat == 0))
+        empty_frac = n_empty / float(flat.size)
+        min_occ = int(np.min(flat))
+        mean_occ = float(np.mean(flat))
+        cv_occ = float(np.std(flat)) / mean_occ if mean_occ > 0.0 else float("inf")
+        logger.debug(
+            "  L1 cell occupancy S%d (%d cells): min=%d, empty=%d (%.2f%%), mean=%.2f, cv=%.3f",
+            sp, flat.size, min_occ, n_empty, empty_frac * 100.0, mean_occ, cv_occ,
+        )
+        if mean_occ < 6.0:
+            return False, (
+                f"L1 cell occupancy S{sp} mean={mean_occ:.2f} below 6.0"
+            )
+        if min_occ < 2 or empty_frac > 0.02:
+            return False, (
+                f"L1 cell occupancy S{sp} starvation: min={min_occ} (min 2), "
+                f"empty={n_empty}/{flat.size} ({empty_frac * 100.0:.2f}%, limit 2.0%)"
+            )
+        if not math.isfinite(cv_occ) or cv_occ >= 0.55:
+            return False, (
+                f"L1 cell occupancy S{sp} clumping: cv={cv_occ:.3f} (limit 0.55)"
+            )
+        occ_msgs.append(f"S{sp}(min={min_occ},mean={mean_occ:.1f},cv={cv_occ:.2f})")
+
     return True, (
         f"Verified: collar PPC=({mean_ppc0:.1f}, {mean_ppc1:.1f}), "
-        f"fine_inflow min_ppc=({min_ppc0:.1f}, {min_ppc1:.1f}) std=({std_ne:.3f}, {std_ni:.3f}), "
+        f"L1 cell_occ=[{', '.join(occ_msgs)}], "
+        f"nodal std=({std_ne:.3f}, {std_ni:.3f}), "
         f"max|ni-ne| collar={dn_c:.3f} transition={dn_t:.3f}, fine max|QC|={max_qc_fine:.1f}"
     )

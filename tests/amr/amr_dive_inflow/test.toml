@@ -4,6 +4,13 @@ dim = "3d"
 
 [cases.comoving_b0]
 description = "Non-periodic 3D semi-implicit PIC AMR inflow, div(E), and co-moving intrinsic-B"
+# Same cross-platform GMRES/resampling/#BODY sensitivity as comoving_b0_single:
+# Etot (~86.3) can drift by ~1.3e-6 across compiler/SIMD builds, Ee (~1.6e-3)
+# is 1.9e-5 of Etot, and qBodyAbsorb (~0.72) is a partial cancellation of
+# qBodyS0 (-5.15) + qBodyS1 (+5.87).
+rtol = 1e-2
+count_rtol = 1e-2
+col_atol = { Ee = 1e-4, qBodyAbsorb = 5e-2 }
 
 [cases.comoving_b0_single]
 description = "Non-periodic 3D semi-implicit PIC AMR inflow, single-solve div(E) with #BODY, and co-moving intrinsic-B"

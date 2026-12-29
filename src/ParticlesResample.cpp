@@ -40,11 +40,11 @@ bool validate_merged_weights(const AoSType& particles, const Vector<int>& idx_I,
   return true;
 }
 
-inline Real shift_presplit_half_cell(Real pos, Real lo, Real hi) {
+inline Real shift_presplit_wrapped(Real pos, Real lo, Real hi, Real frac) {
   const Real span = hi - lo;
   if (span <= Real(0.0))
     return pos;
-  Real rel = (pos - lo) + Real(0.5) * span;
+  Real rel = (pos - lo) + frac * span;
   if (rel >= span)
     rel -= span;
   else if (rel < Real(0.0))
@@ -52,18 +52,24 @@ inline Real shift_presplit_half_cell(Real pos, Real lo, Real hi) {
   return std::clamp(lo + rel, lo, hi);
 }
 
-inline int presplit_split_axis(Real absWeight, Real targetWeight,
-                               int nActiveDim, int iCycle, int ip) {
-  if (nActiveDim <= 1)
-    return 0;
+inline void presplit_split_axis_and_frac(Real absWeight, Real targetWeight,
+                                         int nActiveDim, int iCycle, int ip,
+                                         int& ax, Real& frac) {
+  const int dim = std::max(nActiveDim, 1);
   const Real ratio =
       (targetWeight > Real(0.0)) ? (absWeight / targetWeight) : Real(1.0);
   const int rlog = (ratio > Real(1.0))
                        ? static_cast<int>(std::llround(std::log2(ratio)))
                        : 0;
-  if (rlog >= 1)
-    return (rlog - 1) % nActiveDim;
-  return (iCycle + ip) % nActiveDim;
+  if (rlog >= 1) {
+    const int k = rlog - 1;
+    ax = k % dim;
+    const int pass = k / dim;
+    frac = Real(0.5) / static_cast<Real>(1ULL << std::min(pass, 10));
+  } else {
+    ax = (iCycle + ip) % dim;
+    frac = Real(0.5);
+  }
 }
 
 } // namespace
@@ -485,11 +491,13 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
         split_particles_by_velocity(pold, newparticles, &localRng, false);
         if (isPreSplitCell && !isNeutral) {
           for (Long k = prevNew; k < newparticles.size(); ++k) {
-            const int ax = presplit_split_axis(
+            int ax = 0;
+            Real frac = Real(0.5);
+            presplit_split_axis_and_frac(
                 Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), avg,
-                nActiveDim, iCycle, static_cast<int>(k - prevNew));
-            newparticles[k].pos(ax) = shift_presplit_half_cell(
-                newparticles[k].pos(ax), cellMin[ax], cellMax[ax]);
+                nActiveDim, iCycle, static_cast<int>(k - prevNew), ax, frac);
+            newparticles[k].pos(ax) = shift_presplit_wrapped(
+                newparticles[k].pos(ax), cellMin[ax], cellMax[ax], frac);
           }
         }
       } else {
@@ -526,10 +534,12 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
               pnew.pos(iy_) = yp1;
               if (nDim > 2)
                 pnew.pos(iz_) = zp1;
-              const int ax = presplit_split_axis(std::abs(qp1), avg, nActiveDim,
-                                                 iCycle, ip);
-              pnew.pos(ax) = shift_presplit_half_cell(pnew.pos(ax), cellMin[ax],
-                                                      cellMax[ax]);
+              int ax = 0;
+              Real frac = Real(0.5);
+              presplit_split_axis_and_frac(std::abs(qp1), avg, nActiveDim,
+                                           iCycle, ip, ax, frac);
+              pnew.pos(ax) = shift_presplit_wrapped(pnew.pos(ax), cellMin[ax],
+                                                    cellMax[ax], frac);
             } else {
               const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
               Real coef = (u2 < 1e-13) ? 0.0 : dl / sqrt(u2);
@@ -1068,11 +1078,13 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
         split_particles_by_velocity(pold, newparticles, &localRng, false);
         if (isPreSplitCell && !isNeutral) {
           for (Long k = prevNew; k < newparticles.size(); ++k) {
-            const int ax = presplit_split_axis(
+            int ax = 0;
+            Real frac = Real(0.5);
+            presplit_split_axis_and_frac(
                 Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), targetWeight,
-                nActiveDim, iCycle, static_cast<int>(k - prevNew));
-            newparticles[k].pos(ax) = shift_presplit_half_cell(
-                newparticles[k].pos(ax), cellMin[ax], cellMax[ax]);
+                nActiveDim, iCycle, static_cast<int>(k - prevNew), ax, frac);
+            newparticles[k].pos(ax) = shift_presplit_wrapped(
+                newparticles[k].pos(ax), cellMin[ax], cellMax[ax], frac);
           }
         }
       } else {
@@ -1095,10 +1107,12 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
             pnew.pos(iy_) = yp1;
             if (nDim > 2)
               pnew.pos(iz_) = zp1;
-            const int ax = presplit_split_axis(std::abs(qp1), targetWeight,
-                                               nActiveDim, iCycle, ip);
-            pnew.pos(ax) = shift_presplit_half_cell(pnew.pos(ax), cellMin[ax],
-                                                    cellMax[ax]);
+            int ax = 0;
+            Real frac = Real(0.5);
+            presplit_split_axis_and_frac(std::abs(qp1), targetWeight,
+                                         nActiveDim, iCycle, ip, ax, frac);
+            pnew.pos(ax) = shift_presplit_wrapped(pnew.pos(ax), cellMin[ax],
+                                                  cellMax[ax], frac);
             pnew.rdata(iup_) = up1;
             pnew.rdata(ivp_) = vp1;
             pnew.rdata(iwp_) = wp1;
