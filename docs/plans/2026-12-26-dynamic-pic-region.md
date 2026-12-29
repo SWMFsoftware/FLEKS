@@ -94,7 +94,7 @@ B matters because the correction of Gauss's law only moves particles inside the 
 2. Use these positions as those at $t^{n+1/2}$. Nothing leaves the cell, so A and B hold without a correction. The price is a shift of the density by half a step of the flow, about 0.02 cells in GEM.
 3. If tests show that this shift matters, sample from the density advanced by half a step, with closed faces around the converted cells.
 
-**Changed on 2026-12-28:** the first PIC cells are not converted. The triggers choose them from the initial condition, and they start with the same particles as full PIC. Converted particles have no noise in their mean velocity, which delayed the bending of current sheets in 3D ([results](2026-12-27-3d-reconnection.md)). The runs of Stages 3 to 5 below used converted particles at the start.
+**Changed on 2026-12-28:** the first PIC cells are not converted. The triggers choose them from the initial condition, and they start with the same particles as full PIC. Converted particles have no noise in their mean velocity, which delayed the bending of current sheets in 3D ([results](2026-12-27-3d-reconnection.md)). The runs of Stages 3 to 5 below used converted particles at the start, except for those in "Stage 4 with the present start".
 
 ### 3.4 Particles to fluid
 
@@ -251,9 +251,27 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 
 **Known differences from full PIC**
 
-- **Electron heating** is 5% (rest) and 12% (drifting) too low. Most of the missing energy is within 4 $d_i$ of the sheets, where the cells are PIC, and not in the fluid. It is closer to full PIC in the three single runs with more PIC cells: −1% with half the limits, −2% with two buffer blocks, and −4% for the drifting case with the wide fixed region. So the width of the region may matter. But the runs with twice the limits, which have fewer PIC cells, are not worse: −5% [−8, −3] at rest and −8% [−11, −4] with drift.
+- **Electron heating** is 5% (rest) and 12% (drifting) too low. Most of the missing energy is within 4 $d_i$ of the sheets, where the cells are PIC, and not in the fluid. It is closer to full PIC in the three single runs with more PIC cells: −1% with half the limits, −2% with two buffer blocks, and −3% for the drifting case with the wide fixed region. So the width of the region may matter. But the runs with twice the limits, which have fewer PIC cells, are not worse: −5% [−8, −3] at rest and −8% [−11, −4] with drift.
 - **Secondary islands** with a flux above 0.25 $B_0d_i$ form in 23 of 96 sheets with a PIC region, including the runs of the paper, and in 3 of 20 with full PIC. The chance of a difference at least this large without a cause is 56%, so these runs show no effect.
 - **The sheets fall behind the flow** by 2.5 cells on a path of 60 cells, in full PIC as well. A sheet that crosses the grid loses momentum in the PIC method (5.3% in 10 time units, 5.2% with triggers, none with fluids only). The analysis follows the real position of the sheets.
+
+**Stage 4 with the present start (2026-12-28).** Since commit `d3d049d4` the first PIC cells start with the same particles as full PIC. Five seeds of each problem were repeated with the same input files. Both limits of accuracy are met again, and the electrons now gain nearly as much energy as in full PIC.
+
+| Difference from full PIC | Limit | GEM at rest | GEM drifting by 12 $d_i$ |
+|---|---|---:|---:|
+| Reconnection rate | 5% | +0.3% [−1.0, +1.6] | +0.1% [−3.0, +3.3] |
+| Electron share of the heating | 0.05 | −0.006 [−0.016, +0.004] | −0.011 [−0.019, −0.002] |
+| Electron heating at the end of the time window | – | −1% [−4, +1] | −3% [−6, +1] |
+| Electron heating there with converted particles | – | −5% [−9, −1] | −12% [−23, −0.4] |
+| Reconnected flux at the end | – | +2.8% [+1.8, +3.9] | +2.3% [+1.1, +3.5] |
+| Extent of the hot electrons at the end, full PIC in brackets | – | 4.0 $d_i$ (4.0) | 4.6 $d_i$ (4.5) |
+| Mean PIC share | – | 25% | 26% |
+
+- **The start caused most of the missing heating.** With drift the gap was largest at $\Omega_it=20$: −21% [−28, −14] with converted particles and −3% [−11, +5] now. The two starts differ there by 18% [9, 27]. At the end of the time window they differ by 9% [−2, 21], which can be chance. Why the start changes the heating is not known.
+- **The flux at the end is still too high.** At rest it is now about as high as with the fixed region of 2.8 $d_i$ (+3.1%), so the advantage at late times is only the smaller extent of the hot electrons.
+- **Buffer.** Electrons crossed up to 4.5 cells at rest and 5.2 with drift between two checks. A trigger fired in a fluid block once in ten runs.
+- **Secondary islands** above 0.25 $B_0d_i$ form in none of 10 sheets at rest and in 3 of 10 with drift. Together with the runs above this gives 26 of 116 sheets with a PIC region.
+- **Not repeated:** the runs with other limits or a wider buffer, and the measurement of the speed. The PIC share is nearly the same as before.
 
 **Not covered:** other problems than GEM. 3D reconnection on 6 processes has [its own plan and results](2026-12-27-3d-reconnection.md).
 
