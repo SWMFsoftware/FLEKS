@@ -3219,23 +3219,23 @@ void Pic::apply_centerB_BC(int iLev, amrex::MultiFab& mfB, Real timeOverride,
                                  }
                                }
                              });
-      return;
-    }
-    for (amrex::MFIter mfi(mfB, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
-      const auto& vbox = mfi.validbox();
-      const auto& fbox = mfi.fabbox();
-      auto arr = mfB[mfi].array();
-      const int klo = vbox.smallEnd(2);
-      const int khi = vbox.bigEnd(2);
-      parallel_for_omp(fbox,
-                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                         const int k_src = std::clamp(k, klo, khi);
-                         if (k != k_src) {
-                           for (int n = 0; n < nComp; ++n) {
-                             arr(i, j, k, n) = arr(i, j, k_src, n);
+    } else {
+      for (amrex::MFIter mfi(mfB, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+        const auto& vbox = mfi.validbox();
+        const auto& fbox = mfi.fabbox();
+        auto arr = mfB[mfi].array();
+        const int klo = vbox.smallEnd(2);
+        const int khi = vbox.bigEnd(2);
+        parallel_for_omp(fbox,
+                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           const int k_src = std::clamp(k, klo, khi);
+                           if (k != k_src) {
+                             for (int n = 0; n < nComp; ++n) {
+                               arr(i, j, k, n) = arr(i, j, k_src, n);
+                             }
                            }
-                         }
-                       });
+                         });
+      }
     }
   }
 }
