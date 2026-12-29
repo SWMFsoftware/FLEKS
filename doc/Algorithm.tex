@@ -972,7 +972,7 @@ The region consists of blocks of \texttt{nCellBlock} cells in each direction. Ev
   \item Add \texttt{nBuffer} blocks on every side of the marked blocks, and the blocks that touch the shapes of \texttt{\#PICREGION}. These shapes can move with a constant velocity.
   \item These blocks are PIC blocks from now on. Another PIC block becomes fluid if it has not been needed for \texttt{nHold} steps.
 \end{enumerate}
-The buffer has to be wider than the distance that electrons move between two checks. The code compares it with $(\max_d|\langle u_{e,d}\rangle| + v_e)$ times \texttt{dnCheck} times the present time step, for the blocks in which a trigger fired at the last check, and prints a warning.
+The buffer has to be wider than the distance that electrons move between two checks. The code compares it with $\max_d\left[(|\langle u_{e,d}\rangle| + v_e)/\Delta x_d\right]$ cells times \texttt{dnCheck} times the present time step, over the directions $d$ with more than one cell and the blocks in which a trigger fired at the last check, and prints a warning.
 
 \subsubsection{What a change must conserve}
 

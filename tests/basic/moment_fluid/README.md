@@ -57,7 +57,8 @@ cells without any particles must not disturb the electric field. In
 a faster region with `dnCheck = 5` and `nHold = 10`, cells must enter in the steps 6 and 11
 and leave in step 11. A restart after step 5 must give the same. Bad input must stop the run.
 A rerun of `region3d` moves its region in all three directions
-and checks mass, energy and charge to 1e-9.
+and checks mass, energy and charge to 1e-9. The way of the electrons between two checks must
+not depend on the thickness of a direction with one cell.
 
 In `region_trigger`, the region must follow the sheets for 18 cells. No trigger may fire in
 a fluid block after the start, because then the buffer would be too small. The random

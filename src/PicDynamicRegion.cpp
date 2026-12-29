@@ -165,7 +165,7 @@ Vector<int> Pic::find_pic_triggers() {
 
   RegionReport& r = regionReport_;
   Long nFired[3] = { 0, 0, 0 }, nLate = 0;
-  Real maxSpeed = 0.0;
+  electronSpeed_ = 0.0;
   const auto invDx = Geom(iLev).InvCellSizeArray();
   const moment_fluid::InvDx inv = { AMREX_D_DECL(invDx[0], invDx[1],
                                                  invDx[2]) };
@@ -217,18 +217,20 @@ Vector<int> Pic::find_pic_triggers() {
         return;
       isMarked[region.block_of(first)] = 1;
       nLate += particlesInitialized && !region.is_inside(first);
+      // A direction with one cell has no buffer to cross.
       for (int d = 0; d < nDim; ++d)
-        maxSpeed = std::max(maxSpeed, std::abs(m[d]) / rho + thermalSpeed);
+        if (Geom(iLev).Domain().length(d) > 1)
+          electronSpeed_ = std::max(
+              electronSpeed_, (std::abs(m[d]) / rho + thermalSpeed) * invDx[d]);
     });
   }
   ParallelDescriptor::ReduceIntMax(isMarked.data(), isMarked.size());
   ParallelDescriptor::ReduceLongSum(nFired, 3);
   ParallelDescriptor::ReduceLongSum(nLate);
-  ParallelDescriptor::ReduceRealMax(maxSpeed);
+  ParallelDescriptor::ReduceRealMax(electronSpeed_);
   for (int t = 0; t < 3; ++t)
     r.nFired[t] = nFired[t];
   r.nLate += nLate;
-  electronSpeed_ = maxSpeed * *std::max_element(inv.begin(), inv.end());
   return isMarked;
 }
 

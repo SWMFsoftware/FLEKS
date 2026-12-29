@@ -893,8 +893,8 @@ def _check_region_trigger(rows, text):
         step = "#TIMESTEPPING\nF\t\tuseFixedDt\n0.2\t\tcfl\n"
         return re.sub(r"#TIMESTEPPING\n.*\n.*\n", step, deck)
 
-    out, _ = _rerun({"MaxIter": 1}, edit=adaptive)
-    way = float(re.search(r"electrons move (\S+) cells between two checks", out)[1])
+    first, _ = _rerun({"MaxIter": 1}, edit=adaptive)
+    way = float(re.search(r"electrons move (\S+) cells between two checks", first)[1])
     text += f", electrons move {way:.1f} cells before the first check"
     if not 0.1 < way < 10.0:
         return False, text
@@ -902,7 +902,7 @@ def _check_region_trigger(rows, text):
     # The first check uses the initial condition, which the first plot also shows. The
     # third row of blocks at a sheet has a drift of 0.28, so the replay only finds the same
     # blocks if it calculates curl(B) at the same places.
-    n_first = _trigger_reports(out)[0, 0]
+    n_first = _trigger_reports(first)[0, 0]
     n_replay = re.search(r"(?m)^ +0 +0 .* (\d+) +\d+ +\d+ +\S+%$", run.stdout)
     if not (n_replay and int(n_replay[1]) == n_first == 64):
         return False, f"{n_first:.0f} blocks fire at first, not as in\n{run.stdout}"
@@ -1122,7 +1122,25 @@ def _check_region_move_3d(text):
         charge,
     )
     text += f", {entered:.0f} cells entered a moving region, errors up to {change:.0e}"
-    return bool(entered > 500 and left > 500 and change < 1e-9), text
+    if not (entered > 500 and left > 500 and change < 1e-9):
+        return False, text
+
+    # The way of the electrons between two checks does not count a direction with one cell,
+    # however thin it is. The temperature trigger fires in all blocks.
+    hot = "#DYNAMICREGION\nT\t\tuse\n3\t\tnCellBlock\n5\t\tdnCheck\n1\t\tnBuffer\n9\t\tnHold\n"
+    hot += "0\t\tmaxDrift\n0\t\tmaxAnisotropy\n1\t\tmaxTe\n" + 3 * "0\t\tu\n"
+
+    def flat(half):
+        return lambda deck: re.sub(
+            r"(?m)^(-?)3\.0( +zM)", rf"\g<1>{half}\2", deck
+        ).replace("#STOP\n", hot + "\n#STOP\n")
+
+    ways = []
+    for half in (0.25, 0.01):
+        out, _ = _rerun({"nCellZ": 1, "maxBlockSizeZ": 1, "MaxIter": 1}, edit=flat(half))
+        ways += re.findall(r"electrons move (\S+) cells between two checks", out)
+    text += f", electrons move {ways[0]} cells between two checks"
+    return len(ways) == 2 and ways[0] == ways[1] != "0", text
 
 
 def _check_region_split(text):
