@@ -589,6 +589,9 @@ private:
 
   // Guard: true on the first hybrid step before nodePlasmaPrev is seeded.
   bool isFirstHybridStep = true;
+  // False when hybrid step deposited only 5 trace-pressure moments
+  // (rho, mx, my, mz, Tr(P)) instead of all 11 components.
+  bool hasFullMoments_ = true;
   // Previous macro dt in single-pass hybrid PIC so the Boris velocity kick
   // spans dt_v = 0.5 * (dtPrevHybrid + dt) (0.5 * dt on the first step).
   amrex::Real dtPrevHybrid = 0.0;
@@ -1164,7 +1167,15 @@ public:
 
   void charge_exchange();
 
-  void sum_moments(bool updateDt = false, bool seedHybridPrev = false);
+  void sum_moments(bool updateDt = false, bool seedHybridPrev = false,
+                   bool fullMoments = true);
+  void ensure_full_moments() {
+    if (usePIC && !hasFullMoments_) {
+      sum_moments(false, false, true);
+      if (useHybridPIC)
+        smooth_moments();
+    }
+  }
 
   void calc_mach_number();
   // Convert SI input parameters to code units after normalization is finalized.

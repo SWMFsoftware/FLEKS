@@ -41,6 +41,8 @@ void Pic::get_fluid_state_for_points(const int nDim, const int nPoint,
     return;
   }
 
+  ensure_full_moments();
+
   // (rho + 3*Moment + 6*p)*nSpecies+ 3*E + 3*B (+ 1 Pe if hybrid);
   const int nVarPerSpecies = 10;
   const int nVarPIC = nSpecies * nVarPerSpecies + 6 + (useHybridPIC ? 1 : 0);
@@ -1430,6 +1432,7 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
 void Pic::write_plots(bool doForce) {
   if (is_grid_empty())
     return;
+  bool ensuredFullMoments = false;
   for (auto& plot : tc->plots) {
     if (plot.is_time_to(doForce)) {
 #ifdef _PT_COMPONENT_
@@ -1437,6 +1440,10 @@ void Pic::write_plots(bool doForce) {
         sum_moments(false);
       }
 #endif
+      if (!ensuredFullMoments && !plot.writer.is_particle()) {
+        ensure_full_moments();
+        ensuredFullMoments = true;
+      }
       Print() << printPrefix << " Saving plot at time = " << tc->get_time_si()
               << " (s) for " << plot.writer.get_plotString() << std::endl;
       if (plot.writer.is_amrex_format() || plot.writer.is_hdf5_format()) {

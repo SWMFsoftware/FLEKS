@@ -40,90 +40,222 @@ bool validate_merged_weights(const AoSType& particles, const Vector<int>& idx_I,
   return true;
 }
 
-inline void shift_presplit_symmetric(Real& pos1, Real& pos2, Real lo, Real hi,
-                                     Real frac) {
-  const Real span = hi - lo;
-  if (span <= Real(0.0))
-    return;
-  const Real c = std::clamp(pos1, lo, hi);
-  const Real halfSep = std::min({ Real(0.5) * frac * span, c - lo, hi - c });
-  pos1 = c - halfSep;
-  pos2 = c + halfSep;
-}
-
-inline void presplit_split_axis_and_frac(Real absWeight, Real targetWeight,
-                                         int nActiveDim, int iCycle, int ip,
-                                         int& ax, Real& frac) {
-  const int dim = std::max(nActiveDim, 1);
-  const Real ratio =
-      (targetWeight > Real(0.0)) ? (absWeight / targetWeight) : Real(1.0);
-  const int rlog = (ratio > Real(1.0))
-                       ? static_cast<int>(std::llround(std::log2(ratio)))
-                       : 0;
-  if (rlog >= 1) {
-    const int k = rlog - 1;
-    ax = k % dim;
-    const int pass = k / dim;
-    frac = Real(0.5) / static_cast<Real>(1ULL << std::min(pass, 10));
-  } else {
-    ax = (iCycle + ip) % dim;
-    frac = Real(0.5);
-  }
-}
-
 } // namespace
 
 // External-linkage namespace: CUDA 12.6 rejects AMREX_GPU_DEVICE lambdas
 // inside anonymous namespaces or static functions.
 namespace fleks_resample_detail {
 
-template <class TileType> struct ResampleBoxMeta {
-  int gridIdx = 0;
-  TileType* tile = nullptr;
-  amrex::Box box;
-  int np = 0;
-  int nBins = 0;
-  int partOff = 0;
-  int binOff = 0;
-};
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void shift_presplit_symmetric(
+    Real& pos1, Real& pos2, Real lo, Real hi, Real frac) noexcept {
+  const Real span = hi - lo;
+  if (span <= Real(0.0))
+    return;
+  const Real c = amrex::max(lo, amrex::min(hi, pos1));
+  const Real halfSep =
+      amrex::min(Real(0.5) * frac * span, amrex::min(c - lo, hi - c));
+  pos1 = c - halfSep;
+  pos2 = c + halfSep;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void presplit_split_axis_and_frac(
+    Real absWeight, Real targetWeight, int nActiveDim, int iCycle, int ip,
+    int& ax, Real& frac) noexcept {
+  const int dim = (nActiveDim > 1) ? nActiveDim : 1;
+  const Real ratio =
+      (targetWeight > Real(0.0)) ? (absWeight / targetWeight) : Real(1.0);
+  const int rlog =
+      (ratio > Real(1.0)) ? static_cast<int>(llround(log2(ratio))) : 0;
+  if (rlog >= 1) {
+    const int k = rlog - 1;
+    ax = k % dim;
+    const int pass = k / dim;
+    const int shift = (pass < 10) ? pass : 10;
+    frac = Real(0.5) / static_cast<Real>(1ULL << shift);
+  } else {
+    ax = (iCycle + ip) % dim;
+    frac = Real(0.5);
+  }
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int find_resample_box(
+    const ResampleBoxGpuMeta* boxMeta, int nBoxes, int globalIdx,
+    bool byBin) noexcept {
+  int loB = 0;
+  int hiB = nBoxes - 1;
+  while (loB < hiB) {
+    const int mid = (loB + hiB + 1) >> 1;
+    const int off = byBin ? boxMeta[mid].binOff : boxMeta[mid].partOff;
+    if (off <= globalIdx)
+      loB = mid;
+    else
+      hiB = mid - 1;
+  }
+  return loB;
+}
+
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE bool split_key_less(
+    const ResampleSortKey& a, const ResampleSortKey& b,
+    bool sortByWeight) noexcept {
+  if (b.ip < 0)
+    return a.ip >= 0;
+  if (a.ip < 0)
+    return false;
+  if (sortByWeight) {
+    if (amrex::Math::abs(a.qAbs - b.qAbs) > Real(1e-9) * (a.qAbs + b.qAbs))
+      return a.qAbs > b.qAbs;
+  }
+  if (amrex::Math::abs(a.x - b.x) >
+      Real(1e-9) * (amrex::Math::abs(a.x) + amrex::Math::abs(b.x)))
+    return a.x > b.x;
+  if (amrex::Math::abs(a.u - b.u) >
+      Real(1e-9) * (amrex::Math::abs(a.u) + amrex::Math::abs(b.u)))
+    return a.u > b.u;
+  return a.ip < b.ip;
+}
+
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE void shell_sort_keys(
+    ResampleSortKey* keys, int n, bool sortByWeight) noexcept {
+  if (n <= 1)
+    return;
+  int gap = 1;
+  while (gap < n / 3)
+    gap = 3 * gap + 1;
+  while (gap >= 1) {
+    for (int i = gap; i < n; ++i) {
+      const ResampleSortKey val = keys[i];
+      int j = i;
+      while (j >= gap && split_key_less(val, keys[j - gap], sortByWeight)) {
+        keys[j] = keys[j - gap];
+        j -= gap;
+      }
+      keys[j] = val;
+    }
+    gap /= 3;
+  }
+}
+
+template <class ParticleType>
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE void split_one_particle_device(
+    ParticleType* pData, int pIdx, int ip, int outIdx, int addBeg,
+    std::size_t oldN, std::size_t boxAddBase, int iup, int ivp, int iwp,
+    int iqp, int iSupID, bool isPreSplitCell, Real refWeight, int nActiveDim,
+    int iCycle, Real dl, Real xMin, Real xMax, Real yMin, Real yMax, Real zMin,
+    Real zMax, long startId, int startSupId, long wrapAt, int myProc) noexcept {
+  const Real cellMin[3] = { xMin, yMin, zMin };
+  const Real cellMax[3] = { xMax, yMax, zMax };
+
+  ParticleType& p = pData[pIdx];
+  const Real qp1 = p.rdata(iqp);
+  const Real up1 = p.rdata(iup);
+  const Real vp1 = p.rdata(ivp);
+  const Real wp1 = p.rdata(iwp);
+  Real xp1 = p.pos(0);
+  Real yp1 = p.pos(1);
+#if (AMREX_SPACEDIM > 2)
+  Real zp1 = p.pos(2);
+#else
+  Real zp1 = Real(0);
+#endif
+  const Real halfQ = qp1 * Real(0.5);
+  p.rdata(iqp) = halfQ;
+
+  ParticleType pnew{};
+  if (isPreSplitCell) {
+    pnew.pos(0) = xp1;
+    pnew.pos(1) = yp1;
+#if (AMREX_SPACEDIM > 2)
+    pnew.pos(2) = zp1;
+#endif
+    int ax = 0;
+    Real frac = Real(0.5);
+    presplit_split_axis_and_frac(amrex::Math::abs(qp1), refWeight, nActiveDim,
+                                 iCycle, ip, ax, frac);
+    shift_presplit_symmetric(p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax],
+                             frac);
+  } else {
+    const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
+    const Real coef = (u2 < Real(1e-13)) ? Real(0.0) : (dl / sqrt(u2));
+    const Real dpx = coef * up1;
+    const Real dpy = coef * vp1;
+    const Real dpz = coef * wp1;
+
+    const Real xp2 = amrex::max(xMin, amrex::min(xMax, xp1 + dpx));
+    const Real yp2 = amrex::max(yMin, amrex::min(yMax, yp1 + dpy));
+    const Real zp2 = amrex::max(zMin, amrex::min(zMax, zp1 + dpz));
+
+    xp1 = amrex::max(xMin, amrex::min(xMax, xp1 - dpx));
+    yp1 = amrex::max(yMin, amrex::min(yMax, yp1 - dpy));
+    zp1 = amrex::max(zMin, amrex::min(zMax, zp1 - dpz));
+
+    p.pos(0) = xp1;
+    p.pos(1) = yp1;
+#if (AMREX_SPACEDIM > 2)
+    p.pos(2) = zp1;
+#endif
+
+    pnew.pos(0) = xp2;
+    pnew.pos(1) = yp2;
+#if (AMREX_SPACEDIM > 2)
+    pnew.pos(2) = zp2;
+#endif
+  }
+  pnew.rdata(iup) = up1;
+  pnew.rdata(ivp) = vp1;
+  pnew.rdata(iwp) = wp1;
+  pnew.rdata(iqp) = halfQ;
+
+  const long gIdIdx = static_cast<long>(addBeg + outIdx);
+  if (gIdIdx < wrapAt) {
+    pnew.id() = static_cast<int>(startId + gIdIdx);
+    pnew.idata(iSupID) = startSupId;
+  } else {
+    pnew.id() = static_cast<int>(1L + (gIdIdx - wrapAt));
+    pnew.idata(iSupID) = startSupId + 1;
+  }
+  pnew.cpu() = myProc;
+
+  const std::size_t dstSlot =
+      oldN + (static_cast<std::size_t>(addBeg + outIdx) - boxAddBase);
+  pData[dstSlot] = pnew;
+}
 
 template <class ParticleType, class TileType> struct ResampleLevelBatch {
-  amrex::Vector<ResampleBoxMeta<TileType> > boxes;
+  FleksResampleScratch<ParticleType>& sc;
+  amrex::Vector<TileType*> tiles;
   int totalNP = 0;
   int totalBins = 0;
-  amrex::Gpu::DeviceVector<int> cellBin;
-  amrex::Gpu::DeviceVector<int> cellCount;
-  amrex::Gpu::DeviceVector<amrex::Real> cellMass;
-  amrex::Gpu::DeviceVector<amrex::Real> cellMaxQ;
-  amrex::Gpu::DeviceVector<int> selCount;
-  amrex::Gpu::DeviceVector<int> selOff;
-  amrex::Vector<amrex::IntVect> cells;
-  amrex::Vector<int> nPart;
-  amrex::Vector<int> boxCellOff;
-  amrex::Vector<int> boxCellCnt;
-  amrex::Vector<int> boxSelOff;
-  amrex::Vector<int> boxSelCnt;
-  amrex::Gpu::PinnedVector<int> hostSelCount;
-  amrex::Gpu::PinnedVector<int> hostIdx;
-  amrex::Gpu::PinnedVector<ParticleType> hostBuf;
-  amrex::Gpu::DeviceVector<int> idx;
-  amrex::Gpu::DeviceVector<ParticleType> devBuf;
+  int nBoxes = 0;
+
+  explicit ResampleLevelBatch(FleksResampleScratch<ParticleType>& scratch)
+      : sc(scratch) {}
 };
 
 template <class PC>
 bool build_resample_level_histogram_gpu(
     PC& pc, int iLev, const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& plo,
     const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& invDx, int iqp,
-    bool needMass, bool useAbsMass, bool needMaxQ, amrex::Real qomSign,
+    bool needMass, bool useAbsMass, bool needMaxQ, bool zeroAddCount,
+    amrex::Real qomSign,
     ResampleLevelBatch<typename PC::ParticleType,
-                       typename PC::ParticleTileType>& batch) {
+                       typename PC::ParticleTileType>& batch,
+    const amrex::iMultiFab* tppcFab = nullptr,
+    const amrex::iMultiFab* statusFab = nullptr) {
   using ParticleType = typename PC::ParticleType;
   using TileType = typename PC::ParticleTileType;
   using PIter = typename PC::PIter;
 
-  batch.boxes.clear();
+  auto& sc = batch.sc;
+  batch.tiles.clear();
+  sc.hBoxMeta.clear();
+  sc.hPartPtrs.clear();
+  if (tppcFab)
+    sc.hTppcArrs.clear();
+  if (statusFab)
+    sc.hStatusArrs.clear();
   batch.totalNP = 0;
   batch.totalBins = 0;
+
   for (PIter pti(pc, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
     TileType& tile = pc.GetParticles(
         iLev)[std::make_pair(pti.index(), pti.LocalTileIndex())];
@@ -132,164 +264,201 @@ bool build_resample_level_histogram_gpu(
     const int nBins = static_cast<int>(box.numPts());
     if (np == 0 || nBins <= 0)
       continue;
-    batch.boxes.push_back(ResampleBoxMeta<TileType>{
-        pti.index(), &tile, box, np, nBins, batch.totalNP, batch.totalBins });
+    const amrex::Dim3 lo = amrex::lbound(box);
+    const amrex::Dim3 len = amrex::length(box);
+    batch.tiles.push_back(&tile);
+    sc.hBoxMeta.push_back(ResampleBoxGpuMeta{
+        pti.index(), np, batch.totalNP, batch.totalBins, nBins, lo, len });
+    sc.hPartPtrs.push_back(
+        reinterpret_cast<std::uintptr_t>(tile.GetArrayOfStructs()().data()));
+    if (tppcFab)
+      sc.hTppcArrs.push_back((*tppcFab)[pti.index()].const_array());
+    if (statusFab)
+      sc.hStatusArrs.push_back((*statusFab)[pti.index()].const_array());
     batch.totalNP += np;
     batch.totalBins += nBins;
   }
 
-  const int nBoxes = static_cast<int>(batch.boxes.size());
-  if (nBoxes == 0 || batch.totalNP == 0 || batch.totalBins == 0)
+  batch.nBoxes = static_cast<int>(batch.tiles.size());
+  if (batch.nBoxes == 0 || batch.totalNP == 0 || batch.totalBins == 0)
     return false;
 
+  const int nBoxes = batch.nBoxes;
   const int totalNP = batch.totalNP;
   const int totalBins = batch.totalBins;
 
-  // Flat level-wide uninitialized scratch buffers (zeroed in a single async
-  // kernel instead of per-box DeviceVector(n, 0) fill+sync calls).
-  batch.cellBin.resize(totalNP);
-  batch.cellCount.resize(totalBins);
-  batch.cellMass.resize(needMass ? totalBins : 0);
-  batch.cellMaxQ.resize(needMaxQ ? totalBins : 0);
-  batch.selCount.resize(totalBins);
-  batch.selOff.resize(totalBins);
+  // Persistent flat level-wide scratch buffers (zeroed in a single async
+  // kernel instead of per-box allocations or sync calls).
+  sc.dBoxMeta.resize(nBoxes);
+  sc.dPartPtrs.resize(nBoxes);
+  amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hBoxMeta.begin(),
+                        sc.hBoxMeta.end(), sc.dBoxMeta.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hPartPtrs.begin(),
+                        sc.hPartPtrs.end(), sc.dPartPtrs.begin());
+  if (tppcFab) {
+    sc.dTppcArrs.resize(nBoxes);
+    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hTppcArrs.begin(),
+                          sc.hTppcArrs.end(), sc.dTppcArrs.begin());
+  }
+  if (statusFab) {
+    sc.dStatusArrs.resize(nBoxes);
+    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hStatusArrs.begin(),
+                          sc.hStatusArrs.end(), sc.dStatusArrs.begin());
+  }
 
-  int* const binAll = batch.cellBin.data();
-  int* const cntAll = batch.cellCount.data();
-  amrex::Real* const massAll = needMass ? batch.cellMass.data() : nullptr;
-  amrex::Real* const maxAll = needMaxQ ? batch.cellMaxQ.data() : nullptr;
+  sc.cellBin.resize(totalNP);
+  sc.cellCount.resize(totalBins);
+  if (needMass)
+    sc.cellMass.resize(totalBins);
+  if (needMaxQ)
+    sc.cellMaxQ.resize(totalBins);
+  if (zeroAddCount)
+    sc.addCount.resize(totalBins);
+  sc.selCount.resize(totalBins);
+  sc.selOff.resize(totalBins);
 
-  amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int b) {
-    cntAll[b] = 0;
+  int* const binAll = sc.cellBin.data();
+  int* const cntAll = sc.cellCount.data();
+  amrex::Real* const massAll = needMass ? sc.cellMass.data() : nullptr;
+  amrex::Real* const maxAll = needMaxQ ? sc.cellMaxQ.data() : nullptr;
+  int* const addAll = zeroAddCount ? sc.addCount.data() : nullptr;
+  const ResampleBoxGpuMeta* const boxMetaPtr = sc.dBoxMeta.data();
+  const std::uintptr_t* const partPtrs = sc.dPartPtrs.data();
+
+  amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+    cntAll[gb] = 0;
     if (needMass)
-      massAll[b] = amrex::Real(0);
+      massAll[gb] = amrex::Real(0);
     if (needMaxQ)
-      maxAll[b] = amrex::Real(0);
+      maxAll[gb] = amrex::Real(0);
+    if (zeroAddCount)
+      addAll[gb] = 0;
   });
 
-  // Pass 1: per-cell particle count and optional mass / max|q| histogram across
-  // all boxes on the level without intermediate syncs.
-  for (int bi = 0; bi < nBoxes; ++bi) {
-    const auto& meta = batch.boxes[bi];
-    const ParticleType* const pData = meta.tile->GetArrayOfStructs()().data();
-    const amrex::Dim3 lo = amrex::lbound(meta.box);
-    const amrex::Dim3 len = amrex::length(meta.box);
-    int* const binPtr = binAll + meta.partOff;
-    int* const cntPtr = cntAll + meta.binOff;
-    amrex::Real* const massPtr = needMass ? (massAll + meta.binOff) : nullptr;
-    amrex::Real* const maxPtr = needMaxQ ? (maxAll + meta.binOff) : nullptr;
-
-    amrex::ParallelFor(meta.np, [=] AMREX_GPU_DEVICE(int ip) {
-      if (pData[ip].id() < 0) {
-        binPtr[ip] = -1;
-        return;
+  // Single level-wide Pass 1 histogram kernel (no per-box launch storm).
+  amrex::ParallelFor(totalNP, [=] AMREX_GPU_DEVICE(int gip) noexcept {
+    const int bi = find_resample_box(boxMetaPtr, nBoxes, gip, false);
+    const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+    const int ip = gip - meta.partOff;
+    const ParticleType* const pData =
+        reinterpret_cast<const ParticleType*>(partPtrs[bi]);
+    const ParticleType& p = pData[ip];
+    if (p.id() < 0) {
+      binAll[gip] = -1;
+      return;
+    }
+    const int ix =
+        static_cast<int>(amrex::Math::floor((p.pos(0) - plo[0]) * invDx[0]));
+    const int lx = amrex::min(amrex::max(ix - meta.lo.x, 0), meta.len.x - 1);
+    const int iy =
+        static_cast<int>(amrex::Math::floor((p.pos(1) - plo[1]) * invDx[1]));
+    const int ly = amrex::min(amrex::max(iy - meta.lo.y, 0), meta.len.y - 1);
+#if (AMREX_SPACEDIM > 2)
+    const int iz =
+        static_cast<int>(amrex::Math::floor((p.pos(2) - plo[2]) * invDx[2]));
+    const int lz = amrex::min(amrex::max(iz - meta.lo.z, 0), meta.len.z - 1);
+#else
+    constexpr int lz = 0;
+#endif
+    const int lb = lx + meta.len.x * (ly + meta.len.y * lz);
+    const int gb = meta.binOff + lb;
+    binAll[gip] = lb;
+    amrex::Gpu::Atomic::AddNoRet(&cntAll[gb], 1);
+    if (needMass || needMaxQ) {
+      const amrex::Real q = p.rdata(iqp);
+      if (needMass) {
+        const amrex::Real m = useAbsMass ? amrex::Math::abs(q) : (qomSign * q);
+        amrex::Gpu::Atomic::AddNoRet(&massAll[gb], m);
       }
-      int ijk[3] = { 0, 0, 0 };
-      const int loD[3] = { lo.x, lo.y, lo.z };
-      const int lenD[3] = { len.x, len.y, len.z };
-      for (int d = 0; d < AMREX_SPACEDIM; ++d) {
-        const int c = static_cast<int>(
-            amrex::Math::floor((pData[ip].pos(d) - plo[d]) * invDx[d]));
-        ijk[d] = amrex::min(amrex::max(c - loD[d], 0), lenD[d] - 1);
+      if (needMaxQ) {
+        amrex::Gpu::Atomic::Max(&maxAll[gb], amrex::Math::abs(q));
       }
-      const int b = ijk[0] + len.x * (ijk[1] + len.y * ijk[2]);
-      binPtr[ip] = b;
-      amrex::Gpu::Atomic::AddNoRet(&cntPtr[b], 1);
-      if (needMass || needMaxQ) {
-        const amrex::Real q = pData[ip].rdata(iqp);
-        if (needMass) {
-          const amrex::Real m =
-              useAbsMass ? amrex::Math::abs(q) : (qomSign * q);
-          amrex::Gpu::Atomic::AddNoRet(&massPtr[b], m);
-        }
-        if (needMaxQ) {
-          amrex::Gpu::Atomic::Max(&maxPtr[b], amrex::Math::abs(q));
-        }
-      }
-    });
-  }
+    }
+  });
   return true;
 }
 
 template <class ParticleType, class TileType>
 bool finalize_resample_level_gpu(
     ResampleLevelBatch<ParticleType, TileType>& batch) {
-  const int nBoxes = static_cast<int>(batch.boxes.size());
+  auto& sc = batch.sc;
+  const int nBoxes = batch.nBoxes;
+  const int totalNP = batch.totalNP;
   const int totalBins = batch.totalBins;
 
-  // Single level-wide exclusive scan (1 sync per level instead of 1 per box).
+  // Single level-wide exclusive scan (1 sync per level).
   const int totalSelected = amrex::Scan::ExclusiveSum(
-      totalBins, batch.selCount.data(), batch.selOff.data());
+      totalBins, sc.selCount.data(), sc.selOff.data());
   if (totalSelected == 0) {
-    sync_before_free();
     return false;
   }
 
-  // Pass 3: gather particles from selected cells across all boxes into one
-  // compact level-wide buffer.
-  amrex::Gpu::DeviceVector<int> curPos(totalBins);
-  int* const curAll = curPos.data();
-  amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int b) { curAll[b] = 0; });
+  // Persistent cursor + gather buffers across all boxes in one launch.
+  sc.curPos.resize(totalBins);
+  int* const curAll = sc.curPos.data();
+  amrex::ParallelFor(totalBins,
+                     [=] AMREX_GPU_DEVICE(int gb) noexcept { curAll[gb] = 0; });
 
-  batch.idx.resize(totalSelected);
-  batch.devBuf.resize(totalSelected);
-  batch.hostIdx.resize(totalSelected);
-  batch.hostBuf.resize(totalSelected);
-  batch.hostSelCount.resize(totalBins);
+  sc.idx.resize(totalSelected);
+  sc.devBuf.resize(totalSelected);
+  sc.hostIdx.resize(totalSelected);
+  sc.hostBuf.resize(totalSelected);
+  sc.hostSelCount.resize(totalBins);
 
-  const int* const binAll = batch.cellBin.data();
-  const int* const selCntAll = batch.selCount.data();
-  const int* const offAll = batch.selOff.data();
-  int* const idxPtr = batch.idx.data();
-  ParticleType* const bufPtr = batch.devBuf.data();
+  const int* const binAll = sc.cellBin.data();
+  const int* const selCntAll = sc.selCount.data();
+  const int* const offAll = sc.selOff.data();
+  int* const idxPtr = sc.idx.data();
+  ParticleType* const bufPtr = sc.devBuf.data();
+  const ResampleBoxGpuMeta* const boxMetaPtr = sc.dBoxMeta.data();
+  const std::uintptr_t* const partPtrs = sc.dPartPtrs.data();
 
-  for (int bi = 0; bi < nBoxes; ++bi) {
-    const auto& meta = batch.boxes[bi];
-    const ParticleType* const pData = meta.tile->GetArrayOfStructs()().data();
-    const int* const binPtr = binAll + meta.partOff;
-    const int* const selCntPtr = selCntAll + meta.binOff;
-    const int* const offPtr = offAll + meta.binOff;
-    int* const curPtr = curAll + meta.binOff;
+  amrex::ParallelFor(totalNP, [=] AMREX_GPU_DEVICE(int gip) noexcept {
+    const int lb = binAll[gip];
+    if (lb < 0)
+      return;
+    const int bi = find_resample_box(boxMetaPtr, nBoxes, gip, false);
+    const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+    const int gb = meta.binOff + lb;
+    if (selCntAll[gb] > 0) {
+      const ParticleType* const pData =
+          reinterpret_cast<const ParticleType*>(partPtrs[bi]);
+      const int ip = gip - meta.partOff;
+      const int pos = offAll[gb] + amrex::Gpu::Atomic::Add(&curAll[gb], 1);
+      idxPtr[pos] = ip;
+      bufPtr[pos] = pData[ip];
+    }
+  });
 
-    amrex::ParallelFor(meta.np, [=] AMREX_GPU_DEVICE(int ip) {
-      const int b = binPtr[ip];
-      if (b >= 0 && selCntPtr[b] > 0) {
-        const int pos = offPtr[b] + amrex::Gpu::Atomic::Add(&curPtr[b], 1);
-        idxPtr[pos] = ip;
-        bufPtr[pos] = pData[ip];
-      }
-    });
-  }
-
-  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, batch.selCount.begin(),
-                        batch.selCount.end(), batch.hostSelCount.begin());
-  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, batch.idx.begin(),
-                        batch.idx.end(), batch.hostIdx.begin());
-  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, batch.devBuf.begin(),
-                        batch.devBuf.end(), batch.hostBuf.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, sc.selCount.begin(),
+                        sc.selCount.end(), sc.hostSelCount.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, sc.idx.begin(), sc.idx.end(),
+                        sc.hostIdx.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, sc.devBuf.begin(),
+                        sc.devBuf.end(), sc.hostBuf.begin());
   amrex::Gpu::streamSynchronize();
 
-  batch.cells.clear();
-  batch.nPart.clear();
-  batch.boxCellOff.assign(nBoxes, 0);
-  batch.boxCellCnt.assign(nBoxes, 0);
-  batch.boxSelOff.assign(nBoxes, 0);
-  batch.boxSelCnt.assign(nBoxes, 0);
+  sc.cells.clear();
+  sc.nPart.clear();
+  sc.boxCellOff.assign(nBoxes, 0);
+  sc.boxCellCnt.assign(nBoxes, 0);
+  sc.boxSelOff.assign(nBoxes, 0);
+  sc.boxSelCnt.assign(nBoxes, 0);
 
   std::vector<int> order;
   std::vector<int> tmpIdx;
   std::vector<ParticleType> tmpBuf;
   int offset = 0;
   for (int bi = 0; bi < nBoxes; ++bi) {
-    const auto& meta = batch.boxes[bi];
-    const amrex::Dim3 lo = amrex::lbound(meta.box);
-    const amrex::Dim3 len = amrex::length(meta.box);
-    batch.boxCellOff[bi] = static_cast<int>(batch.cells.size());
-    batch.boxSelOff[bi] = offset;
+    const auto& meta = sc.hBoxMeta[bi];
+    const amrex::Dim3 lo = meta.lo;
+    const amrex::Dim3 len = meta.len;
+    sc.boxCellOff[bi] = static_cast<int>(sc.cells.size());
+    sc.boxSelOff[bi] = offset;
     int boxCells = 0;
     int boxSel = 0;
     for (int b = 0; b < meta.nBins; ++b) {
-      const int nCellPart = batch.hostSelCount[meta.binOff + b];
+      const int nCellPart = sc.hostSelCount[meta.binOff + b];
       if (nCellPart <= 0)
         continue;
       if (nCellPart > 1) {
@@ -297,33 +466,33 @@ bool finalize_resample_level_gpu(
         // depend on GPU atomic arrival order.
         order.resize(nCellPart);
         std::iota(order.begin(), order.end(), 0);
-        const int* const cellIdxPtr = batch.hostIdx.data() + offset;
+        const int* const cellIdxPtr = sc.hostIdx.data() + offset;
         std::sort(order.begin(), order.end(), [cellIdxPtr](int a, int bIdx) {
           return cellIdxPtr[a] < cellIdxPtr[bIdx];
         });
         tmpIdx.resize(nCellPart);
         tmpBuf.resize(nCellPart);
-        ParticleType* const cellBufPtr = batch.hostBuf.data() + offset;
+        ParticleType* const cellBufPtr = sc.hostBuf.data() + offset;
         for (int i = 0; i < nCellPart; ++i) {
           tmpIdx[i] = cellIdxPtr[order[i]];
           tmpBuf[i] = cellBufPtr[order[i]];
         }
-        std::copy(tmpIdx.begin(), tmpIdx.end(), batch.hostIdx.data() + offset);
+        std::copy(tmpIdx.begin(), tmpIdx.end(), sc.hostIdx.data() + offset);
         std::copy(tmpBuf.begin(), tmpBuf.end(), cellBufPtr);
       }
       const amrex::IntVect cell(AMREX_D_DECL(lo.x + b % len.x,
                                              lo.y + (b / len.x) % len.y,
                                              lo.z + b / (len.x * len.y)));
-      batch.cells.push_back(cell);
-      batch.nPart.push_back(nCellPart);
+      sc.cells.push_back(cell);
+      sc.nPart.push_back(nCellPart);
       ++boxCells;
       boxSel += nCellPart;
       offset += nCellPart;
     }
-    batch.boxCellCnt[bi] = boxCells;
-    batch.boxSelCnt[bi] = boxSel;
+    sc.boxCellCnt[bi] = boxCells;
+    sc.boxSelCnt[bi] = boxSel;
   }
-  return !batch.cells.empty();
+  return !sc.cells.empty();
 }
 
 template <class ParticleType, class TileType>
@@ -331,28 +500,28 @@ void scatter_resample_level_gpu(
     ResampleLevelBatch<ParticleType, TileType>& batch,
     const amrex::Gpu::PinnedVector<ParticleType>& hostNewBuf,
     const amrex::Vector<int>& boxNewOff, const amrex::Vector<int>& boxNewCnt) {
-  const int nBoxes = static_cast<int>(batch.boxes.size());
-  const int totalSel = static_cast<int>(batch.idx.size());
+  auto& sc = batch.sc;
+  const int nBoxes = batch.nBoxes;
+  const int totalSel = static_cast<int>(sc.idx.size());
   bool didWork = false;
 
   if (totalSel > 0) {
-    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, batch.hostIdx.begin(),
-                          batch.hostIdx.end(), batch.idx.begin());
-    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, batch.hostBuf.begin(),
-                          batch.hostBuf.end(), batch.devBuf.begin());
-    const int* const idxAll = batch.idx.data();
-    const ParticleType* const bufAll = batch.devBuf.data();
+    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hostIdx.begin(),
+                          sc.hostIdx.end(), sc.idx.begin());
+    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hostBuf.begin(),
+                          sc.hostBuf.end(), sc.devBuf.begin());
+    const int* const idxAll = sc.idx.data();
+    const ParticleType* const bufAll = sc.devBuf.data();
     for (int bi = 0; bi < nBoxes; ++bi) {
-      const int nSel = batch.boxSelCnt[bi];
+      const int nSel = sc.boxSelCnt[bi];
       if (nSel <= 0)
         continue;
-      const int off = batch.boxSelOff[bi];
-      ParticleType* const pData =
-          batch.boxes[bi].tile->GetArrayOfStructs()().data();
+      const int off = sc.boxSelOff[bi];
+      ParticleType* const pData = batch.tiles[bi]->GetArrayOfStructs()().data();
       const int* const idxPtr = idxAll + off;
       const ParticleType* const bufPtr = bufAll + off;
-      amrex::ParallelFor(
-          nSel, [=] AMREX_GPU_DEVICE(int i) { pData[idxPtr[i]] = bufPtr[i]; });
+      amrex::ParallelFor(nSel, [=] AMREX_GPU_DEVICE(int i)
+                                   noexcept { pData[idxPtr[i]] = bufPtr[i]; });
       didWork = true;
     }
   }
@@ -361,7 +530,7 @@ void scatter_resample_level_gpu(
     const int nAdd = boxNewCnt[bi];
     if (nAdd <= 0)
       continue;
-    TileType& tile = *batch.boxes[bi].tile;
+    TileType& tile = *batch.tiles[bi];
     const std::size_t oldN = tile.numParticles();
     tile.resize(oldN + nAdd);
     amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice,
@@ -374,6 +543,367 @@ void scatter_resample_level_gpu(
   if (didWork) {
     amrex::Gpu::streamSynchronize();
   }
+}
+
+// On-device finish for split() and limit_weight() when !seperateVelocity &&
+// !isNeutral: sorts selected cells in-place on device, reserves IDs in one
+// host batch, resizes only tiles with additions, and applies parent updates +
+// child appends in a single level-wide GPU kernel (zero particle D2H/H2D).
+template <class PC>
+void apply_binary_split_level_gpu(
+    PC& pc,
+    ResampleLevelBatch<typename PC::ParticleType,
+                       typename PC::ParticleTileType>& batch,
+    const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& plo,
+    const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& cellSize, int iup,
+    int ivp, int iwp, int iqp, int iSupID, bool isLimitWeight,
+    bool sortByWeight, bool useTppcFab, bool useStatusFab, bool usePreSplitting,
+    bool isPPVconstant, bool isFake2D, int nInitial, Real nominalTarget,
+    int nActiveDim, int iCycle, int refMax, Real maxRatio, Real baseDl,
+    Real maxNPPC, bool hasCellMass, Real qomSign,
+    const amrex::Array4<int const>* tppcArrs,
+    const amrex::Array4<int const>* statusArrs) {
+  using ParticleType = typename PC::ParticleType;
+
+  auto& sc = batch.sc;
+  const int nBoxes = batch.nBoxes;
+  const int totalNP = batch.totalNP;
+  const int totalBins = batch.totalBins;
+
+  // 1. Scan addCount -> addOff (returns totalAdd in 1 sync; exits immediately
+  //    if no cell needs splitting on this level).
+  sc.addOff.resize(totalBins);
+  const int totalAdd = amrex::Scan::ExclusiveSum(totalBins, sc.addCount.data(),
+                                                 sc.addOff.data());
+  if (totalAdd == 0)
+    return;
+
+  // 2. Scan selCount -> selOff and cellFlag -> selCellOff.
+  sc.selCellOff.resize(totalBins);
+  const int totalSel = amrex::Scan::ExclusiveSum(totalBins, sc.selCount.data(),
+                                                 sc.selOff.data());
+  const int totalSelCells = amrex::Scan::ExclusiveSum(
+      totalBins, sc.cellFlag.data(), sc.selCellOff.data());
+  if (totalSel <= 0 || totalSelCells <= 0)
+    return;
+
+  // 3. Gather selected particle indices and active cell indices; compute
+  //    per-box addition counts and copy only nBoxes ints D2H.
+  sc.curPos.resize(totalBins);
+  sc.selKeys.resize(totalSel);
+  sc.selCellList.resize(totalSelCells);
+  sc.dBoxAddCnt.resize(nBoxes);
+  sc.dBoxNewOff.resize(nBoxes);
+  sc.dBoxOldN.resize(nBoxes);
+  sc.hBoxAddCnt.resize(nBoxes);
+  sc.hBoxNewOff.resize(nBoxes);
+  sc.hBoxOldN.resize(nBoxes);
+
+  int* const curAll = sc.curPos.data();
+  ResampleSortKey* const selKeysPtr = sc.selKeys.data();
+  int* const selCellListPtr = sc.selCellList.data();
+  int* const dBoxAddPtr = sc.dBoxAddCnt.data();
+  const int* const binAll = sc.cellBin.data();
+  const int* const selCntAll = sc.selCount.data();
+  const int* const selOffAll = sc.selOff.data();
+  const int* const addCntAll = sc.addCount.data();
+  const int* const addOffAll = sc.addOff.data();
+  const int* const flagAll = sc.cellFlag.data();
+  const int* const selCellOffAll = sc.selCellOff.data();
+  const Real* const massAll = hasCellMass ? sc.cellMass.data() : nullptr;
+  const ResampleBoxGpuMeta* const boxMetaPtr = sc.dBoxMeta.data();
+  const std::uintptr_t* const prePartPtrs = sc.dPartPtrs.data();
+
+  amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+    curAll[gb] = 0;
+    if (flagAll[gb] > 0)
+      selCellListPtr[selCellOffAll[gb]] = gb;
+  });
+
+  amrex::ParallelFor(totalNP, [=] AMREX_GPU_DEVICE(int gip) noexcept {
+    const int lb = binAll[gip];
+    if (lb < 0)
+      return;
+    const int bi = find_resample_box(boxMetaPtr, nBoxes, gip, false);
+    const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+    const int gb = meta.binOff + lb;
+    if (selCntAll[gb] > 0) {
+      const int ip = gip - meta.partOff;
+      const ParticleType& p =
+          reinterpret_cast<const ParticleType*>(prePartPtrs[bi])[ip];
+      const int pos = selOffAll[gb] + amrex::Gpu::Atomic::Add(&curAll[gb], 1);
+      selKeysPtr[pos] = ResampleSortKey{ amrex::Math::abs(p.rdata(iqp)),
+                                         p.pos(0), p.rdata(iup), ip };
+    }
+  });
+
+  amrex::ParallelFor(nBoxes, [=] AMREX_GPU_DEVICE(int bi) noexcept {
+    const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+    const int last = meta.binOff + meta.nBins - 1;
+    dBoxAddPtr[bi] =
+        (addOffAll[last] + addCntAll[last]) - addOffAll[meta.binOff];
+  });
+
+  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, sc.dBoxAddCnt.begin(),
+                        sc.dBoxAddCnt.end(), sc.hBoxAddCnt.begin());
+  amrex::Gpu::streamSynchronize();
+
+  // 4. Resize only tiles that receive split children and refresh device AoS
+  //    pointers (Pass 1..3 have already completed above).
+  int runningAdd = 0;
+  for (int bi = 0; bi < nBoxes; ++bi) {
+    auto& tile = *batch.tiles[bi];
+    const std::size_t oldN = tile.numParticles();
+    const int nAdd = sc.hBoxAddCnt[bi];
+    sc.hBoxOldN[bi] = oldN;
+    sc.hBoxNewOff[bi] = static_cast<std::size_t>(runningAdd);
+    if (nAdd > 0) {
+      tile.resize(oldN + static_cast<std::size_t>(nAdd));
+      runningAdd += nAdd;
+    }
+    sc.hPartPtrs[bi] =
+        reinterpret_cast<std::uintptr_t>(tile.GetArrayOfStructs()().data());
+  }
+
+  amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hPartPtrs.begin(),
+                        sc.hPartPtrs.end(), sc.dPartPtrs.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hBoxOldN.begin(),
+                        sc.hBoxOldN.end(), sc.dBoxOldN.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, sc.hBoxNewOff.begin(),
+                        sc.hBoxNewOff.end(), sc.dBoxNewOff.begin());
+
+  // 5. Reserve consecutive IDs once on host matching get_next_ids().
+  long startId = 1;
+  int startSupId = 1;
+  long wrapAt = 1;
+  pc.reserve_id_block(totalAdd, startId, startSupId, wrapAt);
+  const int myProc = amrex::ParallelDescriptor::MyProc();
+
+  const std::uintptr_t* const partPtrs = sc.dPartPtrs.data();
+  const std::size_t* const boxOldNPtr = sc.dBoxOldN.data();
+  const std::size_t* const boxNewOffPtr = sc.dBoxNewOff.data();
+  const Real cellDx = cellSize[0];
+  const Real cellDy = cellSize[1];
+#if (AMREX_SPACEDIM > 2)
+  const Real cellDz = cellSize[2];
+#else
+  const Real cellDz = Real(0);
+#endif
+  const Real ploX = plo[0];
+  const Real ploY = plo[1];
+#if (AMREX_SPACEDIM > 2)
+  const Real ploZ = plo[2];
+#else
+  const Real ploZ = Real(0);
+#endif
+
+  // 6. Block-cooperative Pass 4 (1 block per selected cell): sort cached
+  //    ResampleSortKeys in shared memory (bitonic sort for cnt <= 256, Shell
+  //    sort fallback otherwise), then split parents in parallel into resized
+  //    AoS tiles.
+  constexpr int nThreads = 64;
+  constexpr int maxSharedCnt = 256;
+  constexpr std::size_t smemBytes =
+      static_cast<std::size_t>(maxSharedCnt) * sizeof(ResampleSortKey) +
+      sizeof(Real);
+
+  launch_tiled_smem_gpu<nThreads>(
+      totalSelCells, smemBytes, [=] AMREX_GPU_DEVICE() noexcept {
+        const int cid = gpu_block_idx_x();
+        const int tid = gpu_thread_idx_x();
+        const int gb = selCellListPtr[cid];
+        const int bi = find_resample_box(boxMetaPtr, nBoxes, gb, true);
+        const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+        const int lb = gb - meta.binOff;
+        const int lx = lb % meta.len.x;
+        const int ly = (lb / meta.len.x) % meta.len.y;
+#if (AMREX_SPACEDIM > 2)
+        const int lz = lb / (meta.len.x * meta.len.y);
+#else
+        constexpr int lz = 0;
+#endif
+        const int ci = meta.lo.x + lx;
+        const int cj = meta.lo.y + ly;
+#if (AMREX_SPACEDIM > 2)
+        const int ck = meta.lo.z + lz;
+#else
+        constexpr int ck = 0;
+#endif
+        const int cnt = selCntAll[gb];
+        const int beg = selOffAll[gb];
+        const int nAddExpected = addCntAll[gb];
+        const int addBeg = addOffAll[gb];
+        if (cnt <= 0 || nAddExpected <= 0)
+          return;
+
+        ParticleType* const pData =
+            reinterpret_cast<ParticleType*>(partPtrs[bi]);
+        ResampleSortKey* const cellKeys = selKeysPtr + beg;
+        ResampleSortKey* const sKeys =
+            reinterpret_cast<ResampleSortKey*>(gpu_shared_mem<Real>());
+        Real* const sMass = reinterpret_cast<Real*>(sKeys + maxSharedCnt);
+
+        const Real xMin =
+            ploX + static_cast<Real>(ci) * cellDx + cellDx * Real(1e-10);
+        const Real xMax =
+            ploX + static_cast<Real>(ci + 1) * cellDx - cellDx * Real(1e-10);
+        const Real yMin =
+            ploY + static_cast<Real>(cj) * cellDy + cellDy * Real(1e-10);
+        const Real yMax =
+            ploY + static_cast<Real>(cj + 1) * cellDy - cellDy * Real(1e-10);
+#if (AMREX_SPACEDIM > 2)
+        const Real zMin =
+            ploZ + static_cast<Real>(ck) * cellDz + cellDz * Real(1e-10);
+        const Real zMax =
+            ploZ + static_cast<Real>(ck + 1) * cellDz - cellDz * Real(1e-10);
+#else
+        const Real zMin = Real(0);
+        const Real zMax = Real(0);
+#endif
+
+        Real totalMass =
+            (hasCellMass && massAll != nullptr) ? massAll[gb] : Real(0);
+        int target = nInitial;
+        if (useTppcFab && tppcArrs != nullptr) {
+#if (AMREX_SPACEDIM > 2)
+          target = tppcArrs[bi](ci, cj, ck);
+#else
+          target = tppcArrs[bi](ci, cj, 0);
+#endif
+        }
+
+        bool isPreSplitCell = false;
+        Real refWeight = Real(0);
+        Real maxWeight = Real(0);
+        Real dl = baseDl;
+        if (isLimitWeight) {
+          if (useTppcFab) {
+            if (target <= 0)
+              return;
+            refWeight = totalMass / static_cast<Real>(target);
+            isPreSplitCell =
+                !(isPPVconstant && !isFake2D) && (target > nInitial);
+            dl = (isPPVconstant && !isFake2D)
+                     ? (Real(0.1) * cellDx /
+                        amrex::max(Real(1.0), cbrt(static_cast<Real>(target))))
+                     : (Real(4.0) * cellDx / sqrt(static_cast<Real>(target)));
+          } else {
+            const Real nRef = amrex::min(static_cast<Real>(cnt), nominalTarget);
+            refWeight = totalMass / nRef;
+            dl = Real(0.1) * cellDx / maxNPPC;
+          }
+          maxWeight = refWeight * maxRatio;
+        } else {
+          int nGoal = nInitial;
+          if (useTppcFab) {
+            nGoal = target;
+            if (usePreSplitting) {
+              if (target > nInitial) {
+                isPreSplitCell = true;
+                dl = dl / static_cast<Real>(refMax);
+              }
+            } else {
+              dl = Real(0.1) * cellDx /
+                   amrex::max(Real(1.0), cbrt(static_cast<Real>(target)));
+            }
+          } else if (usePreSplitting && useStatusFab && statusArrs != nullptr) {
+#if (AMREX_SPACEDIM > 2)
+            const int st = statusArrs[bi](ci, cj, ck);
+#else
+            const int st = statusArrs[bi](ci, cj, 0);
+#endif
+            if (bit::is_refined_neighbour(st)) {
+              isPreSplitCell = true;
+              const Real refFactor = pow(static_cast<Real>(refMax), nDim);
+              nGoal = static_cast<int>(nGoal * refFactor);
+              dl = dl / static_cast<Real>(refMax);
+            }
+          }
+          if (isPreSplitCell && !(hasCellMass && massAll != nullptr)) {
+            if (tid == 0) {
+              Real m = Real(0);
+              for (int k = 0; k < cnt; ++k) {
+                m += qomSign * pData[cellKeys[k].ip].rdata(iqp);
+              }
+              *sMass = m;
+            }
+            gpu_block_sync();
+            totalMass = *sMass;
+          }
+          refWeight = (nGoal > 0 && totalMass > Real(0.0))
+                          ? (totalMass / static_cast<Real>(nGoal))
+                          : Real(0.0);
+        }
+
+        const bool useShared = (cnt <= maxSharedCnt);
+        if (useShared) {
+          int nPow2 = 1;
+          while (nPow2 < cnt)
+            nPow2 <<= 1;
+          for (int i = tid; i < nPow2; i += nThreads) {
+            sKeys[i] = (i < cnt)
+                           ? cellKeys[i]
+                           : ResampleSortKey{ Real(0), Real(0), Real(0), -1 };
+          }
+          gpu_block_sync();
+          for (int k = 2; k <= nPow2; k <<= 1) {
+            for (int j = k >> 1; j > 0; j >>= 1) {
+              for (int i = tid; i < nPow2; i += nThreads) {
+                const int ixj = i ^ j;
+                if (ixj > i) {
+                  const bool asc = ((i & k) == 0);
+                  const bool lt =
+                      split_key_less(sKeys[i], sKeys[ixj], sortByWeight);
+                  if (asc ? !lt : lt) {
+                    const ResampleSortKey tmp = sKeys[i];
+                    sKeys[i] = sKeys[ixj];
+                    sKeys[ixj] = tmp;
+                  }
+                }
+              }
+              gpu_block_sync();
+            }
+          }
+        } else {
+          if (tid == 0) {
+            shell_sort_keys(cellKeys, cnt, sortByWeight);
+          }
+          gpu_block_sync();
+        }
+
+        const ResampleSortKey* const sortedKeys = useShared ? sKeys : cellKeys;
+        const std::size_t boxAddBase = boxNewOffPtr[bi];
+        const std::size_t oldN = boxOldNPtr[bi];
+
+        if (!isLimitWeight) {
+          for (int ip = tid; ip < nAddExpected; ip += nThreads) {
+            split_one_particle_device(
+                pData, sortedKeys[ip].ip, ip, ip, addBeg, oldN, boxAddBase, iup,
+                ivp, iwp, iqp, iSupID, isPreSplitCell, refWeight, nActiveDim,
+                iCycle, dl, xMin, xMax, yMin, yMax, zMin, zMax, startId,
+                startSupId, wrapAt, myProc);
+          }
+        } else if (tid == 0) {
+          int outIdx = 0;
+          for (int ip = 0; ip < cnt; ++ip) {
+            const ResampleSortKey key = sortedKeys[ip];
+            if (key.qAbs < maxWeight)
+              continue;
+            if (outIdx >= nAddExpected)
+              break;
+            split_one_particle_device(
+                pData, key.ip, ip, outIdx, addBeg, oldN, boxAddBase, iup, ivp,
+                iwp, iqp, iSupID, isPreSplitCell, refWeight, nActiveDim, iCycle,
+                dl, xMin, xMax, yMin, yMax, zMin, zMax, startId, startSupId,
+                wrapAt, myProc);
+            ++outIdx;
+          }
+        }
+      });
+
+  // Pass 4 reads persistent scratch buffers (and copyAsync reads sc.h*) that
+  // the next AMR level or resampling stage immediately overwrites.
+  amrex::Gpu::streamSynchronize();
 }
 
 } // namespace fleks_resample_detail
@@ -495,12 +1025,12 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           for (Long k = prevNew; k < newparticles.size(); ++k) {
             int ax = 0;
             Real frac = Real(0.5);
-            presplit_split_axis_and_frac(
+            fleks_resample_detail::presplit_split_axis_and_frac(
                 Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), avg,
                 nActiveDim, iCycle, static_cast<int>(k - prevNew), ax, frac);
-            shift_presplit_symmetric(splitParents[k - prevNew]->pos(ax),
-                                     newparticles[k].pos(ax), cellMin[ax],
-                                     cellMax[ax], frac);
+            fleks_resample_detail::shift_presplit_symmetric(
+                splitParents[k - prevNew]->pos(ax), newparticles[k].pos(ax),
+                cellMin[ax], cellMax[ax], frac);
           }
         }
       } else {
@@ -539,10 +1069,10 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
                 pnew.pos(iz_) = zp1;
               int ax = 0;
               Real frac = Real(0.5);
-              presplit_split_axis_and_frac(std::abs(qp1), avg, nActiveDim,
-                                           iCycle, ip, ax, frac);
-              shift_presplit_symmetric(p.pos(ax), pnew.pos(ax), cellMin[ax],
-                                       cellMax[ax], frac);
+              fleks_resample_detail::presplit_split_axis_and_frac(
+                  std::abs(qp1), avg, nActiveDim, iCycle, ip, ax, frac);
+              fleks_resample_detail::shift_presplit_symmetric(
+                  p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax], frac);
             } else {
               const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
               Real coef = (u2 < 1e-13) ? 0.0 : dl / sqrt(u2);
@@ -633,92 +1163,200 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
     } else {
       const auto plo = Geom(iLev).ProbLoArray();
       const auto invDx = Geom(iLev).InvCellSizeArray();
+      const auto cellSize = Geom(iLev).CellSizeArray();
+      const bool onDeviceFast = (!seperateVelocity && !isNeutral);
       fleks_resample_detail::ResampleLevelBatch<ParticleType, ParticleTileType>
-          batch;
+          batch(resampleScratch);
       if (!fleks_resample_detail::build_resample_level_histogram_gpu(
               *this, iLev, plo, invDx, iqp_, /*needMass=*/true,
-              /*useAbsMass=*/true, /*needMaxQ=*/true, qomSign, batch))
+              /*useAbsMass=*/true, /*needMaxQ=*/true,
+              /*zeroAddCount=*/onDeviceFast, qomSign, batch,
+              useTargetPPC ? tppcFab : nullptr, nullptr))
         continue;
 
-      const int nBoxes = static_cast<int>(batch.boxes.size());
-      for (int bi = 0; bi < nBoxes; ++bi) {
-        const auto& meta = batch.boxes[bi];
-        const amrex::Dim3 lo = amrex::lbound(meta.box);
-        const amrex::Dim3 len = amrex::length(meta.box);
-        const int* const cntPtr = batch.cellCount.data() + meta.binOff;
-        const Real* const massPtr = batch.cellMass.data() + meta.binOff;
-        const Real* const maxPtr = batch.cellMaxQ.data() + meta.binOff;
-        int* const selCntPtr = batch.selCount.data() + meta.binOff;
-        const Array4<int const> tppcDev =
-            useTargetPPC ? (*tppcFab)[meta.gridIdx].const_array()
-                         : Array4<int const>();
-        amrex::ParallelFor(meta.nBins, [=] AMREX_GPU_DEVICE(int b) {
-          const int cnt = cntPtr[b];
+      auto& sc = batch.sc;
+      const int nBoxes = batch.nBoxes;
+      const int totalBins = batch.totalBins;
+      const int* const cntAll = sc.cellCount.data();
+      const Real* const massAll = sc.cellMass.data();
+      const Real* const maxAll = sc.cellMaxQ.data();
+      int* const selCntAll = sc.selCount.data();
+      const ResampleBoxGpuMeta* const boxMetaPtr = sc.dBoxMeta.data();
+      const Array4<int const>* const tppcArrs =
+          useTargetPPC ? sc.dTppcArrs.data() : nullptr;
+
+      if (onDeviceFast) {
+        sc.cellFlag.resize(totalBins);
+        int* const flagAll = sc.cellFlag.data();
+        int* const addAll = sc.addCount.data();
+        amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+          const int cnt = cntAll[gb];
           if (cnt <= 0) {
-            selCntPtr[b] = 0;
+            selCntAll[gb] = 0;
+            flagAll[gb] = 0;
             return;
           }
-          const Real totalMass = massPtr[b];
-          const Real maxQ = maxPtr[b];
-          if (!isNeutral && vacuumMass > 0.0 &&
-              totalMass * Real(1.0 + 1e-9) < vacuumMass) {
-            selCntPtr[b] = 0;
+          const Real totalMass = massAll[gb];
+          const Real maxQ = maxAll[gb];
+          if (vacuumMass > 0.0 && totalMass < vacuumMass) {
+            selCntAll[gb] = 0;
+            flagAll[gb] = 0;
             return;
           }
           Real nRef = static_cast<Real>(cnt);
           if (useTargetPPC) {
-            const IntVect cell(AMREX_D_DECL(lo.x + b % len.x,
-                                            lo.y + (b / len.x) % len.y,
-                                            lo.z + b / (len.x * len.y)));
-            const int target = tppcDev(cell);
+            const int bi = fleks_resample_detail::find_resample_box(
+                boxMetaPtr, nBoxes, gb, true);
+            const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+            const int lb = gb - meta.binOff;
+            const int ci = meta.lo.x + (lb % meta.len.x);
+            const int cj = meta.lo.y + ((lb / meta.len.x) % meta.len.y);
+#if (AMREX_SPACEDIM > 2)
+            const int ck = meta.lo.z + (lb / (meta.len.x * meta.len.y));
+            const int target = tppcArrs[bi](ci, cj, ck);
+#else
+            const int target = tppcArrs[bi](ci, cj, 0);
+#endif
             if (target <= 0) {
-              selCntPtr[b] = 0;
+              selCntAll[gb] = 0;
+              flagAll[gb] = 0;
               return;
             }
             nRef = static_cast<Real>(target);
-          } else if (!isNeutral) {
+          } else {
             nRef = amrex::min(nRef, nominalTarget);
           }
-          selCntPtr[b] =
-              (maxQ * nRef * Real(1.0 + 1e-9) >= totalMass * maxRatio) ? cnt
-                                                                       : 0;
+          const bool sel = (maxQ * nRef >= totalMass * maxRatio);
+          selCntAll[gb] = sel ? cnt : 0;
+          flagAll[gb] = 0;
         });
+
+        const int totalNP = batch.totalNP;
+        const int* const binAll = sc.cellBin.data();
+        const std::uintptr_t* const partPtrs = sc.dPartPtrs.data();
+        const int iqp = iqp_;
+        amrex::ParallelFor(totalNP, [=] AMREX_GPU_DEVICE(int gip) noexcept {
+          const int lb = binAll[gip];
+          if (lb < 0)
+            return;
+          const int bi = fleks_resample_detail::find_resample_box(
+              boxMetaPtr, nBoxes, gip, false);
+          const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+          const int gb = meta.binOff + lb;
+          const int cnt = selCntAll[gb];
+          if (cnt <= 0)
+            return;
+          Real nRef = amrex::min(static_cast<Real>(cnt), nominalTarget);
+          if (useTargetPPC) {
+            const int ci = meta.lo.x + (lb % meta.len.x);
+            const int cj = meta.lo.y + ((lb / meta.len.x) % meta.len.y);
+#if (AMREX_SPACEDIM > 2)
+            const int ck = meta.lo.z + (lb / (meta.len.x * meta.len.y));
+            nRef = static_cast<Real>(tppcArrs[bi](ci, cj, ck));
+#else
+            nRef = static_cast<Real>(tppcArrs[bi](ci, cj, 0));
+#endif
+          }
+          const Real maxWeight = (massAll[gb] / nRef) * maxRatio;
+          const ParticleType* const pData =
+              reinterpret_cast<const ParticleType*>(partPtrs[bi]);
+          if (amrex::Math::abs(pData[gip - meta.partOff].rdata(iqp)) >=
+              maxWeight) {
+            amrex::Gpu::Atomic::AddNoRet(&addAll[gb], 1);
+          }
+        });
+
+        amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+          if (addAll[gb] > 0) {
+            flagAll[gb] = 1;
+          } else {
+            selCntAll[gb] = 0;
+            flagAll[gb] = 0;
+          }
+        });
+
+        fleks_resample_detail::apply_binary_split_level_gpu(
+            *this, batch, plo, cellSize, iup_, ivp_, iwp_, iqp_, iSupID_,
+            /*isLimitWeight=*/true, /*sortByWeight=*/false, useTargetPPC,
+            /*useStatusFab=*/false, /*usePreSplitting=*/false, isPPVconstant,
+            isFake2D, nInitial, nominalTarget, nActiveDim, iCycle, 1, maxRatio,
+            Real(0), maxNPPC, /*hasCellMass=*/true, qomSign, tppcArrs, nullptr);
+        continue;
       }
+
+      amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+        const int cnt = cntAll[gb];
+        if (cnt <= 0) {
+          selCntAll[gb] = 0;
+          return;
+        }
+        const Real totalMass = massAll[gb];
+        const Real maxQ = maxAll[gb];
+        if (!isNeutral && vacuumMass > 0.0 &&
+            totalMass * Real(1.0 + 1e-9) < vacuumMass) {
+          selCntAll[gb] = 0;
+          return;
+        }
+        Real nRef = static_cast<Real>(cnt);
+        if (useTargetPPC) {
+          const int bi = fleks_resample_detail::find_resample_box(
+              boxMetaPtr, nBoxes, gb, true);
+          const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+          const int lb = gb - meta.binOff;
+          const int ci = meta.lo.x + (lb % meta.len.x);
+          const int cj = meta.lo.y + ((lb / meta.len.x) % meta.len.y);
+#if (AMREX_SPACEDIM > 2)
+          const int ck = meta.lo.z + (lb / (meta.len.x * meta.len.y));
+          const int target = tppcArrs[bi](ci, cj, ck);
+#else
+          const int target = tppcArrs[bi](ci, cj, 0);
+#endif
+          if (target <= 0) {
+            selCntAll[gb] = 0;
+            return;
+          }
+          nRef = static_cast<Real>(target);
+        } else if (!isNeutral) {
+          nRef = amrex::min(nRef, nominalTarget);
+        }
+        selCntAll[gb] =
+            (maxQ * nRef * Real(1.0 + 1e-9) >= totalMass * maxRatio) ? cnt : 0;
+      });
 
       if (!fleks_resample_detail::finalize_resample_level_gpu(batch))
         continue;
 
       HostFabCache tppcCache;
-      amrex::Gpu::PinnedVector<ParticleType> hostNewBuf;
+      sc.hostNewBuf.clear();
       Vector<int> boxNewOff(nBoxes, 0);
       Vector<int> boxNewCnt(nBoxes, 0);
       Vector<ParticleType> boxNew;
       for (int bi = 0; bi < nBoxes; ++bi) {
-        if (batch.boxCellCnt[bi] <= 0)
+        if (sc.boxCellCnt[bi] <= 0)
           continue;
-        const int gridIdx = batch.boxes[bi].gridIdx;
+        const int gridIdx = sc.hBoxMeta[bi].gridIdx;
         const Array4<int const> tppcHost =
             useTargetPPC ? tppcCache.array(*tppcFab, gridIdx)
                          : Array4<int const>();
         boxNew.clear();
-        int start = batch.boxSelOff[bi];
-        const int cBeg = batch.boxCellOff[bi];
-        const int cEnd = cBeg + batch.boxCellCnt[bi];
+        int start = sc.boxSelOff[bi];
+        const int cBeg = sc.boxCellOff[bi];
+        const int cEnd = cBeg + sc.boxCellCnt[bi];
         for (int ci = cBeg; ci < cEnd; ++ci) {
-          processCell(batch.cells[ci], batch.hostBuf.data() + start,
-                      batch.nPart[ci], tppcHost, boxNew);
-          start += batch.nPart[ci];
+          processCell(sc.cells[ci], sc.hostBuf.data() + start, sc.nPart[ci],
+                      tppcHost, boxNew);
+          start += sc.nPart[ci];
         }
         for (auto& p : boxNew) {
           set_ids(p);
         }
-        boxNewOff[bi] = static_cast<int>(hostNewBuf.size());
+        boxNewOff[bi] = static_cast<int>(sc.hostNewBuf.size());
         boxNewCnt[bi] = static_cast<int>(boxNew.size());
         if (!boxNew.empty())
-          hostNewBuf.insert(hostNewBuf.end(), boxNew.data(),
-                            boxNew.data() + boxNew.size());
+          sc.hostNewBuf.insert(sc.hostNewBuf.end(), boxNew.data(),
+                               boxNew.data() + boxNew.size());
       }
-      fleks_resample_detail::scatter_resample_level_gpu(batch, hostNewBuf,
+      fleks_resample_detail::scatter_resample_level_gpu(batch, sc.hostNewBuf,
                                                         boxNewOff, boxNewCnt);
     }
   }
@@ -1090,12 +1728,12 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
           for (Long k = prevNew; k < newparticles.size(); ++k) {
             int ax = 0;
             Real frac = Real(0.5);
-            presplit_split_axis_and_frac(
+            fleks_resample_detail::presplit_split_axis_and_frac(
                 Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), targetWeight,
                 nActiveDim, iCycle, static_cast<int>(k - prevNew), ax, frac);
-            shift_presplit_symmetric(splitParents[k - prevNew]->pos(ax),
-                                     newparticles[k].pos(ax), cellMin[ax],
-                                     cellMax[ax], frac);
+            fleks_resample_detail::shift_presplit_symmetric(
+                splitParents[k - prevNew]->pos(ax), newparticles[k].pos(ax),
+                cellMin[ax], cellMax[ax], frac);
           }
         }
       } else {
@@ -1120,10 +1758,10 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
               pnew.pos(iz_) = zp1;
             int ax = 0;
             Real frac = Real(0.5);
-            presplit_split_axis_and_frac(std::abs(qp1), targetWeight,
-                                         nActiveDim, iCycle, ip, ax, frac);
-            shift_presplit_symmetric(p.pos(ax), pnew.pos(ax), cellMin[ax],
-                                     cellMax[ax], frac);
+            fleks_resample_detail::presplit_split_axis_and_frac(
+                std::abs(qp1), targetWeight, nActiveDim, iCycle, ip, ax, frac);
+            fleks_resample_detail::shift_presplit_symmetric(
+                p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax], frac);
             pnew.rdata(iup_) = up1;
             pnew.rdata(ivp_) = vp1;
             pnew.rdata(iwp_) = wp1;
@@ -1219,81 +1857,157 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
     } else {
       const auto plo = Geom(iLev).ProbLoArray();
       const auto invDx = Geom(iLev).InvCellSizeArray();
+      const auto cellSize = Geom(iLev).CellSizeArray();
       const bool needMass = (vacuumMass > 0.0);
+      const bool onDeviceFast = (!seperateVelocity && !isNeutral);
       fleks_resample_detail::ResampleLevelBatch<ParticleType, ParticleTileType>
-          batch;
+          batch(resampleScratch);
       if (!fleks_resample_detail::build_resample_level_histogram_gpu(
               *this, iLev, plo, invDx, iqp_, needMass,
-              /*useAbsMass=*/false, /*needMaxQ=*/false, qomSign, batch))
+              /*useAbsMass=*/false, /*needMaxQ=*/false,
+              /*zeroAddCount=*/onDeviceFast, qomSign, batch,
+              useTppcFab ? tppcFab : nullptr,
+              useStatusFab ? statusFab : nullptr))
         continue;
 
-      const int nBoxes = static_cast<int>(batch.boxes.size());
-      for (int bi = 0; bi < nBoxes; ++bi) {
-        const auto& meta = batch.boxes[bi];
-        const amrex::Dim3 lo = amrex::lbound(meta.box);
-        const amrex::Dim3 len = amrex::length(meta.box);
-        const int* const cntPtr = batch.cellCount.data() + meta.binOff;
-        const Real* const massPtr =
-            needMass ? (batch.cellMass.data() + meta.binOff) : nullptr;
-        int* const selCntPtr = batch.selCount.data() + meta.binOff;
-        const Array4<int const> tppcDev =
-            useTppcFab ? (*tppcFab)[meta.gridIdx].const_array()
-                       : Array4<int const>();
-        const Array4<int const> statusDev =
-            useStatusFab ? (*statusFab)[meta.gridIdx].const_array()
-                         : Array4<int const>();
-        amrex::ParallelFor(meta.nBins, [=] AMREX_GPU_DEVICE(int b) {
-          const int cnt = cntPtr[b];
+      auto& sc = batch.sc;
+      const int nBoxes = batch.nBoxes;
+      const int totalBins = batch.totalBins;
+      const int* const cntAll = sc.cellCount.data();
+      const Real* const massAll = needMass ? sc.cellMass.data() : nullptr;
+      int* const selCntAll = sc.selCount.data();
+      const ResampleBoxGpuMeta* const boxMetaPtr = sc.dBoxMeta.data();
+      const Array4<int const>* const tppcArrs =
+          useTppcFab ? sc.dTppcArrs.data() : nullptr;
+      const Array4<int const>* const statusArrs =
+          useStatusFab ? sc.dStatusArrs.data() : nullptr;
+
+      if (onDeviceFast) {
+        sc.cellFlag.resize(totalBins);
+        int* const addAll = sc.addCount.data();
+        int* const flagAll = sc.cellFlag.data();
+        amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+          const int cnt = cntAll[gb];
           if (cnt <= 0) {
-            selCntPtr[b] = 0;
+            selCntAll[gb] = 0;
+            addAll[gb] = 0;
+            flagAll[gb] = 0;
             return;
           }
           int nLow = 0;
           int nGoal = 0;
-          if (useTppcFab) {
-            const IntVect cell(AMREX_D_DECL(lo.x + b % len.x,
-                                            lo.y + (b / len.x) % len.y,
-                                            lo.z + b / (len.x * len.y)));
-            const int target = tppcDev(cell);
-            nLow = static_cast<int>(target * limit);
-            nGoal = target;
-          } else if (usePreSplitting) {
-            nLow = static_cast<int>(nInitial * limit);
-            nGoal = nInitial;
-            if (useStatusFab) {
-              const IntVect cell(AMREX_D_DECL(lo.x + b % len.x,
-                                              lo.y + (b / len.x) % len.y,
-                                              lo.z + b / (len.x * len.y)));
-              if (bit::is_refined_neighbour(statusDev(cell))) {
+          if (useTppcFab || (usePreSplitting && useStatusFab)) {
+            const int bi = fleks_resample_detail::find_resample_box(
+                boxMetaPtr, nBoxes, gb, true);
+            const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+            const int lb = gb - meta.binOff;
+            const int ci = meta.lo.x + (lb % meta.len.x);
+            const int cj = meta.lo.y + ((lb / meta.len.x) % meta.len.y);
+#if (AMREX_SPACEDIM > 2)
+            const int ck = meta.lo.z + (lb / (meta.len.x * meta.len.y));
+#else
+            constexpr int ck = 0;
+#endif
+            if (useTppcFab) {
+              const int target = tppcArrs[bi](ci, cj, ck);
+              nLow = static_cast<int>(target * limit);
+              nGoal = target;
+            } else {
+              nLow = static_cast<int>(nInitial * limit);
+              nGoal = nInitial;
+              if (bit::is_refined_neighbour(statusArrs[bi](ci, cj, ck))) {
                 nLow = static_cast<int>(nLow * refFactor);
                 nGoal = static_cast<int>(nGoal * refFactor);
               }
             }
+          } else if (usePreSplitting) {
+            nLow = static_cast<int>(nInitial * limit);
+            nGoal = nInitial;
           } else {
             nLow = static_cast<int>(nInitial * limit * levFactor);
             nGoal = nLow > nInitial ? nLow : nInitial;
           }
-          if (cnt > nLow || cnt >= nGoal ||
-              (needMass && massPtr[b] * Real(1.0 + 1e-9) < vacuumMass)) {
-            selCntPtr[b] = 0;
+          const int nSplit = amrex::min(nGoal - cnt, cnt);
+          if (cnt > nLow || nSplit <= 0 ||
+              (needMass && massAll[gb] < vacuumMass)) {
+            selCntAll[gb] = 0;
+            addAll[gb] = 0;
+            flagAll[gb] = 0;
             return;
           }
-          selCntPtr[b] = cnt;
+          selCntAll[gb] = cnt;
+          addAll[gb] = nSplit;
+          flagAll[gb] = 1;
         });
+
+        fleks_resample_detail::apply_binary_split_level_gpu(
+            *this, batch, plo, cellSize, iup_, ivp_, iwp_, iqp_, iSupID_,
+            /*isLimitWeight=*/false, /*sortByWeight=*/true, useTppcFab,
+            useStatusFab, usePreSplitting, isPPVconstant, isFake2D, nInitial,
+            static_cast<Real>(nInitial), nActiveDim, iCycle, refMax, Real(0),
+            baseDl, maxNPPC, needMass, qomSign, tppcArrs, statusArrs);
+        continue;
       }
+
+      amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+        const int cnt = cntAll[gb];
+        if (cnt <= 0) {
+          selCntAll[gb] = 0;
+          return;
+        }
+        int nLow = 0;
+        int nGoal = 0;
+        if (useTppcFab || (usePreSplitting && useStatusFab)) {
+          const int bi = fleks_resample_detail::find_resample_box(
+              boxMetaPtr, nBoxes, gb, true);
+          const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+          const int lb = gb - meta.binOff;
+          const int ci = meta.lo.x + (lb % meta.len.x);
+          const int cj = meta.lo.y + ((lb / meta.len.x) % meta.len.y);
+#if (AMREX_SPACEDIM > 2)
+          const int ck = meta.lo.z + (lb / (meta.len.x * meta.len.y));
+#else
+          constexpr int ck = 0;
+#endif
+          if (useTppcFab) {
+            const int target = tppcArrs[bi](ci, cj, ck);
+            nLow = static_cast<int>(target * limit);
+            nGoal = target;
+          } else {
+            nLow = static_cast<int>(nInitial * limit);
+            nGoal = nInitial;
+            if (bit::is_refined_neighbour(statusArrs[bi](ci, cj, ck))) {
+              nLow = static_cast<int>(nLow * refFactor);
+              nGoal = static_cast<int>(nGoal * refFactor);
+            }
+          }
+        } else if (usePreSplitting) {
+          nLow = static_cast<int>(nInitial * limit);
+          nGoal = nInitial;
+        } else {
+          nLow = static_cast<int>(nInitial * limit * levFactor);
+          nGoal = nLow > nInitial ? nLow : nInitial;
+        }
+        if (cnt > nLow || cnt >= nGoal ||
+            (needMass && massAll[gb] * Real(1.0 + 1e-9) < vacuumMass)) {
+          selCntAll[gb] = 0;
+          return;
+        }
+        selCntAll[gb] = cnt;
+      });
 
       if (!fleks_resample_detail::finalize_resample_level_gpu(batch))
         continue;
 
       HostFabCache fabCache;
-      amrex::Gpu::PinnedVector<ParticleType> hostNewBuf;
+      sc.hostNewBuf.clear();
       Vector<int> boxNewOff(nBoxes, 0);
       Vector<int> boxNewCnt(nBoxes, 0);
       Vector<ParticleType> boxNew;
       for (int bi = 0; bi < nBoxes; ++bi) {
-        if (batch.boxCellCnt[bi] <= 0)
+        if (sc.boxCellCnt[bi] <= 0)
           continue;
-        const int gridIdx = batch.boxes[bi].gridIdx;
+        const int gridIdx = sc.hBoxMeta[bi].gridIdx;
         const Array4<int const> tppcHost =
             useTppcFab ? fabCache.array(*tppcFab, gridIdx)
                        : Array4<int const>();
@@ -1301,24 +2015,24 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
             useStatusFab ? fabCache.array(*statusFab, gridIdx)
                          : Array4<int const>();
         boxNew.clear();
-        int start = batch.boxSelOff[bi];
-        const int cBeg = batch.boxCellOff[bi];
-        const int cEnd = cBeg + batch.boxCellCnt[bi];
+        int start = sc.boxSelOff[bi];
+        const int cBeg = sc.boxCellOff[bi];
+        const int cEnd = cBeg + sc.boxCellCnt[bi];
         for (int ci = cBeg; ci < cEnd; ++ci) {
-          processCell(batch.cells[ci], batch.hostBuf.data() + start,
-                      batch.nPart[ci], tppcHost, statusHost, boxNew);
-          start += batch.nPart[ci];
+          processCell(sc.cells[ci], sc.hostBuf.data() + start, sc.nPart[ci],
+                      tppcHost, statusHost, boxNew);
+          start += sc.nPart[ci];
         }
         for (auto& p : boxNew) {
           set_ids(p);
         }
-        boxNewOff[bi] = static_cast<int>(hostNewBuf.size());
+        boxNewOff[bi] = static_cast<int>(sc.hostNewBuf.size());
         boxNewCnt[bi] = static_cast<int>(boxNew.size());
         if (!boxNew.empty())
-          hostNewBuf.insert(hostNewBuf.end(), boxNew.data(),
-                            boxNew.data() + boxNew.size());
+          sc.hostNewBuf.insert(sc.hostNewBuf.end(), boxNew.data(),
+                               boxNew.data() + boxNew.size());
       }
-      fleks_resample_detail::scatter_resample_level_gpu(batch, hostNewBuf,
+      fleks_resample_detail::scatter_resample_level_gpu(batch, sc.hostNewBuf,
                                                         boxNewOff, boxNewCnt);
     }
   }
@@ -1882,64 +2596,70 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
       const auto plo = Geom(iLev).ProbLoArray();
       const auto invDx = Geom(iLev).InvCellSizeArray();
       fleks_resample_detail::ResampleLevelBatch<ParticleType, ParticleTileType>
-          batch;
+          batch(resampleScratch);
       if (!fleks_resample_detail::build_resample_level_histogram_gpu(
               *this, iLev, plo, invDx, iqp_, /*needMass=*/false,
-              /*useAbsMass=*/false, /*needMaxQ=*/false, qomSign, batch))
+              /*useAbsMass=*/false, /*needMaxQ=*/false, /*zeroAddCount=*/false,
+              qomSign, batch, useTargetPPC ? tppcFab : nullptr, nullptr))
         continue;
 
-      const int nBoxes = static_cast<int>(batch.boxes.size());
-      for (int bi = 0; bi < nBoxes; ++bi) {
-        const auto& meta = batch.boxes[bi];
-        const amrex::Dim3 lo = amrex::lbound(meta.box);
-        const amrex::Dim3 len = amrex::length(meta.box);
-        const int* const cntPtr = batch.cellCount.data() + meta.binOff;
-        int* const selCntPtr = batch.selCount.data() + meta.binOff;
-        const Array4<int const> tppcDev =
-            useTargetPPC ? (*tppcFab)[meta.gridIdx].const_array()
-                         : Array4<int const>();
-        amrex::ParallelFor(meta.nBins, [=] AMREX_GPU_DEVICE(int b) {
-          const int cnt = cntPtr[b];
-          if (cnt <= 0) {
-            selCntPtr[b] = 0;
-            return;
-          }
-          const int nGoal =
-              useTargetPPC
-                  ? static_cast<int>(
-                        tppcDev(IntVect(AMREX_D_DECL(
-                            lo.x + b % len.x, lo.y + (b / len.x) % len.y,
-                            lo.z + b / (len.x * len.y)))) *
-                        limit)
-                  : nPartGoalLev;
-          selCntPtr[b] = (cnt > nGoal) ? cnt : 0;
-        });
-      }
+      auto& sc = batch.sc;
+      const int nBoxes = batch.nBoxes;
+      const int totalBins = batch.totalBins;
+      const int* const cntAll = sc.cellCount.data();
+      int* const selCntAll = sc.selCount.data();
+      const ResampleBoxGpuMeta* const boxMetaPtr = sc.dBoxMeta.data();
+      const Array4<int const>* const tppcArrs =
+          useTargetPPC ? sc.dTppcArrs.data() : nullptr;
+
+      amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+        const int cnt = cntAll[gb];
+        if (cnt <= 0) {
+          selCntAll[gb] = 0;
+          return;
+        }
+        int nGoal = nPartGoalLev;
+        if (useTargetPPC) {
+          const int bi = fleks_resample_detail::find_resample_box(
+              boxMetaPtr, nBoxes, gb, true);
+          const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+          const int lb = gb - meta.binOff;
+          const int ci = meta.lo.x + (lb % meta.len.x);
+          const int cj = meta.lo.y + ((lb / meta.len.x) % meta.len.y);
+#if (AMREX_SPACEDIM > 2)
+          const int ck = meta.lo.z + (lb / (meta.len.x * meta.len.y));
+          nGoal = static_cast<int>(tppcArrs[bi](ci, cj, ck) * limit);
+#else
+          nGoal = static_cast<int>(tppcArrs[bi](ci, cj, 0) * limit);
+#endif
+        }
+        selCntAll[gb] = (cnt > nGoal) ? cnt : 0;
+      });
 
       if (!fleks_resample_detail::finalize_resample_level_gpu(batch))
         continue;
 
       HostFabCache tppcCache;
       for (int bi = 0; bi < nBoxes; ++bi) {
-        if (batch.boxCellCnt[bi] <= 0)
+        if (sc.boxCellCnt[bi] <= 0)
           continue;
-        const int gridIdx = batch.boxes[bi].gridIdx;
+        const int gridIdx = sc.hBoxMeta[bi].gridIdx;
         const Array4<int const> tppcHost =
             useTargetPPC ? tppcCache.array(*tppcFab, gridIdx)
                          : Array4<int const>();
-        int start = batch.boxSelOff[bi];
-        const int cBeg = batch.boxCellOff[bi];
-        const int cEnd = cBeg + batch.boxCellCnt[bi];
+        int start = sc.boxSelOff[bi];
+        const int cBeg = sc.boxCellOff[bi];
+        const int cEnd = cBeg + sc.boxCellCnt[bi];
         for (int ci = cBeg; ci < cEnd; ++ci) {
-          processCell(batch.cells[ci], batch.hostBuf.data() + start,
-                      batch.nPart[ci], tppcHost);
-          start += batch.nPart[ci];
+          processCell(sc.cells[ci], sc.hostBuf.data() + start, sc.nPart[ci],
+                      tppcHost);
+          start += sc.nPart[ci];
         }
       }
-      amrex::Gpu::PinnedVector<ParticleType> emptyNew;
+      sc.hostNewBuf.clear();
       Vector<int> zeroOff(nBoxes, 0);
       Vector<int> zeroCnt(nBoxes, 0);
-      fleks_resample_detail::scatter_resample_level_gpu(batch, emptyNew,
+      fleks_resample_detail::scatter_resample_level_gpu(batch, sc.hostNewBuf,
                                                         zeroOff, zeroCnt);
     }
   }

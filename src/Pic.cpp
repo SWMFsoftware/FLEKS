@@ -2487,16 +2487,20 @@ void Pic::calc_mass_matrix_amr() {
 }
 
 //==========================================================
-void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
+void Pic::sum_moments(bool updateDt, bool seedHybridPrev, bool fullMoments) {
   std::string nameFunc = "Pic::sum_moments";
   if (is_grid_empty())
     return;
 
   timing_func(nameFunc);
 
+  const bool traceOnly = useHybridPIC && !fullMoments;
+  const int nActive = traceOnly ? 5 : nMoments;
+
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
-    Real energy = parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
+    Real energy =
+        parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt(), traceOnly);
     plasmaEnergy[i] = energy;
     plasmaEnergy[iTot] += energy;
 
@@ -2507,7 +2511,8 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
     // becomes the density of the plasma that is really there.
     if (use_body()) {
       for (int iLev = 0; iLev < n_lev(); iLev++) {
-        rescale_body_surface_nodes(nodePlasma[i][iLev], cell_status(iLev),
+        MultiFab momAlias(nodePlasma[i][iLev], make_alias, 0, nActive);
+        rescale_body_surface_nodes(momAlias, cell_status(iLev),
                                    node_status(iLev), Geom(iLev).Domain(),
                                    nDim);
       }
@@ -2520,7 +2525,7 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
     }
 
     for (int i = 0; i < nSpecies; ++i) {
-      parts[i]->convert_to_fluid_moments(nodePlasma[i]);
+      parts[i]->convert_to_fluid_moments(nodePlasma[i], traceOnly);
     }
 
     for (int i : kineticSpecies_) {
@@ -2529,21 +2534,21 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
         // In semi-implicit full PIC, kineticSpecies_ excludes the (implicit
         // fluid) electron.
         MultiFab::Add(nodePlasma[nSpecies][iLev], nodePlasma[i][iLev], 0, 0,
-                      nMoments, get_n_ghost());
+                      nActive, get_n_ghost());
       }
     }
 
     for (int iLev = 0; iLev < n_lev(); iLev++) {
-      nodePlasma[nSpecies][iLev].FillBoundary(Geom(iLev).periodicity());
+      MultiFab momAlias(nodePlasma[nSpecies][iLev], make_alias, 0, nActive);
+      momAlias.FillBoundary(Geom(iLev).periodicity());
     }
 
     if (finestLevel() > 0) {
       for (int iLev = 1; iLev < n_lev(); iLev++) {
         fill_fine_lev_bny_from_coarse(
             nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-            nodePlasma[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-            Geom(iLev - 1), Geom(iLev), node_status(iLev),
-            node_bilinear_interp);
+            nActive, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
+            node_status(iLev), node_bilinear_interp);
 
         if (useHybridPIC) {
           fill_fine_lev_bny_from_coarse(nodePlasmaPrev[nSpecies][iLev - 1],
@@ -2560,6 +2565,7 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
   };
 
   convert_and_sum_moments();
+  hasFullMoments_ = !traceOnly;
 
   if (useHybridPIC) {
     if (updateDt) {
@@ -2948,7 +2954,7 @@ void Pic::update(bool doReportIn) {
       // previous deposit (J^{n-1/2}) is first saved into nodePlasmaPrev so the
       // Ohm's law can time-interpolate between the two (hstep scheme).
       save_current_moments_to_prev();
-      sum_moments(false);
+      sum_moments(false, false, false);
       smooth_moments();
       update_Pe_hybrid();
       update_B_hybrid();
@@ -2982,7 +2988,7 @@ void Pic::update(bool doReportIn) {
 
       // 4. Deposit trial moments & advance trial field to t^(n+1)
       save_current_moments_to_prev();
-      sum_moments(false);
+      sum_moments(false, false, false);
       smooth_moments();
       update_Pe_hybrid();
       update_B_hybrid();
@@ -3023,7 +3029,7 @@ void Pic::update(bool doReportIn) {
                          nPeComps_, get_n_ghost());
         }
       }
-      sum_moments(false);
+      sum_moments(false, false, false);
       smooth_moments();
       update_Pe_hybrid();
       update_B_hybrid();

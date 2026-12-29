@@ -65,6 +65,68 @@ struct FleksDepositScratch {
   amrex::Gpu::PinnedVector<amrex::Array4<amrex::Real> > hMomArrs;
 };
 
+struct ResampleBoxGpuMeta {
+  int gridIdx = 0;
+  int np = 0;
+  int partOff = 0;
+  int binOff = 0;
+  int nBins = 0;
+  amrex::Dim3 lo = { 0, 0, 0 };
+  amrex::Dim3 len = { 1, 1, 1 };
+};
+
+struct ResampleSortKey {
+  amrex::Real qAbs;
+  amrex::Real x;
+  amrex::Real u;
+  int ip;
+};
+
+// Persistent per-species GPU scratch for level-batched resampling.
+template <class ParticleType> struct FleksResampleScratch {
+  amrex::Gpu::DeviceVector<int> cellBin;
+  amrex::Gpu::DeviceVector<int> cellCount;
+  amrex::Gpu::DeviceVector<amrex::Real> cellMass;
+  amrex::Gpu::DeviceVector<amrex::Real> cellMaxQ;
+  amrex::Gpu::DeviceVector<int> selCount;
+  amrex::Gpu::DeviceVector<int> selOff;
+  amrex::Gpu::DeviceVector<int> addCount;
+  amrex::Gpu::DeviceVector<int> addOff;
+  amrex::Gpu::DeviceVector<int> cellFlag;
+  amrex::Gpu::DeviceVector<int> selCellOff;
+  amrex::Gpu::DeviceVector<int> curPos;
+  amrex::Gpu::DeviceVector<ResampleSortKey> selKeys;
+  amrex::Gpu::DeviceVector<int> selCellList;
+  amrex::Gpu::DeviceVector<int> dBoxAddCnt;
+  amrex::Gpu::DeviceVector<std::size_t> dBoxNewOff;
+  amrex::Gpu::DeviceVector<std::size_t> dBoxOldN;
+  amrex::Gpu::DeviceVector<ResampleBoxGpuMeta> dBoxMeta;
+  amrex::Gpu::DeviceVector<std::uintptr_t> dPartPtrs;
+  amrex::Gpu::DeviceVector<amrex::Array4<int const> > dTppcArrs;
+  amrex::Gpu::DeviceVector<amrex::Array4<int const> > dStatusArrs;
+  amrex::Gpu::DeviceVector<int> idx;
+  amrex::Gpu::DeviceVector<ParticleType> devBuf;
+
+  amrex::Gpu::PinnedVector<ResampleBoxGpuMeta> hBoxMeta;
+  amrex::Gpu::PinnedVector<std::uintptr_t> hPartPtrs;
+  amrex::Gpu::PinnedVector<amrex::Array4<int const> > hTppcArrs;
+  amrex::Gpu::PinnedVector<amrex::Array4<int const> > hStatusArrs;
+  amrex::Gpu::PinnedVector<int> hBoxAddCnt;
+  amrex::Gpu::PinnedVector<std::size_t> hBoxNewOff;
+  amrex::Gpu::PinnedVector<std::size_t> hBoxOldN;
+  amrex::Gpu::PinnedVector<int> hostSelCount;
+  amrex::Gpu::PinnedVector<int> hostIdx;
+  amrex::Gpu::PinnedVector<ParticleType> hostBuf;
+  amrex::Gpu::PinnedVector<ParticleType> hostNewBuf;
+
+  amrex::Vector<amrex::IntVect> cells;
+  amrex::Vector<int> nPart;
+  amrex::Vector<int> boxCellOff;
+  amrex::Vector<int> boxCellCnt;
+  amrex::Vector<int> boxSelOff;
+  amrex::Vector<int> boxSelCnt;
+};
+
 class InitialCondition; // forward: Particles only stores a non-owning pointer
 class DiscontinuityBoundaryManager;
 
@@ -657,7 +719,7 @@ public:
 
   amrex::Real sum_moments(amrex::Vector<amrex::MultiFab>& momentsMF,
                           amrex::Vector<amrex::MultiFab>& nodeBMF,
-                          amrex::Real dt);
+                          amrex::Real dt, bool traceOnly = false);
 
   // Fold the first ghost-node layer of a node-centered deposit back into the
   // edge node at non-periodic uncoupled walls (mirror condition). isVector:
@@ -1678,7 +1740,8 @@ public:
                                      const amrex::MultiFab& nodeBMF,
                                      amrex::Real dt);
 
-  void convert_to_fluid_moments(amrex::Vector<amrex::MultiFab>& momentsMF);
+  void convert_to_fluid_moments(amrex::Vector<amrex::MultiFab>& momentsMF,
+                                bool traceOnly = false);
 
   PartMode part_mode() const { return pMode; }
 
@@ -1760,6 +1823,35 @@ public:
     p.id() = ids.id;
     p.idata(iSupID_) = ids.supID;
     p.cpu() = amrex::ParallelDescriptor::MyProc();
+  }
+
+  void reserve_id_block(int count, long& startId, int& startSupId,
+                        long& wrapAt) {
+    constexpr long idMax = 2147483647L;
+    if (count <= 0) {
+      startId = 1;
+      startSupId = supID;
+      wrapAt = idMax;
+      return;
+    }
+    long first = ParticleType::NextID();
+    if (first > idMax) {
+      first = 1;
+      ParticleType::NextID(first);
+      supID++;
+    }
+    startId = first;
+    startSupId = supID;
+    const long remaining = idMax - first + 1;
+    if (count <= remaining) {
+      wrapAt = count + 1;
+      ParticleType::NextID(first + count);
+    } else {
+      wrapAt = remaining;
+      const long afterWrap = count - remaining;
+      supID++;
+      ParticleType::NextID(afterWrap + 1);
+    }
   }
 
   int sup_id() const { return supID; }
@@ -2199,6 +2291,7 @@ public:
   void calculate_particle_quality(amrex::Vector<amrex::MultiFab>& quality);
 
   FleksDepositScratch depositScratch;
+  FleksResampleScratch<ParticleType> resampleScratch;
 };
 
 class IOParticles : public PicParticles {
