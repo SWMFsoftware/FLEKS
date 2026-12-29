@@ -899,6 +899,14 @@ def _check_region_trigger(rows, text):
     if not 0.1 < way < 10.0:
         return False, text
 
+    # The first check uses the initial condition, which the first plot also shows. The
+    # third row of blocks at a sheet has a drift of 0.28, so the replay only finds the same
+    # blocks if it calculates curl(B) at the same places.
+    n_first = _trigger_reports(out)[0, 0]
+    n_replay = re.search(r"(?m)^ +0 +0 .* (\d+) +\d+ +\d+ +\S+%$", run.stdout)
+    if not (n_replay and int(n_replay[1]) == n_first == 64):
+        return False, f"{n_first:.0f} blocks fire at first, not as in\n{run.stdout}"
+
     # Another number of processes gives the same energies.
     n_proc = 1 if _n_proc() > 1 else 2
     _, other = _rerun({"MaxIter": 30}, n_proc=n_proc)

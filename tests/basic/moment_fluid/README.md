@@ -60,7 +60,8 @@ In `region_trigger`, the region must follow the sheets for 18 cells. No trigger 
 a fluid block after the start, because then the buffer would be too small. The random
 positions of the first particles give each part of the region a small charge error, which the
 later changes must not increase. The share of
-the cells in the region must agree with `tools/replay_pic_region.py`. A rerun with a fixed
+the cells in the region must agree with `tools/replay_pic_region.py`, and the number of
+blocks with a drift at the first check must be the same. A rerun with a fixed
 region of the same first cells must give the same energies until the next check, to 1e-10,
 because both start with the particles of the initial condition. Other reruns have another
 number of processes, a temperature threshold that selects all cells, an adaptive time step,

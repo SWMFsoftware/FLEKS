@@ -12,7 +12,9 @@ variables rho and p (pXX ... pYZ for the anisotropy) of the electrons, Bx, By, B
 other species can be missing.
 
 A replay is an estimate. Outside the region a real run has fluids, whose electrons heat
-and drift differently, and the plots are less frequent than the checks in FLEKS.
+and drift differently, and the plots are less frequent than the checks in FLEKS. The
+density and pressure of a plot are averages at the nodes, which are smoother than the values
+of the cells.
 """
 
 import argparse
@@ -30,13 +32,22 @@ BOLTZMANN = 1.380649e-23  # J/K
 TENSOR = ("xx", "yy", "zz", "xy", "xz", "yz")
 
 
+def corner_mean(a, skip=None):
+    """Mean over the corners of every cell of a periodic grid, but not along the axis
+    skip. The first corner of a cell has the index of the cell."""
+    for axis, size in enumerate(a.shape):
+        if size > 1 and axis != skip:
+            a = 0.5 * (a + np.roll(a, -1, axis))
+    return a
+
+
 def block_mean(a, n):
-    """Mean over blocks of n nodes in every direction with more than one node."""
+    """Mean over blocks of n cells in every direction with more than one cell."""
     for axis, size in enumerate(a.shape):
         if size == 1:
             continue
         if size % n:
-            raise SystemExit(f"{size} nodes are not a multiple of nCellBlock = {n}")
+            raise SystemExit(f"{size} cells are not a multiple of nCellBlock = {n}")
         shape = a.shape[:axis] + (size // n, n) + a.shape[axis + 1 :]
         a = a.reshape(shape).mean(axis + 1)
     return a
@@ -72,14 +83,17 @@ def triggers(path, n):
             raise SystemExit(f"{path} has no variable {name}")
         return fields[name].reshape(dims, order="F")
 
-    # curl(B) with centered differences
+    def mean_of(name):
+        return block_mean(corner_mean(field(name)), n)
+
+    # curl(B) at the cell centers, from the differences between opposite faces as in FLEKS
     step = [np.ptp(c) / max(m - 1, 1) for c, m in zip(frame["coords"].T, dims)]
 
     def diff(name, axis):
         if axis >= len(dims) or dims[axis] == 1:
             return 0.0
-        b = field(name)
-        return (np.roll(b, -1, axis) - np.roll(b, 1, axis)) / (2.0 * step[axis])
+        b = corner_mean(field(name), skip=axis)
+        return (np.roll(b, -1, axis) - b) / step[axis]
 
     curl = (
         diff("bz", 1) - diff("by", 2),
@@ -87,15 +101,15 @@ def triggers(path, n):
         diff("by", 0) - diff("bx", 1),
     )
     curl2 = sum(block_mean(c, n) ** 2 for c in curl if np.ndim(c))
-    rho = block_mean(field(f"rhos{s}"), n)
+    rho = mean_of(f"rhos{s}")
     has_tensor = all(f"p{c}s{s}" in fields for c in TENSOR)
     if has_tensor:
-        p = [block_mean(field(f"p{c}s{s}"), n) for c in TENSOR]
+        p = [mean_of(f"p{c}s{s}") for c in TENSOR]
         mean = sum(p[:3]) / 3.0
         norm2 = sum((a - mean) ** 2 for a in p[:3]) + 2.0 * sum(a**2 for a in p[3:])
         anisotropy = np.sqrt(norm2 / 3.0) / mean
     else:
-        mean = block_mean(field(f"ps{s}"), n)
+        mean = mean_of(f"ps{s}")
         anisotropy = np.full_like(mean, math.nan)
     current = np.sqrt(curl2) / (4.0 * math.pi)
     # FLEKS uses the charge -1 for the electrons. The one in the plot is divided by the
