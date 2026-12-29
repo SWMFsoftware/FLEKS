@@ -278,6 +278,7 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 - **Schedule.** The first check uses the initial state, and the next ones came after 9, 19, 29, ... finished steps instead of 10, 20, 30. The first interval and the first hold time were one step too short. This does not matter for the results above: the interval only got shorter, so the buffer was safer.
 - **Anisotropy with six moments.** In the PIC cells the trigger used the pressures of the fluid model, which has only the difference along and across $\mathbf B$. It now uses the tensor of the particles, as with five moments. The GEM runs have ten moments and no anisotropy trigger.
 - **Warning about the buffer.** With an adaptive time step the first check had no time step yet, so its warning was lost. The GEM runs have a fixed step.
+- **Replay tool.** It read the wrong velocity unit if a plot had no density of the ions, overestimated the drift by the factor of `#SCALINGFACTOR`, and showed no anisotropy if the plot had no pressure tensor. The replays in Section 2 are not affected.
 
 **Not covered:** other problems than GEM. 3D reconnection on 6 processes has [its own plan and results](2026-12-27-3d-reconnection.md).
 

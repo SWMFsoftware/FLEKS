@@ -260,6 +260,7 @@ def _read_binary_out(
         )
         coord_names = all_names[:n_dim]
         file_var_names = all_names[n_dim : n_dim + n_var]
+        param_names = all_names[n_dim + n_var :]
 
         raw_coords = np.frombuffer(
             _read_fortran_record(f, endian), dtype=fdtype
@@ -286,6 +287,7 @@ def _read_binary_out(
         "structured": n_dim_out > 0,
         "dims": tuple(int(s) for s in n_sizes),
         "params": params,
+        "param_names": param_names,
         "coord_names": coord_names,
         "var_names": file_var_names,
         "coords": coords,
@@ -344,6 +346,7 @@ def _read_ascii_out(path: str) -> dict:
     all_names = lines[idx].split()
     coord_names = all_names[:n_dim]
     var_names = all_names[n_dim : n_dim + n_var]
+    param_names = all_names[n_dim + n_var :]
     data_start = idx + 1
 
     data = np.loadtxt(lines[data_start:], dtype=np.float64)
@@ -367,6 +370,7 @@ def _read_ascii_out(path: str) -> dict:
         "structured": n_dim_out > 0,
         "dims": n_sizes,
         "params": params,
+        "param_names": param_names,
         "coord_names": coord_names,
         "var_names": var_names,
         "coords": coords,
@@ -422,6 +426,7 @@ def _read_amrex_plotfile(
         "structured": False,
         "dims": (coords.shape[0],),
         "params": np.array([], dtype=np.float64),
+        "param_names": [],
         "coord_names": coord_names,
         "var_names": file_var_names,
         "coords": coords,

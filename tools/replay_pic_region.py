@@ -8,7 +8,8 @@ before a long run. The options have the names of the parameters in PARAM.in:
 
 The run can be full PIC, fluids, or a mix. The plots need every node of a periodic 2D
 or 3D grid in PIC units, for example "z=0 fluid real8 pic" of a 2D run, with the
-variables rho and p (pXX ... pYZ for the anisotropy) of the electrons, Bx, By, Bz.
+variables rho and p (pXX ... pYZ for the anisotropy) of the electrons, Bx, By, Bz. The
+other species can be missing.
 
 A replay is an estimate. Outside the region a real run has fluids, whose electrons heat
 and drift differently, and the plots are less frequent than the checks in FLEKS.
@@ -41,24 +42,30 @@ def block_mean(a, n):
     return a
 
 
-def electrons(params, names):
-    """Index, mass and charge of the species with the largest charge per mass. The
-    parameters of a plot are the mass and charge of every species, uNormSI and
-    lNormSI."""
-    n = sum(name.startswith("rhos") for name in names)
-    if len(params) < 2 * n + 1 or n == 0:
-        raise SystemExit("The plot has no density or no masses of the species")
-    mass, charge = params[0 : 2 * n : 2], params[1 : 2 * n : 2]
-    s = int(np.argmax(np.abs(charge / mass)))
-    return s, mass[s], charge[s], params[2 * n]
+def electrons(frame):
+    """Index and mass of the species with the largest charge per mass, and uNormSI. A plot
+    has the masses mS0, mS1, ... and charges qS0, qS1, ... of all species as parameters,
+    also of those without variables. cLight is uNormSI."""
+    params = dict(zip((k.lower() for k in frame["param_names"]), frame["params"]))
+    try:
+        u_norm = params["clight"]
+        qom = []
+        while f"ms{len(qom)}" in params:
+            s = len(qom)
+            qom.append(abs(params[f"qs{s}"] / params[f"ms{s}"]))
+        s = int(np.argmax(qom))
+    except (KeyError, ValueError):
+        raise SystemExit("The plot has no masses and charges of the species") from None
+    return s, params[f"ms{s}"], u_norm
 
 
 def triggers(path, n):
-    """Step, time, and drift, anisotropy and temperature [K] of every block."""
+    """Step, time, and drift, anisotropy and temperature [K] of every block. The
+    anisotropy is NaN if the plot does not have the pressure tensor."""
     frame = read_frame(path)
     fields = {k.lower(): v for k, v in frame["fields"].items()}
     dims = frame["dims"]
-    s, mass, charge, u_norm = electrons(frame["params"], fields)
+    s, mass, u_norm = electrons(frame)
 
     def field(name):
         if name not in fields:
@@ -89,9 +96,11 @@ def triggers(path, n):
         anisotropy = np.sqrt(norm2 / 3.0) / mean
     else:
         mean = block_mean(field(f"ps{s}"), n)
-        anisotropy = np.zeros_like(mean)
+        anisotropy = np.full_like(mean, math.nan)
     current = np.sqrt(curl2) / (4.0 * math.pi)
-    drift = current / (abs(charge) / mass * np.sqrt(rho * mean))
+    # FLEKS uses the charge -1 for the electrons. The one in the plot is divided by the
+    # factor of #SCALINGFACTOR.
+    drift = current * mass / np.sqrt(rho * mean)
     kelvin = mean / rho * mass * u_norm**2 * PROTON_MASS / BOLTZMANN
     return frame["nStep"], frame["time"], drift, anisotropy, kelvin
 
@@ -109,6 +118,11 @@ def replay(paths, arg):
     rows, values, needed = [], [], None
     frames = sorted((triggers(p, arg.nCellBlock) for p in paths), key=lambda f: f[0])
     for step, time, *value in frames:
+        if arg.maxAnisotropy > 0 and np.isnan(value[1]).any():
+            raise SystemExit(
+                "--maxAnisotropy needs pXX, pYY, pZZ, pXY, pXZ and pYZ of the electrons in "
+                "every plot"
+            )
         limits = (arg.maxDrift, arg.maxAnisotropy, arg.maxTe)
         fired = [v > m if m > 0 else np.zeros_like(v, bool) for v, m in zip(value, limits)]
         region = add_buffer(np.any(fired, axis=0), arg.nBuffer)
@@ -135,14 +149,18 @@ def main():
     arg = parser.parse_args()
     rows, values = replay(arg.plots, arg)
 
+    def text(value, form):
+        """Three percentiles, or - if the plot does not have the variables."""
+        return "-" if np.isnan(value).any() else "/".join(format(v, form) for v in value)
+
     print("Median / 99% / largest value of the blocks, and blocks where a trigger fires")
     print(f"{'step':>8} {'time':>10} {'drift':>20} {'anisotropy':>20} {'Te [K]':>26}", end="")
     print("   drift   aniso     hot   region")
     for (step, time, *fired, share), value in zip(rows, values):
         cells = [
-            f"{'/'.join(f'{v:.2f}' for v in value[0]):>20}",
-            f"{'/'.join(f'{v:.2f}' for v in value[1]):>20}",
-            f"{'/'.join(f'{v:.3g}' for v in value[2]):>26}",
+            f"{text(value[0], '.2f'):>20}",
+            f"{text(value[1], '.2f'):>20}",
+            f"{text(value[2], '.3g'):>26}",
         ]
         print(f"{step:8d} {time:10.4g}", *cells, *(f"{n:7d}" for n in fired), end="")
         print(f" {100.0 * share:7.1f}%")
