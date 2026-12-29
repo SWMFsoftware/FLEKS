@@ -108,4 +108,62 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void upwind_node_jump(
     jump[iVar] *= invN;
 }
 
+// Inline version of upwind_face_jump<DIR> that computes both adjacent cell
+// slopes directly from arrB without temporary slope/face FABs.
+template <int DIR>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real upwind_face_jump_inline(
+    const amrex::Array4<amrex::Real const>& arrB, const int i, const int j,
+    const int k, const int iVar, const int limType,
+    const amrex::Real sensorFloor) noexcept {
+  constexpr int di = (DIR == ix_) ? 1 : 0;
+  constexpr int dj = (DIR == iy_) ? 1 : 0;
+  constexpr int dk = (DIR == iz_) ? 1 : 0;
+  const amrex::Real bM2 = arrB(i - 2 * di, j - 2 * dj, k - 2 * dk, iVar);
+  const amrex::Real bM1 = arrB(i - di, j - dj, k - dk, iVar);
+  const amrex::Real b0 = arrB(i, j, k, iVar);
+  const amrex::Real bP1 = arrB(i + di, j + dj, k + dk, iVar);
+  const amrex::Real dM = bM1 - bM2;
+  const amrex::Real d0 = b0 - bM1;
+  const amrex::Real dP = bP1 - b0;
+  const amrex::Real sM1 = pe_slope(limType, dM, d0);
+  const amrex::Real s0 = pe_slope(limType, d0, dP);
+  const amrex::Real bL = bM1 + 0.5 * sM1;
+  const amrex::Real bR = b0 - 0.5 * s0;
+  amrex::Real phi = 1.0;
+  if (sensorFloor < 1.0) {
+    const amrex::Real den = std::abs(dM) + std::abs(d0) + std::abs(dP);
+    const amrex::Real s =
+        (den > 0.0) ? std::abs(dP - 2.0 * d0 + dM) / den : 0.0;
+    phi = amrex::min(1.0, amrex::max(sensorFloor, s));
+  }
+  return phi * (bR - bL);
+}
+
+// Inline single-component average of the face jumps around node (i,j,k) along
+// DIR, matching upwind_node_jump<DIR> without scratch buffers.
+template <int DIR>
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real
+upwind_node_jump_comp_inline(const amrex::Array4<amrex::Real const>& arrB,
+                             const int i, const int j, const int k,
+                             const int iVar, const int limType,
+                             const amrex::Real sensorFloor) noexcept {
+  constexpr int t1 = (DIR == ix_) ? iy_ : ix_;
+  constexpr int t2 = (DIR == iz_) ? iy_ : iz_;
+  const int o2Min = (nDim > 2 || t2 != iz_) ? -1 : 0;
+
+  amrex::Real sum = 0.0;
+  int nCell = 0;
+  for (int o1 = -1; o1 <= 0; ++o1) {
+    for (int o2 = o2Min; o2 <= 0; ++o2) {
+      int c[nDim3] = { i, j, k };
+      c[t1] += o1;
+      c[t2] += o2;
+      sum += upwind_face_jump_inline<DIR>(arrB, c[ix_], c[iy_], c[iz_], iVar,
+                                          limType, sensorFloor);
+      ++nCell;
+    }
+  }
+  return sum / nCell;
+}
+
 #endif // _PIC_UPWIND_H_

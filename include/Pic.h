@@ -1400,7 +1400,8 @@ public:
   void assemble_ohm_E(const amrex::MultiFab &centerBin,
                       const amrex::MultiFab &centerBtimeAvg,
                       amrex::MultiFab &Eout, int iLev, amrex::Real hstep,
-                      bool includeAmbi = true, amrex::Real timeOverride = -1.0);
+                      bool includeAmbi = true, amrex::Real timeOverride = -1.0,
+                      bool populateNodeJ = true);
   void compute_ambipolar_E(
       amrex::Vector<amrex::MultiFab> *centerBOverride = nullptr);
   void compute_ambipolar_E(int iLev,

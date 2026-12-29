@@ -185,29 +185,34 @@ min_positive_stage_rho(const Real rCur, const Real rPrev, const bool hasPrev,
 void Pic::assemble_ohm_E(const MultiFab& centerBin,
                          const MultiFab& centerBtimeAvg, MultiFab& Eout,
                          int iLev, Real hstep, bool includeAmbi,
-                         Real timeOverride) {
+                         Real timeOverride, bool populateNodeJ) {
   BL_PROFILE("Pic::assemble_ohm_E");
 
   // Nodal total current J = curl(B)/(4*pi) from trial B (compact 1*dx stencil
   // from cell centers to nodes). Only needed for physical resistivity and Hall.
   const bool needJ =
       (etaResistivity > 0 || useHallTerm || hasRegionalResistivity_);
-  if (needJ) {
+  const bool inlineJ = fleksUseGpu && !populateNodeJ;
+  const bool inlineB = fleksUseGpu && (iLev > 0 || Geom(0).isAllPeriodic()) &&
+                       !is_body_conducting();
+  if (needJ && !inlineJ) {
     curl_center_to_node(centerBin, nodeJ[iLev], Geom(iLev).InvCellSize());
     nodeJ[iLev].FillBoundary(Geom(iLev).periodicity());
   }
 
   // Magnetic field interpolated from cell centers to nodes for vector cross
   // products.
-  average_center_to_node(centerBtimeAvg, nodeBstage[iLev]);
-  nodeBstage[iLev].FillBoundary(Geom(iLev).periodicity());
-  if (iLev == 0) {
-    apply_field_bc(node_status(iLev), nodeBstage[iLev], 0, 3, &Pic::get_node_B,
-                   iLev, true, 0.0, timeOverride);
-  }
-  if (is_body_conducting()) {
-    project_body_B(nodeBstage[iLev], iLev);
+  if (!inlineB) {
+    average_center_to_node(centerBtimeAvg, nodeBstage[iLev]);
     nodeBstage[iLev].FillBoundary(Geom(iLev).periodicity());
+    if (iLev == 0) {
+      apply_field_bc(node_status(iLev), nodeBstage[iLev], 0, 3,
+                     &Pic::get_node_B, iLev, true, 0.0, timeOverride);
+    }
+    if (is_body_conducting()) {
+      project_body_B(nodeBstage[iLev], iLev);
+      nodeBstage[iLev].FillBoundary(Geom(iLev).periodicity());
+    }
   }
 
   // Moment time-interpolation weights:
@@ -257,7 +262,257 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       (teUp > 0) ? ((electronGamma > 0) ? electronGamma : 1.0) * teUp : 0.0;
   const bool useHall = useHallTerm;
 
-  {
+  if constexpr (fleksUseGpu) {
+    const auto arrEOut = Eout.arrays();
+    const auto arrBinAll = centerBin.const_arrays();
+    const auto arrBavgAll = centerBtimeAvg.const_arrays();
+    const auto arrBAll =
+        inlineB ? Eout.const_arrays() : nodeBstage[iLev].const_arrays();
+    const auto momentsAll = nodePlasma[nSpecies][iLev].const_arrays();
+    const auto momentsPrevAll =
+        usePrevMoments ? nodePlasmaPrev[nSpecies][iLev].const_arrays()
+                       : momentsAll;
+    const auto arrJAll =
+        (needJ && !inlineJ) ? nodeJ[iLev].const_arrays() : Eout.const_arrays();
+    const bool useAmbi =
+        includeAmbi && electronTemperature > 0 && !nodeEambi[iLev].empty();
+    const auto arrEambiAll =
+        useAmbi ? nodeEambi[iLev].const_arrays() : Eout.const_arrays();
+    const bool hasRegEta =
+        hasRegionalResistivity_ && !nodeEtaRegional[iLev].empty();
+    const auto arrEtaRegAll =
+        hasRegEta ? nodeEtaRegional[iLev].const_arrays() : Eout.const_arrays();
+
+    const Real invDx_x = Geom(iLev).InvCellSize(ix_);
+    const Real invDx_y = Geom(iLev).InvCellSize(iy_);
+    const Real invDx_z = (nDim > 2) ? Geom(iLev).InvCellSize(iz_) : Real(0.0);
+    const Real rhoMinOhmLocal = rhoMinOhm;
+    const bool usePCLocal = usePredictorCorrector;
+    const Real etaResistivityLocal = etaResistivity;
+    const bool useHallTermLocal = useHallTerm;
+    const bool inlineJLocal = inlineJ;
+    const bool inlineBLocal = inlineB;
+
+    amrex::ParallelFor(Eout, [=] AMREX_GPU_DEVICE(int nb, int i, int j,
+                                                  int k) noexcept {
+      const auto arrE = arrEOut[nb];
+      const auto moments = momentsAll[nb];
+      const auto momentsPrev = momentsPrevAll[nb];
+      const auto arrBin = arrBinAll[nb];
+      const auto arrBavg = arrBavgAll[nb];
+      const auto arrB = arrBAll[nb];
+      const auto arrJ = arrJAll[nb];
+      const auto arrEambi = arrEambiAll[nb];
+      const auto arrEtaReg = arrEtaRegAll[nb];
+
+      const Real rhoCur = moments(i, j, k, iRho_);
+      const Real rhoPrev = usePrevMoments ? momentsPrev(i, j, k, iRho_) : 0.0;
+      Real rho = wCurRho * rhoCur;
+      if (usePrevMoments) {
+        rho += wPrevRho * rhoPrev;
+      }
+      Real ui = 0.0, vi = 0.0, wi = 0.0;
+      const Real invRhoEff =
+          (rho > 0.0) ? (1.0 / amrex::max(rho, rhoMinOhmLocal)) : 0.0;
+
+      if (usePCLocal) {
+        Real mx = wCurM * moments(i, j, k, iMx_);
+        Real my = wCurM * moments(i, j, k, iMy_);
+        Real mz = wCurM * moments(i, j, k, iMz_);
+        if (usePrevMoments) {
+          mx += wPrevM * momentsPrev(i, j, k, iMx_);
+          my += wPrevM * momentsPrev(i, j, k, iMy_);
+          mz += wPrevM * momentsPrev(i, j, k, iMz_);
+        }
+        if (rho > 0.0) {
+          ui = mx * invRhoEff;
+          vi = my * invRhoEff;
+          wi = mz * invRhoEff;
+        }
+      } else {
+        Real uiCur = 0.0, viCur = 0.0, wiCur = 0.0;
+        if (rhoCur > 0.0) {
+          const Real invRhoCur = 1.0 / amrex::max(rhoCur, rhoMinOhmLocal);
+          uiCur = moments(i, j, k, iMx_) * invRhoCur;
+          viCur = moments(i, j, k, iMy_) * invRhoCur;
+          wiCur = moments(i, j, k, iMz_) * invRhoCur;
+        }
+        ui = uiCur;
+        vi = viCur;
+        wi = wiCur;
+        if (usePrevMoments && wPrevM != 0.0) {
+          Real uiPrev = 0.0, viPrev = 0.0, wiPrev = 0.0;
+          if (rhoPrev > 0.0) {
+            const Real invRhoPrev = 1.0 / amrex::max(rhoPrev, rhoMinOhmLocal);
+            uiPrev = momentsPrev(i, j, k, iMx_) * invRhoPrev;
+            viPrev = momentsPrev(i, j, k, iMy_) * invRhoPrev;
+            wiPrev = momentsPrev(i, j, k, iMz_) * invRhoPrev;
+          }
+          ui = wCurM * uiCur + wPrevM * uiPrev;
+          vi = wCurM * viCur + wPrevM * viPrev;
+          wi = wCurM * wiCur + wPrevM * wiPrev;
+        }
+      }
+
+      const int km1 = nDim > 2 ? k - 1 : k;
+      Real bx, by, bz;
+      if (inlineBLocal) {
+        bx = 0.125 *
+             (arrBavg(i - 1, j - 1, km1, ix_) + arrBavg(i - 1, j - 1, k, ix_) +
+              arrBavg(i - 1, j, km1, ix_) + arrBavg(i - 1, j, k, ix_) +
+              arrBavg(i, j - 1, km1, ix_) + arrBavg(i, j - 1, k, ix_) +
+              arrBavg(i, j, km1, ix_) + arrBavg(i, j, k, ix_));
+        by = 0.125 *
+             (arrBavg(i - 1, j - 1, km1, iy_) + arrBavg(i - 1, j - 1, k, iy_) +
+              arrBavg(i - 1, j, km1, iy_) + arrBavg(i - 1, j, k, iy_) +
+              arrBavg(i, j - 1, km1, iy_) + arrBavg(i, j - 1, k, iy_) +
+              arrBavg(i, j, km1, iy_) + arrBavg(i, j, k, iy_));
+        bz = 0.125 *
+             (arrBavg(i - 1, j - 1, km1, iz_) + arrBavg(i - 1, j - 1, k, iz_) +
+              arrBavg(i - 1, j, km1, iz_) + arrBavg(i - 1, j, k, iz_) +
+              arrBavg(i, j - 1, km1, iz_) + arrBavg(i, j - 1, k, iz_) +
+              arrBavg(i, j, km1, iz_) + arrBavg(i, j, k, iz_));
+      } else {
+        bx = arrB(i, j, k, ix_);
+        by = arrB(i, j, k, iy_);
+        bz = arrB(i, j, k, iz_);
+      }
+
+      // Convection term: E = -U_i x B
+      Real ex = -(vi * bz - wi * by);
+      Real ey = -(wi * bx - ui * bz);
+      Real ez = -(ui * by - vi * bx);
+
+      // J = curl(B)/(4*pi)
+      Real jx = 0.0, jy = 0.0, jz = 0.0;
+      if (needJ) {
+        if (inlineJLocal) {
+          const Real cZDY =
+              0.25 * invDx_y *
+              (arrBin(i, j, k, iz_) - arrBin(i, j - 1, k, iz_) +
+               arrBin(i, j, km1, iz_) - arrBin(i, j - 1, km1, iz_) +
+               arrBin(i - 1, j, k, iz_) - arrBin(i - 1, j - 1, k, iz_) +
+               arrBin(i - 1, j, km1, iz_) - arrBin(i - 1, j - 1, km1, iz_));
+          Real cYDZ = 0.0;
+          Real cXDZ = 0.0;
+          if (nDim > 2) {
+            cYDZ =
+                0.25 * invDx_z *
+                (arrBin(i, j, k, iy_) - arrBin(i, j, km1, iy_) +
+                 arrBin(i - 1, j, k, iy_) - arrBin(i - 1, j, km1, iy_) +
+                 arrBin(i, j - 1, k, iy_) - arrBin(i, j - 1, km1, iy_) +
+                 arrBin(i - 1, j - 1, k, iy_) - arrBin(i - 1, j - 1, km1, iy_));
+            cXDZ =
+                0.25 * invDx_z *
+                (arrBin(i, j, k, ix_) - arrBin(i, j, km1, ix_) +
+                 arrBin(i - 1, j, k, ix_) - arrBin(i - 1, j, km1, ix_) +
+                 arrBin(i, j - 1, k, ix_) - arrBin(i, j - 1, km1, ix_) +
+                 arrBin(i - 1, j - 1, k, ix_) - arrBin(i - 1, j - 1, km1, ix_));
+          }
+          const Real cZDX =
+              0.25 * invDx_x *
+              (arrBin(i, j, k, iz_) - arrBin(i - 1, j, k, iz_) +
+               arrBin(i, j, km1, iz_) - arrBin(i - 1, j, km1, iz_) +
+               arrBin(i, j - 1, k, iz_) - arrBin(i - 1, j - 1, k, iz_) +
+               arrBin(i, j - 1, km1, iz_) - arrBin(i - 1, j - 1, km1, iz_));
+          const Real cYDX =
+              0.25 * invDx_x *
+              (arrBin(i, j, k, iy_) - arrBin(i - 1, j, k, iy_) +
+               arrBin(i, j, km1, iy_) - arrBin(i - 1, j, km1, iy_) +
+               arrBin(i, j - 1, k, iy_) - arrBin(i - 1, j - 1, k, iy_) +
+               arrBin(i, j - 1, km1, iy_) - arrBin(i - 1, j - 1, km1, iy_));
+          const Real cXDY =
+              0.25 * invDx_y *
+              (arrBin(i, j, k, ix_) - arrBin(i, j - 1, k, ix_) +
+               arrBin(i, j, km1, ix_) - arrBin(i, j - 1, km1, ix_) +
+               arrBin(i - 1, j, k, ix_) - arrBin(i - 1, j - 1, k, ix_) +
+               arrBin(i - 1, j, km1, ix_) - arrBin(i - 1, j - 1, km1, ix_));
+          jx = (cZDY - cYDZ) * invFourPI;
+          jy = (cXDZ - cZDX) * invFourPI;
+          jz = (cYDX - cXDY) * invFourPI;
+        } else {
+          jx = arrJ(i, j, k, ix_) * invFourPI;
+          jy = arrJ(i, j, k, iy_) * invFourPI;
+          jz = arrJ(i, j, k, iz_) * invFourPI;
+        }
+      }
+
+      Real etaTotal = etaResistivityLocal;
+      if (hasRegEta) {
+        etaTotal += arrEtaReg(i, j, k);
+      }
+      if (etaTotal > 0.0) {
+        ex += etaTotal * jx;
+        ey += etaTotal * jy;
+        ez += etaTotal * jz;
+      }
+
+      if (useAmbi) {
+        ex += arrEambi(i, j, k, ix_);
+        ey += arrEambi(i, j, k, iy_);
+        ez += arrEambi(i, j, k, iz_);
+      }
+
+      if (rho > 0 && useHallTermLocal) {
+        ex += (jy * bz - jz * by) * invRhoEff;
+        ey += (jz * bx - jx * bz) * invRhoEff;
+        ez += (jx * by - jy * bx) * invRhoEff;
+      }
+
+      if (doUpwind && (rho > 0 || fixedSpeedUp > 0)) {
+        Real cFast = 0.0, bAbs = 0.0;
+        Real ue[nDim3] = { ui, vi, wi };
+        if (fixedSpeedUp <= 0) {
+          const Real b2 = bx * bx + by * by + bz * bz;
+          bAbs = std::sqrt(b2);
+          cFast = std::sqrt(b2 * invRhoEff * invFourPI + cs2Up);
+          if (useHall) {
+            ue[ix_] -= jx * invRhoEff;
+            ue[iy_] -= jy * invRhoEff;
+            ue[iz_] -= jz * invRhoEff;
+          }
+        }
+
+        if (upwindDir[ix_]) {
+          const Real halfA =
+              0.5 * ((fixedSpeedUp > 0) ? fixedSpeedUp
+                                        : std::abs(ue[ix_]) + cFast +
+                                              coefWhistlerUp * 0.25 * bAbs *
+                                                  invRhoEff * invDxUp[ix_]);
+          ey -= halfA * upwind_node_jump_comp_inline<ix_>(
+                            arrBin, i, j, k, iz_, limTypeUp, sensorFloorUp);
+          ez += halfA * upwind_node_jump_comp_inline<ix_>(
+                            arrBin, i, j, k, iy_, limTypeUp, sensorFloorUp);
+        }
+        if (upwindDir[iy_]) {
+          const Real halfA =
+              0.5 * ((fixedSpeedUp > 0) ? fixedSpeedUp
+                                        : std::abs(ue[iy_]) + cFast +
+                                              coefWhistlerUp * 0.25 * bAbs *
+                                                  invRhoEff * invDxUp[iy_]);
+          ex += halfA * upwind_node_jump_comp_inline<iy_>(
+                            arrBin, i, j, k, iz_, limTypeUp, sensorFloorUp);
+          ez -= halfA * upwind_node_jump_comp_inline<iy_>(
+                            arrBin, i, j, k, ix_, limTypeUp, sensorFloorUp);
+        }
+        if (nDim > 2 && upwindDir[iz_]) {
+          const Real halfA =
+              0.5 * ((fixedSpeedUp > 0) ? fixedSpeedUp
+                                        : std::abs(ue[iz_]) + cFast +
+                                              coefWhistlerUp * 0.25 * bAbs *
+                                                  invRhoEff * invDxUp[iz_]);
+          ex -= halfA * upwind_node_jump_comp_inline<iz_>(
+                            arrBin, i, j, k, iy_, limTypeUp, sensorFloorUp);
+          ey += halfA * upwind_node_jump_comp_inline<iz_>(
+                            arrBin, i, j, k, ix_, limTypeUp, sensorFloorUp);
+        }
+      }
+
+      arrE(i, j, k, ix_) = ex;
+      arrE(i, j, k, iy_) = ey;
+      arrE(i, j, k, iz_) = ez;
+    });
+  } else {
     struct UpwindScratch {
       FArrayBox faceJump[nDim3];
       FArrayBox slopeFab;
@@ -2945,22 +3200,42 @@ void Pic::apply_centerB_BC(int iLev, amrex::MultiFab& mfB, Real timeOverride,
   }
 
   if (is_fake_2d()) {
+    if (iLev == 0 && Geom(0).isAllPeriodic() && !is_body_conducting())
+      return;
     const int nComp = mfB.nComp();
-    for (amrex::MFIter mfi(mfB, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
-      const auto& vbox = mfi.validbox();
-      const auto& fbox = mfi.fabbox();
-      auto arr = mfB[mfi].array();
-      const int klo = vbox.smallEnd(2);
-      const int khi = vbox.bigEnd(2);
-      parallel_for_omp(fbox,
-                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                         const int k_src = std::clamp(k, klo, khi);
-                         if (k != k_src) {
-                           for (int n = 0; n < nComp; ++n) {
-                             arr(i, j, k, n) = arr(i, j, k_src, n);
+    if constexpr (fleksUseGpu) {
+      const Box& dom = Geom(iLev).Domain();
+      const int klo = dom.smallEnd(2);
+      const int khi = dom.bigEnd(2);
+      auto const& arrs = mfB.arrays();
+      amrex::ParallelFor(mfB, mfB.nGrowVect(),
+                         [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+                             noexcept {
+                               const int k_src = std::clamp(k, klo, khi);
+                               if (k != k_src) {
+                                 const auto arr = arrs[nb];
+                                 for (int n = 0; n < nComp; ++n) {
+                                   arr(i, j, k, n) = arr(i, j, k_src, n);
+                                 }
+                               }
+                             });
+    } else {
+      for (amrex::MFIter mfi(mfB, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+        const auto& vbox = mfi.validbox();
+        const auto& fbox = mfi.fabbox();
+        auto arr = mfB[mfi].array();
+        const int klo = vbox.smallEnd(2);
+        const int khi = vbox.bigEnd(2);
+        parallel_for_omp(fbox,
+                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           const int k_src = std::clamp(k, klo, khi);
+                           if (k != k_src) {
+                             for (int n = 0; n < nComp; ++n) {
+                               arr(i, j, k, n) = arr(i, j, k_src, n);
+                             }
                            }
-                         }
-                       });
+                         });
+      }
     }
   }
 }
@@ -3128,7 +3403,8 @@ void Pic::faraday_stage_rhs(Vector<MultiFab>& Bin, int iK, Real hstep,
 
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
     assemble_ohm_E(Bin[iLev], total_center_B(Bin[iLev], iLev), nodeEstage[iLev],
-                   iLev, hstep, includeAmbi, timeOverride);
+                   iLev, hstep, includeAmbi, timeOverride,
+                   /*populateNodeJ=*/false);
   }
 
   if (finestLevel() > 0) {
@@ -3974,122 +4250,129 @@ void Pic::update_B_hybrid() {
   // level, then refreshes the ghost cells. nG = faraday_ngrow(iLev) is 1 on
   // refined levels: the first ghost layer is advanced with the same curl(E)
   // as the valid cells.
-  for (int subStep = 0; subStep < nBSubcycle; ++subStep) {
-    // Moment time-interpolation weights hstep for RK stages within the
-    // sub-step. In standard leapfrog (!usePredictorCorrector), the freshly
-    // deposited moments J^{n+1/2} are already centered at the midpoint h = 0.5
-    // of [t^n, t^{n+1}]; holding hstep = 0.5 across the Faraday sub-steps
-    // preserves 2nd-order midpoint accuracy while eliminating the secant-ramp
-    // whistler instability at omega_w * dt ~ pi.
-    const Real g = static_cast<Real>(subStep) * invSubcycle;
-    const Real hstepStart = usePredictorCorrector ? g : 0.5;
-    const Real hstepHalf =
-        usePredictorCorrector ? (g + 0.5 * invSubcycle) : 0.5;
-    const Real hstepEnd = usePredictorCorrector ? (g + invSubcycle) : 0.5;
-    const Real tSubStart = tStepStart + static_cast<Real>(subStep) * subDt;
-    const Real tSubHalf = tSubStart + 0.5 * subDt;
-    const Real tSubEnd = tSubStart + subDt;
+  {
+    const bool allowNoSyncSubcycle =
+        (finestLevel() == 0) && !(ambiInStages && electronTemperature > 0 &&
+                                  (useAnisoPe || useLe2009Pe));
+    PersistentNoSyncRegion noSyncSubcycle(allowNoSyncSubcycle);
+    for (int subStep = 0; subStep < nBSubcycle; ++subStep) {
+      // Moment time-interpolation weights hstep for RK stages within the
+      // sub-step. In standard leapfrog (!usePredictorCorrector), the freshly
+      // deposited moments J^{n+1/2} are already centered at the midpoint h =
+      // 0.5 of [t^n, t^{n+1}]; holding hstep = 0.5 across the Faraday sub-steps
+      // preserves 2nd-order midpoint accuracy while eliminating the secant-ramp
+      // whistler instability at omega_w * dt ~ pi.
+      const Real g = static_cast<Real>(subStep) * invSubcycle;
+      const Real hstepStart = usePredictorCorrector ? g : 0.5;
+      const Real hstepHalf =
+          usePredictorCorrector ? (g + 0.5 * invSubcycle) : 0.5;
+      const Real hstepEnd = usePredictorCorrector ? (g + invSubcycle) : 0.5;
+      const Real tSubStart = tStepStart + static_cast<Real>(subStep) * subDt;
+      const Real tSubHalf = tSubStart + 0.5 * subDt;
+      const Real tSubEnd = tSubStart + subDt;
 
-    if (useRK4) {
-      // Classical RK4 on dB/dt = -curl(E_Ohm(B)) across all levels.
-      const Real dtSixth = -subDt / 6.0;
-      const Real dtThird = -subDt / 3.0;
+      if (useRK4) {
+        // Classical RK4 on dB/dt = -curl(E_Ohm(B)) across all levels.
+        const Real dtSixth = -subDt / 6.0;
+        const Real dtThird = -subDt / 3.0;
 
-      // Stages 1-3: trial state B_s = B_n - c_s * subDt * k_{s-1}.
-      const Real cStage[3] = { 0.5, 0.5, 1.0 };
-      const Real hStage[4] = { hstepStart, hstepHalf, hstepHalf, hstepEnd };
-      const Real tStageRhs[4] = { tSubStart, tSubHalf, tSubHalf, tSubEnd };
-      const Real tStageOut[3] = { tSubHalf, tSubHalf, tSubEnd };
-      for (int s = 0; s < 3; ++s) {
-        faraday_stage_rhs(s == 0 ? centerB : centerBstage, s, hStage[s],
-                          ambiInStages, tStageRhs[s]);
+        // Stages 1-3: trial state B_s = B_n - c_s * subDt * k_{s-1}.
+        const Real cStage[3] = { 0.5, 0.5, 1.0 };
+        const Real hStage[4] = { hstepStart, hstepHalf, hstepHalf, hstepEnd };
+        const Real tStageRhs[4] = { tSubStart, tSubHalf, tSubHalf, tSubEnd };
+        const Real tStageOut[3] = { tSubHalf, tSubHalf, tSubEnd };
+        for (int s = 0; s < 3; ++s) {
+          faraday_stage_rhs(s == 0 ? centerB : centerBstage, s, hStage[s],
+                            ambiInStages, tStageRhs[s]);
+          for (int iLev = 0; iLev < n_lev(); ++iLev) {
+            const int nG = faraday_ngrow(iLev);
+            MultiFab::Copy(centerBstage[iLev], centerB[iLev], 0, 0, nDim3,
+                           centerBstage[iLev].nGrow());
+            MultiFab::LinComb(centerBstage[iLev], 1.0, centerB[iLev], 0,
+                              -cStage[s] * subDt, kStage[iLev][s], 0, 0, nDim3,
+                              nG);
+          }
+          for (int iLev = 0; iLev < n_lev(); ++iLev) {
+            apply_centerB_BC(iLev, centerBstage[iLev], tStageOut[s],
+                             cStage[s] * subDt);
+          }
+        }
+
+        // Stage 4 and the final RK4 combination.
+        faraday_stage_rhs(centerBstage, 3, hStage[3], ambiInStages,
+                          tStageRhs[3]);
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          const int nG = faraday_ngrow(iLev);
+          MultiFab::Saxpy(centerB[iLev], dtSixth, kStage[iLev][0], 0, 0, nDim3,
+                          nG);
+          MultiFab::Saxpy(centerB[iLev], dtThird, kStage[iLev][1], 0, 0, nDim3,
+                          nG);
+          MultiFab::Saxpy(centerB[iLev], dtThird, kStage[iLev][2], 0, 0, nDim3,
+                          nG);
+          MultiFab::Saxpy(centerB[iLev], dtSixth, kStage[iLev][3], 0, 0, nDim3,
+                          nG);
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, tSubEnd, subDt);
+        }
+        continue;
+      }
+
+      if (!useRK4) {
+        // Strong-stability-preserving RK3 (Shu-Osher) across all levels.
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          MultiFab::Copy(centerBstart[iLev], centerB[iLev], 0, 0, nDim3,
+                         centerBstart[iLev].nGrow());
+        }
+
+        // Stage 1: B1 = B_n - subDt * curl(E(B_n))
+        faraday_stage_rhs(centerB, 0, hstepStart, ambiInStages, tSubStart);
         for (int iLev = 0; iLev < n_lev(); ++iLev) {
           const int nG = faraday_ngrow(iLev);
           MultiFab::Copy(centerBstage[iLev], centerB[iLev], 0, 0, nDim3,
                          centerBstage[iLev].nGrow());
-          MultiFab::LinComb(centerBstage[iLev], 1.0, centerB[iLev], 0,
-                            -cStage[s] * subDt, kStage[iLev][s], 0, 0, nDim3,
-                            nG);
+          MultiFab::LinComb(centerBstage[iLev], 1.0, centerB[iLev], 0, -subDt,
+                            kStage[iLev][0], 0, 0, nDim3, nG);
         }
         for (int iLev = 0; iLev < n_lev(); ++iLev) {
-          apply_centerB_BC(iLev, centerBstage[iLev], tStageOut[s],
-                           cStage[s] * subDt);
+          apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
         }
-      }
 
-      // Stage 4 and the final RK4 combination.
-      faraday_stage_rhs(centerBstage, 3, hStage[3], ambiInStages, tStageRhs[3]);
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        const int nG = faraday_ngrow(iLev);
-        MultiFab::Saxpy(centerB[iLev], dtSixth, kStage[iLev][0], 0, 0, nDim3,
-                        nG);
-        MultiFab::Saxpy(centerB[iLev], dtThird, kStage[iLev][1], 0, 0, nDim3,
-                        nG);
-        MultiFab::Saxpy(centerB[iLev], dtThird, kStage[iLev][2], 0, 0, nDim3,
-                        nG);
-        MultiFab::Saxpy(centerB[iLev], dtSixth, kStage[iLev][3], 0, 0, nDim3,
-                        nG);
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, tSubEnd, subDt);
-      }
-      continue;
-    }
+        // Stage 2: B2 = (3/4)*B_n + (1/4)*(B1 - subDt * curl(E(B1)))
+        faraday_stage_rhs(centerBstage, 1, hstepEnd, ambiInStages, tSubEnd);
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          const int nG = faraday_ngrow(iLev);
+          MultiFab::Saxpy(centerBstage[iLev], -subDt, kStage[iLev][1], 0, 0,
+                          nDim3, nG);
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
+          MultiFab::LinComb(centerBstage[iLev], 0.25, centerBstage[iLev], 0,
+                            0.75, centerBstart[iLev], 0, 0, nDim3,
+                            centerBstage[iLev].nGrow());
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, centerBstage[iLev], tSubHalf, -2.0);
+        }
 
-    if (!useRK4) {
-      // Strong-stability-preserving RK3 (Shu-Osher) across all levels.
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        MultiFab::Copy(centerBstart[iLev], centerB[iLev], 0, 0, nDim3,
-                       centerBstart[iLev].nGrow());
+        // Stage 3: B^{n+1} = (1/3)*B_n + (2/3)*(B2 - subDt * curl(E(B2)))
+        faraday_stage_rhs(centerBstage, 2, hstepHalf, ambiInStages, tSubHalf);
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          const int nG = faraday_ngrow(iLev);
+          MultiFab::Saxpy(centerBstage[iLev], -subDt, kStage[iLev][2], 0, 0,
+                          nDim3, nG);
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
+          MultiFab::LinComb(centerB[iLev], 2.0 / 3.0, centerBstage[iLev], 0,
+                            1.0 / 3.0, centerBstart[iLev], 0, 0, nDim3,
+                            centerB[iLev].nGrow());
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, tSubEnd, -2.0);
+        }
+        continue;
       }
-
-      // Stage 1: B1 = B_n - subDt * curl(E(B_n))
-      faraday_stage_rhs(centerB, 0, hstepStart, ambiInStages, tSubStart);
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        const int nG = faraday_ngrow(iLev);
-        MultiFab::Copy(centerBstage[iLev], centerB[iLev], 0, 0, nDim3,
-                       centerBstage[iLev].nGrow());
-        MultiFab::LinComb(centerBstage[iLev], 1.0, centerB[iLev], 0, -subDt,
-                          kStage[iLev][0], 0, 0, nDim3, nG);
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
-      }
-
-      // Stage 2: B2 = (3/4)*B_n + (1/4)*(B1 - subDt * curl(E(B1)))
-      faraday_stage_rhs(centerBstage, 1, hstepEnd, ambiInStages, tSubEnd);
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        const int nG = faraday_ngrow(iLev);
-        MultiFab::Saxpy(centerBstage[iLev], -subDt, kStage[iLev][1], 0, 0,
-                        nDim3, nG);
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
-        MultiFab::LinComb(centerBstage[iLev], 0.25, centerBstage[iLev], 0, 0.75,
-                          centerBstart[iLev], 0, 0, nDim3,
-                          centerBstage[iLev].nGrow());
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, centerBstage[iLev], tSubHalf, -2.0);
-      }
-
-      // Stage 3: B^{n+1} = (1/3)*B_n + (2/3)*(B2 - subDt * curl(E(B2)))
-      faraday_stage_rhs(centerBstage, 2, hstepHalf, ambiInStages, tSubHalf);
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        const int nG = faraday_ngrow(iLev);
-        MultiFab::Saxpy(centerBstage[iLev], -subDt, kStage[iLev][2], 0, 0,
-                        nDim3, nG);
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
-        MultiFab::LinComb(centerB[iLev], 2.0 / 3.0, centerBstage[iLev], 0,
-                          1.0 / 3.0, centerBstart[iLev], 0, 0, nDim3,
-                          centerB[iLev].nGrow());
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, tSubEnd, -2.0);
-      }
-      continue;
     }
   }
 

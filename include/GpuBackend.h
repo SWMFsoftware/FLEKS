@@ -117,6 +117,39 @@ public:
 #endif
 };
 
+// Suppress AMReX's per-call streamSynchronize() inside FillBoundary, Copy,
+// LinComb, Saxpy, and setVal while running inside a StreamOrderedRegion.
+// Use only around scopes where every MultiFab is persistent (no temporary
+// MultiFab whose arrays() table could be freed before an async copy runs).
+class PersistentNoSyncRegion {
+#ifdef AMREX_USE_GPU
+public:
+  explicit PersistentNoSyncRegion(bool enable = true) noexcept
+      : active_(enable&& amrex::Gpu::inSingleStreamRegion() &&
+                !amrex::Gpu::inNoSyncRegion()) {
+    if (active_)
+      amrex::Gpu::setNoSyncRegion(true);
+  }
+  ~PersistentNoSyncRegion() {
+    if (active_) {
+      amrex::Gpu::setNoSyncRegion(false);
+      amrex::Gpu::streamSynchronize();
+    }
+  }
+  PersistentNoSyncRegion(const PersistentNoSyncRegion&) = delete;
+  PersistentNoSyncRegion& operator=(const PersistentNoSyncRegion&) = delete;
+
+private:
+  bool active_ = false;
+#else
+public:
+  explicit PersistentNoSyncRegion(bool = true) noexcept {}
+  ~PersistentNoSyncRegion() noexcept {}
+  PersistentNoSyncRegion(const PersistentNoSyncRegion&) = delete;
+  PersistentNoSyncRegion& operator=(const PersistentNoSyncRegion&) = delete;
+#endif
+};
+
 // Call before device temporaries go out of scope while kernels launched on
 // them may still run. The arena hands a freed block out again at once. With
 // one stream (inside a StreamOrderedRegion) the next kernel that uses the
