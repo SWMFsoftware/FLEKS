@@ -1419,8 +1419,10 @@ trigger with the value 0 is off.
 
 - maxDrift: the drift J/(e n v) that carries the current J = curl(B)/(4 pi), with the
   thermal speed v = sqrt(T/m). It finds current sheets.
-- maxAnisotropy: |P - p I|/(sqrt(3) p) with the pressure tensor P and its mean p. A fluid
-  with five moments has no anisotropy, so there this trigger can only keep PIC blocks.
+- maxAnisotropy: |P - p I|/(sqrt(3) p) with the pressure tensor P and its mean p. In PIC
+  blocks, P comes from the particles. A fluid with five moments has no anisotropy, so there
+  this trigger can only keep PIC blocks. One with six moments has only the difference
+  between the pressures along and across the magnetic field.
 - maxTe: the temperature. The value depends on the problem.
 
 In simulations of magnetic reconnection, maxDrift=0.3 together with a maxTe of 1.5 times

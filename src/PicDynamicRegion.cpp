@@ -138,8 +138,9 @@ Vector<int> Pic::find_pic_triggers() {
   // Density, velocity and pressure tensor of the fluid and the particles.
   MultiFab state(ba, dm, PicParticles::nFluidState, 0);
   fluid.get_tensor_state(s, nodeB[iLev], state);
-  if (param.maxAnisotropy > 0.0 && fluid.n_moment(s) == 5) {
-    // The state of a PIC cell has only the mean pressure.
+  if (param.maxAnisotropy > 0.0 && fluid.n_moment(s) < 10) {
+    // The state of a PIC cell has only the pressures of the fluid model. The
+    // particles know the whole tensor.
     MultiFab moments(ba, dm, PicParticles::nFluidState, 0);
     moments.setVal(0.0);
     parts[iSpecies]->add_cell_moments(moments, iLev);

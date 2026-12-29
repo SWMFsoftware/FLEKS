@@ -49,7 +49,8 @@ must match Gauss's law to 1e-12. Reruns have a region without cells, which must 
 particles, and a region with all cells, which must give the energies of full PIC to 1e-10.
 With triggers and a region at rest, no block of this quiet plasma may change. With
 `p_perp = 4 p_par` the anisotropy is 0.471, so a threshold of 0.46 must select all cells and
-0.48 none. In
+0.48 none. The special direction is across B. Fluids of six moments then have an anisotropy
+of 0.236 and those of five have none, and the trigger must still fire in the PIC blocks. In
 a faster region with `dnCheck = 5` and `nHold = 10`, cells must enter in the steps 6 and 11
 and leave in step 11. A restart after step 5 must give the same. Bad input must stop the run.
 A rerun of `region3d` moves its region in all three directions

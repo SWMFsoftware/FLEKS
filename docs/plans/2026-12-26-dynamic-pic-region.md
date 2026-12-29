@@ -276,6 +276,7 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 **Corrected after a review (2026-12-28).** All runs above were made before these corrections.
 
 - **Schedule.** The first check uses the initial state, and the next ones came after 9, 19, 29, ... finished steps instead of 10, 20, 30. The first interval and the first hold time were one step too short. This does not matter for the results above: the interval only got shorter, so the buffer was safer.
+- **Anisotropy with six moments.** In the PIC cells the trigger used the pressures of the fluid model, which has only the difference along and across $\mathbf B$. It now uses the tensor of the particles, as with five moments. The GEM runs have ten moments and no anisotropy trigger.
 
 **Not covered:** other problems than GEM. 3D reconnection on 6 processes has [its own plan and results](2026-12-27-3d-reconnection.md).
 

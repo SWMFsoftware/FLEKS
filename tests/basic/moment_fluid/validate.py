@@ -980,8 +980,9 @@ def _check_region_move(text):
     if any(_region_reports(out)[:2]) or fired:
         return False, f"{fired:.0f} triggers fired in a quiet plasma"
 
-    # The anisotropy is 0.471 for p_perp = 4 p_par. It starts PIC everywhere. A fluid of
-    # five moments has none, so there it only fires in the PIC blocks.
+    # The anisotropy is 0.471 for p_perp = 4 p_par. It starts PIC everywhere. The special
+    # direction is x and B is along z. A fluid of five moments has no anisotropy and one of
+    # six has only the part around B, 0.236, so there it only fires in the PIC blocks.
     def anisotropic(deck):
         wave = "#TESTCASE\nConvectionWave\n0.0\t\tfrac\n4.0\t\tanisoTPerpOverTPar\n\n"
         return deck.replace("#STOP\n", wave + "#STOP\n")
@@ -1003,7 +1004,12 @@ def _check_region_move(text):
         return False, text
 
     n_all = 102400
-    for limit, n_moment, is_all in ((0.46, 10, True), (0.48, 10, False), (0.3, 5, False)):
+    for limit, n_moment, is_all in (
+        (0.46, 10, True),
+        (0.48, 10, False),
+        (0.35, 6, False),
+        (0.3, 5, False),
+    ):
         out, rows = _rerun(
             {**quiet, "maxAnisotropy": limit, "MaxIter": 11},
             edit=lambda d: anisotropic(
@@ -1013,7 +1019,7 @@ def _check_region_move(text):
         fired = _trigger_reports(out)
         n_part = rows[-1]["nPart0"]
         if (n_part == n_all) != is_all or fired[:, 3].any() or (
-            n_moment == 5 and not fired[-1, 1]
+            n_moment < 10 and not fired[-1, 1]
         ):
             return False, f"maxAnisotropy = {limit} gives {n_part:.0f} electrons"
 
