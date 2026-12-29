@@ -1765,13 +1765,13 @@ class HostFabCache {
 public:
   template <class FAB>
   amrex::Array4<typename FAB::value_type const> array(
-      const amrex::FabArray<FAB>& fa, const amrex::MFIter& mfi) {
+      const amrex::FabArray<FAB>& fa, int gridIdx) {
 #ifdef AMREX_USE_GPU
     using T = typename FAB::value_type;
-    const Key key{ static_cast<const void*>(&fa), mfi.index() };
+    const Key key{ static_cast<const void*>(&fa), gridIdx };
     auto it = fabs.find(key);
     if (it == fabs.end()) {
-      const FAB& src = fa[mfi];
+      const FAB& src = fa[gridIdx];
       const std::size_t nBytes = src.nBytes();
       auto copy = std::make_shared<amrex::BaseFab<T> >(
           src.box(), src.nComp(), amrex::The_Pinned_Arena());
@@ -1781,8 +1781,14 @@ public:
     return static_cast<const amrex::BaseFab<T>*>(it->second.get())
         ->const_array();
 #else
-    return fa[mfi].const_array();
+    return fa[gridIdx].const_array();
 #endif
+  }
+
+  template <class FAB>
+  amrex::Array4<typename FAB::value_type const> array(
+      const amrex::FabArray<FAB>& fa, const amrex::MFIter& mfi) {
+    return array(fa, mfi.index());
   }
 
   void clear() { fabs.clear(); }
