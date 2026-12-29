@@ -5,6 +5,7 @@
 // MomentFluid share.
 
 #include <cmath>
+#include <limits>
 
 #include <AMReX_Array.H>
 #include <AMReX_Array4.H>
@@ -302,7 +303,8 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool particle_tensor(
       p[sym(c, d)] = m(i, j, k, 4 + sym(c, d)) -
                      m(i, j, k, 1 + c) * m(i, j, k, 1 + d) / rho;
   const Real flux = m(i, j, k, 4) + m(i, j, k, 5) + m(i, j, k, 6);
-  return p[0] + p[1] + p[2] > 1e-12 * flux;
+  constexpr Real roundoff = 100.0 * std::numeric_limits<Real>::epsilon();
+  return p[0] + p[1] + p[2] > roundoff * flux;
 }
 
 // Fluid state from the mass, momentum and momentum flux densities m, in the

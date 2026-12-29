@@ -1075,6 +1075,15 @@ def _check_region_move(text):
         if len(fired) != 40 or fired.any():
             return False, f"{fired.sum():.0f} cells with an impossible anisotropy"
 
+    # Next to a fluid, a cell that has lost all its particles must not disturb the field.
+    # This happens after 23 steps. A few steps later a cell at the edge has too few of them,
+    # which stops the code.
+    _, rows = _rerun({**sparse, "nCellBlock": 4, "MaxIter": 28})
+    field = max(r["Ee"] for r in rows) / rows[0]["Ee"]
+    text += f", field energy up to {field:.2f} of the first value with empty cells"
+    if not (len(rows) == 29 and field < 1.5 and _energy_change(rows) < 1e-10):
+        return False, text
+
     def full(deck):
         for name in ("MOMENTFLUID", "PICREGION", "DYNAMICREGION"):
             deck = re.sub(rf"(?ms)^#{name}\n.*?\n\n", "", deck)

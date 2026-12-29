@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 #include "GridUtility.h"
 #include "MomentFluid.h"
@@ -11,6 +12,46 @@
 
 using namespace amrex;
 using namespace moment_fluid;
+
+namespace {
+
+// Cells without a density have no particle, or a single one and therefore no
+// pressure. Give them the mean state of the closest other cells of the box. It
+// only enters the stencils of the fluid cells next to the region and the
+// triggers of a dynamic region. With a density near zero, the pressure of the
+// neighbors would accelerate such a cell without a limit.
+void fill_sparse_cells(const Box& box, const Array4<Real>& a, int nVar) {
+  std::vector<IntVect> cells;
+  LoopOnCpu(box, [&](int i, int j, int k) {
+    if (!(a(i, j, k, iR_) > 0.0))
+      cells.push_back(IntVect{ AMREX_D_DECL(i, j, k) });
+  });
+  std::vector<Real> mean(cells.size() * nVar, 0.0);
+  const int nMax = box.longside();
+  for (std::size_t n = 0; n < cells.size(); ++n) {
+    Real* sum = &mean[n * nVar];
+    int nCell = 0;
+    for (int width = 1; nCell == 0 && width < nMax; ++width)
+      LoopOnCpu(amrex::grow(Box(cells[n], cells[n]), width) & box,
+                [&](int i, int j, int k) {
+                  if (!(a(i, j, k, iR_) > 0.0))
+                    return;
+                  ++nCell;
+                  for (int c = 0; c < nVar; ++c)
+                    sum[c] += a(i, j, k, c);
+                });
+    if (nCell == 0)
+      Abort("#PICREGION: no particles in a whole grid box. Use more particles "
+            "per cell.");
+    for (int c = 0; c < nVar; ++c)
+      sum[c] /= nCell;
+  }
+  for (std::size_t n = 0; n < cells.size(); ++n)
+    for (int c = 0; c < nVar; ++c)
+      a(cells[n], c) = mean[n * nVar + c];
+}
+
+} // namespace
 
 //==========================================================
 // The fluid cells and their distance from the PIC cells, see fluid_mask().
@@ -115,8 +156,8 @@ void MomentFluid::fill_new_fluid_cells(int s, const MultiFab& nodeB,
       if (sign(i, j, k) >= 0)
         return;
       state_from_moments(m, cb, a, i, j, k, nP);
-      if (!(a(i, j, k, iR_) > 0.0 && mean_pressure(a, i, j, k, nP) > 0.0))
-        ++nBad;
+      Real p[6];
+      nBad += !particle_tensor(m, i, j, k, p);
     });
   }
   ParallelDescriptor::ReduceLongSum(nBad);
@@ -166,29 +207,20 @@ void MomentFluid::fill_particle_cells(int s, const MultiFab& nodeB,
   const int nP = species[s].nP;
   average_B(nodeB);
   for (MFIter mfi(momentMF); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
     const Array4<Real const> m = momentMF[mfi].const_array();
     const Array4<Real const> cb = cellB[mfi].const_array();
     const Array4<Real const> on = mask[mfi].const_array();
     const Array4<Real> a = state[s][0][mfi].array();
-    // An empty cell, or one with a single particle, has no pressure. Its state
-    // only enters the stencils of the fluid cells next to it and the triggers
-    // of a dynamic region.
-    constexpr Real tiny = 1e-10;
-    parallel_for_omp(
-        mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-          if (on(i, j, k) != 0.0)
-            return;
-          state_from_moments(m, cb, a, i, j, k, nP);
-          Real p[6];
-          if (particle_tensor(m, i, j, k, p))
-            return;
-          if (!(a(i, j, k, iR_) > 0.0))
-            for (int c = 0; c < iP_; ++c)
-              a(i, j, k, c) = (c == iR_) ? tiny : 0.0;
-          for (int c = 0; c < nP; ++c)
-            a(i, j, k, iP_ + c) =
-                (c == 0 || (nP == 6 && c < 3)) ? tiny * a(i, j, k, iR_) : 0.0;
-        });
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (on(i, j, k) != 0.0)
+        return;
+      state_from_moments(m, cb, a, i, j, k, nP);
+      Real p[6];
+      if (!particle_tensor(m, i, j, k, p))
+        a(i, j, k, iR_) = 0.0;
+    });
+    fill_sparse_cells(box, a, 4 + nP);
   }
 }
 
