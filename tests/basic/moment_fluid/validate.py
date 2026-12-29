@@ -597,6 +597,34 @@ def _check_firehose(plots, text):
     return bool(first > 2.0 and abs(last - 1.0) < 0.01), text
 
 
+def _check_mixed_limiter(text):
+    """The ions set the rate of the limiter also if they are particles. The distance
+    of the electrons to the threshold then falls by exp(-Omega_i dt) per step."""
+    n_step, b_field = 10, 1.0e-9 / 1.0439e-8
+    changes = {"MaxIter": n_step, "dn": n_step, "frac": 0.0}
+    changes["varName"] = "pXXS0 pYYS0 pZZS0"
+    excess = []
+
+    def edit(deck):
+        deck = re.sub(r"(?m)^6( +nMoment\n)", r"6\g<1>0\1", deck)
+        return re.sub(r"(?m)^1( +nParticle per cell in [XY])", r"10\1", deck)
+
+    def read(folder):
+        # One record per node: dx, position, variables.
+        kind = [("n", "<i4"), ("v", "<f8", 7), ("m", "<i4")]
+        for step in (0, n_step):
+            files = glob.glob(os.path.join(folder, f"z=0*_n{step:08d}_pe*.idl"))
+            nodes = np.concatenate([np.fromfile(f, dtype=kind)["v"] for f in files])
+            xx, yy, zz = nodes[:, 4:].mean(axis=0)
+            excess.append(4.0 * math.pi * (xx - 0.5 * (yy + zz)) / b_field**2 - 1.0)
+
+    _rerun(changes, edit=edit, read=read)
+    rate = -math.log(max(excess[1] / excess[0], 1e-300)) / (n_step * b_field)
+    # 0.994 with 100 particles per cell and 0.959 with 25.
+    text += f", limiter rate {rate:.3f} Omega_i with particle ions"
+    return bool(excess[0] > 1.0 and abs(rate - 1.0) < 0.05), text
+
+
 def _check_changes(out, n_change):
     """Exact totals and charge when species change between particles and fluid."""
     number = r"([-+0-9.e]+)"
@@ -1481,6 +1509,8 @@ def _validate(pic_diags, test_name):
         is_good, text = PLOT_CHECKS[case](_read_plots(), text)
         if is_good and case == "stream5":
             is_good, text = _check_stream_reruns(pic_diags, text)
+        elif is_good and case == "firehose6":
+            is_good, text = _check_mixed_limiter(text)
         if not is_good:
             return False, text
     elif case.startswith("sheet"):

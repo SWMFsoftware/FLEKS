@@ -293,6 +293,9 @@ private:
   amrex::LayoutData<int> isBoxDiffusive;
   // True if any species has six moments.
   bool hasGyrotropic = false;
+  // The smallest |charge/mass| of all charged species, also of those that are
+  // particles.
+  amrex::Real qomMin = 0.0;
 
   amrex::Real cell_volume() const {
     amrex::Real volume = 1.0;

@@ -80,6 +80,10 @@ MomentFluid::MomentFluid(const MomentFluidParam& paramIn,
   if (static_cast<int>(param.nMoment.size()) > nS)
     Abort("Invalid #MOMENTFLUID: more nMoment lines than species.");
   for (int i = 0; i < nS; ++i) {
+    const Real qom =
+        std::abs(fi.get_species_charge(i) / fi.get_species_mass(i));
+    if (qom > 0.0)
+      qomMin = (qomMin > 0.0) ? std::min(qomMin, qom) : qom;
     const int nMom = param.n_moment(i);
     if (nMom == 0)
       continue;
@@ -1339,16 +1343,11 @@ void MomentFluid::limit_anisotropy(const MultiFab& centerB) {
   if (!hasGyrotropic || param.limiterRate <= 0.0)
     return;
 
-  // The slowest gyration sets the growth rate of the instabilities.
-  Real qomMin = 0.0;
   Vector<int> list;
-  for (int s = 0; s < n_species(); ++s) {
-    const Real qom = std::abs(species[s].qom);
-    if (qom > 0.0)
-      qomMin = (qomMin > 0.0) ? std::min(qomMin, qom) : qom;
+  for (int s = 0; s < n_species(); ++s)
     if (species[s].nP == 2)
       list.push_back(s);
-  }
+  // The slowest gyration sets the growth rate of the instabilities.
   const Real rate = dt * param.limiterRate * qomMin;
   const int nList = static_cast<int>(list.size());
 
