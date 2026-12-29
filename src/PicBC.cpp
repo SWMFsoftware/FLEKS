@@ -1337,10 +1337,23 @@ void Pic::apply_wave_field(const iMultiFab& status, MultiFab& mf,
 
   std::optional<HostStaging<FArrayBox> > nodeFluidHost;
   std::optional<HostStaging<FArrayBox> > centerBHost;
-  if (func != nullptr && fi != nullptr) {
-    if (fi->has_node_fluid(iLev))
+  bool anyWaveFaceIsNode = false;
+  for (int d = 0; d < nDim; ++d) {
+    if (bnd.isNode[d] && (isWaveFace[2 * d + 0] || isWaveFace[2 * d + 1])) {
+      anyWaveFaceIsNode = true;
+      break;
+    }
+  }
+  const GETVALUE fnZero = &Pic::get_zero;
+  const GETVALUE fnNodeB = &Pic::get_node_B;
+  const GETVALUE fnCenterB = &Pic::get_center_B;
+  const GETVALUE fnNodeE = &Pic::get_node_E;
+  if (anyWaveFaceIsNode && func != nullptr && func != fnZero && fi != nullptr) {
+    const bool needsNodeFluid = (func != fnCenterB);
+    const bool needsCenterB = (func != fnNodeB && func != fnNodeE);
+    if (needsNodeFluid && fi->has_node_fluid(iLev))
       nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
-    if (fi->has_center_B_mf(iLev))
+    if (needsCenterB && fi->has_center_B_mf(iLev))
       centerBHost.emplace(fi->get_center_B_mf(iLev), false);
   }
 
