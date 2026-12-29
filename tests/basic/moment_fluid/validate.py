@@ -613,6 +613,42 @@ def _check_changes(out, n_change):
     return max(change, error)
 
 
+def _check_adaptive_change(text):
+    """Hot electrons become a fluid after a time step that only suits particles. The fluid
+    must limit the next one. Without #DIVE only the change itself sets the net charge."""
+
+    def edit(deck):
+        first, second = deck.split("#RUN")[:2]
+        first = first.replace("605.73 ", "6057.3 ").replace("1.0439e-8 ", "1.0439e-11 ")
+        first = re.sub(
+            r"#TIMESTEPPING\n.*\n.*\n",
+            "#TIMESTEPPING\nF\t\tuseFixedDt\n2.0\t\tcfl\nlegacy\t\tdtMode\n",
+            first,
+        )
+        first = re.sub(r"(?m)^50( +(?:MaxIter|dn\n))", r"3\1", first)
+        first = first.replace("#STOP\n", "#DIVE\nF\t\tdoCorrectDivE\n\n#STOP\n")
+        second = re.sub(r"(10 +nMoment\n)10( +nMoment)", r"\g<1>0\2", second)
+        return first + "#RUN" + re.sub(r"(?m)^100( +MaxIter)", r"6\1", second)
+
+    charge = []
+
+    def read(folder):
+        # One record per node: dx, position, qc and divEc.
+        kind = [("n", "<i4"), ("v", "<f8", 6), ("m", "<i4")]
+        files = glob.glob(os.path.join(folder, "z=0*_n00000006_pe*.idl"))
+        nodes = np.concatenate([np.fromfile(f, dtype=kind)["v"] for f in files])
+        charge.append(abs(nodes[:, 4].mean()))
+
+    _, rows = _rerun({}, edit=edit, read=read)
+    steps = np.diff([r["time"] for r in rows])
+    charge = charge[0] * 16.0**2 / rows[0]["Mpart1"]
+    text += (
+        f", adaptive steps {steps[2]:.2f} before and {steps[3]:.2f} after a change, "
+        f"net charge {charge:.0e}"
+    )
+    return bool(len(steps) == 6 and steps[3] < 0.3 * steps[2] and charge < 1e-5), text
+
+
 def _check_convert10(plots, text):
     """Position and pressure tensor of the species when they change."""
     # The particles start at time 0 with the positions of the first half step, so
@@ -688,6 +724,7 @@ def _check_particles(case, rows, text):
 
         out, _ = _rerun({}, edit=edit)
         text += f", changes exact to {max(exact, _check_changes(out, 7)):.0e}"
+        return _check_adaptive_change(text)
     if case == "convert10":
         text += f", changes exact to {_check_changes(_stdout(), 6):.0e}"
         return _check_convert10(_read_plots(), text)

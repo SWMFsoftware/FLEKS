@@ -1397,6 +1397,7 @@ public:
   void update_moment_fluid_charge();
   // Warn if the initial state violates Gauss's law.
   void check_moment_fluid_charge();
+  void limit_fluid_dt();
   // Parts of update_moment_fluid(). The two solve functions return the
   // tolerance of the residual.
   amrex::Real check_transport_number(

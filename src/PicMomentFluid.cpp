@@ -353,8 +353,13 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
   nodeMM_comm_data[iLev].is_initialized = false;
 
   sum_moments(false);
-  if (has_particle_species())
+  // The particles have chosen the next steps without the limit of a new fluid.
+  limit_fluid_dt();
+  if (has_particle_species()) {
     sum_to_center(false);
+    // The first call averages the charge before and after the change.
+    sum_to_center(false);
+  }
 
   auto report = [&](int i, const std::string& text) {
     const int iFluid = fluid_index(i);
@@ -466,6 +471,23 @@ void Pic::update_moment_fluid() {
     if (grid.pic_region().is_dynamic())
       report_pic_region();
   }
+}
+
+//==========================================================
+// Limit an adaptive time step, because the fluid transport is explicit.
+void Pic::limit_fluid_dt() {
+  if (!momentFluid || tc->get_cfl() <= 0.0)
+    return;
+  const Real rate = momentFluid->max_transport_rate().bound;
+  const Real dtFluid =
+      rate > 0.0 ? 0.8 / rate : std::numeric_limits<Real>::max();
+  if (tc->get_next_dt() > dtFluid) {
+    maxCFL *= dtFluid / tc->get_next_dt();
+    dtLimitingReason = "fluid transport";
+    tc->set_next_dt(dtFluid);
+  }
+  if (tc->get_dt() > dtFluid)
+    tc->set_dt(dtFluid);
 }
 
 //==========================================================
