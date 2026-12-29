@@ -1335,7 +1335,28 @@ void Pic::apply_wave_field(const iMultiFab& status, MultiFab& mf,
   const Real offset[3] = { bnd.isNode[0] ? 0.0 : 0.5, bnd.isNode[1] ? 0.0 : 0.5,
                            bnd.isNode[2] ? 0.0 : 0.5 };
 
-  HostFabCache statusCache;
+  std::optional<HostStaging<FArrayBox> > nodeFluidHost;
+  std::optional<HostStaging<FArrayBox> > centerBHost;
+  bool anyWaveFaceIsNode = false;
+  for (int d = 0; d < nDim; ++d) {
+    if (bnd.isNode[d] && (isWaveFace[2 * d + 0] || isWaveFace[2 * d + 1])) {
+      anyWaveFaceIsNode = true;
+      break;
+    }
+  }
+  const GETVALUE fnZero = &Pic::get_zero;
+  const GETVALUE fnNodeB = &Pic::get_node_B;
+  const GETVALUE fnCenterB = &Pic::get_center_B;
+  const GETVALUE fnNodeE = &Pic::get_node_E;
+  if (anyWaveFaceIsNode && func != nullptr && func != fnZero && fi != nullptr) {
+    const bool needsNodeFluid = (func != fnCenterB);
+    const bool needsCenterB = (func != fnNodeB && func != fnNodeE);
+    if (needsNodeFluid && fi->has_node_fluid(iLev))
+      nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
+    if (needsCenterB && fi->has_center_B_mf(iLev))
+      centerBHost.emplace(fi->get_center_B_mf(iLev), false);
+  }
+
   for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
     const Box& bxFab = mfi.fabbox();
     if (ba.contains(bxFab))
@@ -1380,6 +1401,7 @@ void Pic::apply_wave_field(const iMultiFab& status, MultiFab& mf,
     if (!boxTouchesWaveFace)
       continue;
 
+    HostFabCache statusCache;
     const Array4<const int> statusArr = statusCache.array(status, mfi);
     // Wall nodes are also set in the ghost layers along the wall, so no
     // message passing is needed afterwards to make the copies consistent.

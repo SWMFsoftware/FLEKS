@@ -186,24 +186,37 @@ runs:
         fi
         # Remove empty HYPRE directory to avoid make install failure
         rm -rf util/HYPRE
-        # Remove empty/incomplete AMREX folder to force Config.pl to clone it cleanly
+        # Remove empty/incomplete AMREX folder; for GPU jobs clone it directly
+        # because SWMF/Config.pl skips set_amrex_() on GPU-less runners.
         if [ ! -f util/AMREX/GNUmakefile ]; then
           rm -rf util/AMREX
+          if [ "${{ inputs.swmf-cache-variant }}" != "cpu" ]; then
+            git clone --depth 1 https://github.com/SWMFsoftware/AMREX.git util/AMREX
+          fi
         fi
-        # Guard CPU workflows against any stale CUDA InstallDir symlink.
-        if [ "${{ inputs.swmf-cache-variant }}" == "cpu" ] && [ -L util/AMREX/InstallDir ]; then
-          target="$(readlink util/AMREX/InstallDir)"
-          case "$target" in
+        # Reset any cached nvcc Makefile.conf and *_cuda InstallDir symlink before
+        # running SWMF/Config.pl on a GPU-less runner. SWMF/Config.pl always
+        # appends -amrex when FLEKS is enabled and invokes nvidia-smi whenever
+        # Makefile.conf specifies Makefile.nvcc; gpu_build.yml re-applies
+        # Config.pl -cuda=... immediately afterward, reusing InstallDir3D_cuda.
+        if [ -f Makefile.conf ] && grep -q "Makefile\.nvcc" Makefile.conf; then
+          rm -f Makefile.conf
+        fi
+        if [ -L util/AMREX/InstallDir ]; then
+          case "$(readlink util/AMREX/InstallDir)" in
             *_cuda*) rm -f util/AMREX/InstallDir ;;
           esac
         fi
-        # Configure the target AMReX dimension so it is built up-front in
-        # release mode (--debug no).
+        # Only pass -amrex2d/-amrex3d for CPU workflows; on a GPU cache hit,
+        # SWMF/Makefile.conf already has C_COMPILER_NAME=nvcc and set_amrex_()
+        # would fail invoking nvidia-smi on the GPU-less runner.
         AMREX_DIM_FLAG=""
-        case "${{ inputs.amrex-cache-suffix }}" in
-          2d|2D|2d-*|*-2d) AMREX_DIM_FLAG="-amrex2d" ;;
-          3d|3D|3d-*|*-3d) AMREX_DIM_FLAG="-amrex3d" ;;
-        esac
+        if [ "${{ inputs.swmf-cache-variant }}" == "cpu" ]; then
+          case "${{ inputs.amrex-cache-suffix }}" in
+            2d|2D|2d-*|*-2d) AMREX_DIM_FLAG="-amrex2d" ;;
+            3d|3D|3d-*|*-3d) AMREX_DIM_FLAG="-amrex3d" ;;
+          esac
+        fi
 
         # Configure the SWMF component tree, which populates the share/ and
         # util/ (including AMReX) dependencies that the FLEKS build needs.
@@ -220,7 +233,9 @@ runs:
         # Use a portable x86-64-v3 (AVX2+FMA+BMI2) SIMD target in CI instead of
         # -march=native so cached binaries and ccache objects run safely across
         # heterogeneous GitHub Actions runners (e.g. Zen 4 AVX-512 vs Zen 3 AVX2).
-        (cd "$GITHUB_WORKSPACE/${{ inputs.fleks-path }}" && ./Config.pl -simd=x86-64-v3)
+        if [ "${{ inputs.swmf-cache-variant }}" == "cpu" ]; then
+          (cd "$GITHUB_WORKSPACE/${{ inputs.fleks-path }}" && ./Config.pl -simd=x86-64-v3)
+        fi
 
     - name: Verify & Fix AMReX Build Cache
       if: inputs.verify-amrex == 'true'

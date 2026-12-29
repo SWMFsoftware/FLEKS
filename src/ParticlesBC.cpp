@@ -79,6 +79,33 @@ static bool particle_bc_no_injection(const ParticleBC::Type type) {
   }
 }
 
+namespace {
+inline bool box_touches_face_bc(const Box& bx, const Box& domain,
+                                const BoxBC<ParticleBC::Type>& bc,
+                                ParticleBC::Type targetType) {
+  for (int iDim = 0; iDim < nDim; ++iDim) {
+    if (bc.lo[iDim] == targetType && bx.smallEnd(iDim) == domain.smallEnd(iDim))
+      return true;
+    if (bc.hi[iDim] == targetType && bx.bigEnd(iDim) == domain.bigEnd(iDim))
+      return true;
+  }
+  return false;
+}
+
+template <class TileT, class ParticleT>
+inline void flush_pinned_particles(TileT& tile,
+                                   amrex::Gpu::PinnedVector<ParticleT>& buf) {
+  if (buf.empty())
+    return;
+  const std::size_t oldN = tile.numParticles();
+  tile.resize(oldN + buf.size());
+  amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, buf.begin(), buf.end(),
+                        tile.GetArrayOfStructs().begin() + oldN);
+  amrex::Gpu::streamSynchronize();
+  buf.clear();
+}
+} // namespace
+
 //==========================================================
 
 template <int NStructReal, int NStructInt>
@@ -378,11 +405,6 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
   if (!hasInflow)
     return;
 
-  if (fleksUseGpu) {
-    Abort("GPU particle inflow face injection is not ported yet (planned for "
-          "Branch 5).");
-  }
-
   const int iLev = 0;
   const bool useTargetPPC =
       isTargetPPCDefined && !isFake2D && !target_PPC(iLev).empty();
@@ -405,10 +427,14 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
 
     for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
       const Box& bx = mfi.validbox();
+      if (!box_touches_face_bc(bx, domain, bc, ParticleBC::inflow))
+        continue;
       ParticleTileType& particles = get_particle_tile(iLev, mfi);
+      HostFabCache faceCache;
       const Array4<int const> tppcArr =
-          useTargetPPC ? target_PPC(iLev)[mfi].const_array()
+          useTargetPPC ? faceCache.array(target_PPC(iLev), mfi)
                        : Array4<int const>{};
+      amrex::Gpu::PinnedVector<ParticleType> boxBuf;
 
       for (int iDim = 0; iDim < nDim; ++iDim) {
         const int t1 = (iDim + 1) % nDim;
@@ -530,12 +556,19 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                 pt.rdata(ivp_) = vel[iy_];
                 pt.rdata(iwp_) = vel[iz_];
                 pt.rdata(iqp_) = qCell;
-                particles.push_back(pt);
+                if constexpr (fleksUseGpu) {
+                  boxBuf.push_back(pt);
+                } else {
+                  particles.push_back(pt);
+                }
                 faceInMass[2 * iDim + side] += qomSign * qCell * m;
               }
             }
           }
         }
+      }
+      if constexpr (fleksUseGpu) {
+        flush_pinned_particles(particles, boxBuf);
       }
     }
     return;
@@ -579,11 +612,15 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
 
     for (MFIter mfi = MakeMFIter(lev, false); mfi.isValid(); ++mfi) {
       const Box& bx = mfi.validbox();
+      if (!box_touches_face_bc(bx, domain, bc, ParticleBC::inflow))
+        continue;
       ParticleTileType& particles = get_particle_tile(lev, mfi);
-      const Array4<int const> tppcArr = useTargetPPCLev
-                                            ? target_PPC(lev)[mfi].const_array()
-                                            : Array4<int const>{};
-      const Array4<int const> status = cell_status(lev)[mfi].const_array();
+      HostFabCache faceCache;
+      const Array4<int const> tppcArr =
+          useTargetPPCLev ? faceCache.array(target_PPC(lev), mfi)
+                          : Array4<int const>{};
+      const Array4<int const> status = faceCache.array(cell_status(lev), mfi);
+      amrex::Gpu::PinnedVector<ParticleType> boxBuf;
 
       for (int iDim = 0; iDim < nDim; ++iDim) {
         const int t1 = (iDim + 1) % nDim; // first transverse grid direction
@@ -726,7 +763,11 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
             p.rdata(iwp_) = vel[iz_];
             p.rdata(iqp_) = particleQ;
 
-            particles.push_back(p);
+            if constexpr (fleksUseGpu) {
+              boxBuf.push_back(p);
+            } else {
+              particles.push_back(p);
+            }
             faceInMass[2 * iDim + side] += qomSign * particleQ * get_mass();
           };
 
@@ -870,6 +911,9 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
           }
         }
       }
+      if constexpr (fleksUseGpu) {
+        flush_pinned_particles(particles, boxBuf);
+      }
     }
   } // lev
 }
@@ -889,11 +933,6 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
         (bc.lo[iDim] == ParticleBC::open) || (bc.hi[iDim] == ParticleBC::open);
   if (!hasOpen)
     return;
-
-  if (fleksUseGpu) {
-    Abort("GPU particle open face injection is not ported yet (planned for "
-          "Branch 5).");
-  }
 
   const int nppc = product(nPartPerCell);
   const Real m = get_mass();
@@ -919,11 +958,15 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
 
   for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
     const Box& bx = mfi.validbox();
+    if (!box_touches_face_bc(bx, domain, bc, ParticleBC::open))
+      continue;
     ParticleTileType& particles = get_particle_tile(iLev, mfi);
-    const auto mom = nodeMom[mfi].const_array();
-    const Array4<int const> tppcArr = useTargetPPC
-                                          ? target_PPC(iLev)[mfi].const_array()
-                                          : Array4<int const>{};
+    HostFabCache faceCache;
+    const auto mom = faceCache.array(nodeMom, mfi);
+    const Array4<int const> tppcArr =
+        useTargetPPC ? faceCache.array(target_PPC(iLev), mfi)
+                     : Array4<int const>{};
+    amrex::Gpu::PinnedVector<ParticleType> boxBuf;
 
     for (int iDim = 0; iDim < nDim; ++iDim) {
       const int t1 = (iDim + 1) % nDim;
@@ -1045,11 +1088,18 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
               pt.rdata(ivp_) = vel[iy_];
               pt.rdata(iwp_) = vel[iz_];
               pt.rdata(iqp_) = q;
-              particles.push_back(pt);
+              if constexpr (fleksUseGpu) {
+                boxBuf.push_back(pt);
+              } else {
+                particles.push_back(pt);
+              }
               faceInMass[2 * iDim + side] += qomSign * q * m;
             }
           }
       }
+    }
+    if constexpr (fleksUseGpu) {
+      flush_pinned_particles(particles, boxBuf);
     }
   }
 }
