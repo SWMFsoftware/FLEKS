@@ -194,10 +194,16 @@ runs:
             git clone --depth 1 https://github.com/SWMFsoftware/AMREX.git util/AMREX
           fi
         fi
-        # Guard CPU workflows against any stale CUDA InstallDir symlink.
-        if [ "${{ inputs.swmf-cache-variant }}" == "cpu" ] && [ -L util/AMREX/InstallDir ]; then
-          target="$(readlink util/AMREX/InstallDir)"
-          case "$target" in
+        # Reset any cached nvcc Makefile.conf and *_cuda InstallDir symlink before
+        # running SWMF/Config.pl on a GPU-less runner. SWMF/Config.pl always
+        # appends -amrex when FLEKS is enabled and invokes nvidia-smi whenever
+        # Makefile.conf specifies Makefile.nvcc; gpu_build.yml re-applies
+        # Config.pl -cuda=... immediately afterward, reusing InstallDir3D_cuda.
+        if [ -f Makefile.conf ] && grep -q "Makefile\.nvcc" Makefile.conf; then
+          rm -f Makefile.conf
+        fi
+        if [ -L util/AMREX/InstallDir ]; then
+          case "$(readlink util/AMREX/InstallDir)" in
             *_cuda*) rm -f util/AMREX/InstallDir ;;
           esac
         fi
