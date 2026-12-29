@@ -1532,7 +1532,7 @@ void Pic::post_process_param() {
     if (hasEFieldSolver_)
       Abort("Invalid command: #EFIELDSOLVER is only valid for implicit full "
             "PIC (#FIELDSOLVER implicit).");
-  } else if (fsolver.coefDiff > 0.0 && tc &&
+  } else if (fsolver.coefDiff > 0.0 && !momentFluidParam.use && tc &&
              tc->get_dt_mode() == TimeCtr::AdaptiveDtMode::Physics &&
              tc->get_cfl() > 0.0) {
     Print() << "  Warning: physics adaptive dt assumes ratioDivC2C == 0; "
