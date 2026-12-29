@@ -996,6 +996,9 @@ def _check_region_trigger(rows, text):
     text += f", {before[-1]} cells before and {after[0]} after a restart"
     if not (len(before) == 7 and before[-1] == after[0] != "0"):
         return False, text
+    # The reports between two checks show the blocks of the last one.
+    if not _trigger_reports(out)[:, 0].min() > 50:
+        return False, "A report between two checks has no triggers"
 
     # Another number of processes gives the same energies.
     n_proc = 1 if _n_proc() > 1 else 2
@@ -1017,6 +1020,7 @@ def _check_region_trigger(rows, text):
     for changes, message in (
         ({"nCellBlock": 32}, "grid box must be a multiple of nCellBlock"),
         ({"nHold": -1}, "must not be negative"),
+        ({"maxDrift": -0.3}, "must not be negative"),
         ({"useDynamicRegion": "F"}, "must contain some but not all cells"),
         ({"uyFlow": "0.1  uzFlow"}, "flow must be perpendicular to the current"),
     ):

@@ -618,6 +618,9 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
       if (dr.nBuffer < 0 || dr.nHold < 0)
         Abort(
             "Invalid #DYNAMICREGION: nBuffer and nHold must not be negative.");
+      if (dr.maxDrift < 0.0 || dr.maxAnisotropy < 0.0 || dr.maxTe < 0.0)
+        Abort("Invalid #DYNAMICREGION: maxDrift, maxAnisotropy and maxTe must "
+              "not be negative.");
     }
   } else if (command == "#COMOVING") {
     param.read_var("solveFieldInCoMov", solveFieldInCoMov);

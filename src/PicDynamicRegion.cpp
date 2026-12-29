@@ -589,5 +589,8 @@ void Pic::report_pic_region() {
                  "nBuffer in #DYNAMICREGION."
               << std::endl;
   }
-  r = RegionReport();
+  // The next report shows the same blocks if there is no check until then.
+  RegionReport next;
+  std::copy(r.nFired, r.nFired + 3, next.nFired);
+  r = next;
 }
