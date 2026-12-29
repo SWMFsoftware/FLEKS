@@ -55,7 +55,8 @@ With only six particles per cell and blocks of one cell, a threshold of 1.5 must
 because no pressure tensor has an anisotropy above the square root of 2. Next to a fluid,
 cells without any particles must not disturb the electric field. In
 a faster region with `dnCheck = 5` and `nHold = 10`, cells must enter in the steps 6 and 11
-and leave in step 11. A restart after step 5 must give the same. Bad input must stop the run.
+and leave in step 11. A restart after step 5 must give the same. A restart
+without the boxes must return all particles to the fluid. Bad input must stop the run.
 A rerun of `region3d` moves its region in all three directions
 and checks mass, energy and charge to 1e-9. The way of the electrons between two checks must
 not depend on the thickness of a direction with one cell.

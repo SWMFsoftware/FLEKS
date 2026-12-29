@@ -284,6 +284,7 @@ Five random seeds per case, against five runs of full PIC. The limits are those 
 - **Restart.** The warning about the buffer was missing from a restart until the next check. The speed of the electrons is now in the restart files.
 - **Cells without particles.** Next to the region they had a density near zero in the stencils of the fluid. The pressure of their neighbors then accelerated them without a limit, and the electric field exploded in one step. They now take the mean state of the cells around them. This needs few particles: runs with 6 per cell failed after 23 to 58 steps, and none with 16 or 100 did in 400 steps. With 6 per cell, such runs now stop later with the message that a cell at the edge has too few particles.
 - **Warning about the buffer in 3D.** It also counted a direction with one cell. If this cell is thin, the warning was wrong.
+- **Region that vanishes.** The code failed in a debug build. Divisions by zero in cells or parts without electrons now give the message about too few particles.
 
 **Not covered:** other problems than GEM. 3D reconnection on 6 processes has [its own plan and results](2026-12-27-3d-reconnection.md).
 

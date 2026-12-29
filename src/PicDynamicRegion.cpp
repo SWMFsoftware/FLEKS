@@ -416,7 +416,9 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
       }
     });
   }
-  ParallelDescriptor::ReduceRealSum(partSum.data(), partSum.size());
+  // The region can vanish.
+  if (nPart > 0)
+    ParallelDescriptor::ReduceRealSum(partSum.data(), partSum.size());
   ParallelDescriptor::ReduceRealSum(oldSum.data(), oldSum.size());
 
   // The error per cell stays, so the changes add up to zero and no species
@@ -425,8 +427,9 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
   for (int p = 0; p < nOldPart; ++p) {
     const Real* old = &oldSum[p * nOldSum];
     error[p] = old[iError] / old[iAllCell];
-    regionReport_.chargeError = std::max(
-        regionReport_.chargeError, std::abs(old[iError]) / old[iAbsCharge]);
+    if (old[iAbsCharge] > 0.0)
+      regionReport_.chargeError = std::max(
+          regionReport_.chargeError, std::abs(old[iError]) / old[iAbsCharge]);
   }
 
   // Factors of the weights at the edge of every part, and what they change:
@@ -439,8 +442,10 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
     const int iOld = region.old_part_of(p);
     if (oldSum[iOld * nOldSum + iLeaving] == 0.0)
       continue;
-    const Real f =
-        (sum[iCharge] - error[iOld] * sum[iCell]) / (qomElectron * sum[iMass]);
+    const Real mass = sum[iMass];
+    const Real f = mass > 0.0 ? (sum[iCharge] - error[iOld] * sum[iCell]) /
+                                    (qomElectron * mass)
+                              : 1.0;
     if (!(std::abs(f) < 0.5))
       Abort("#DYNAMICREGION: too few electrons in the PIC region next to the "
             "cells that leave it. Use more particles per cell.");
@@ -463,10 +468,14 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
       if (sign(cell) >= 0)
         return;
       ++nLeft;
+      if (!(m(cell, 0) > 0.0)) {
+        maxChange = 1.0;
+        return;
+      }
       const int p = region.old_part(cell);
       Real* share = &shares[p * nShare];
       const Real f = (need(cell) - error[p]) / (qomElectron * m(cell, 0));
-      maxChange = std::max(maxChange, m(cell, 0) > 0.0 ? std::abs(f) : 1e30);
+      maxChange = std::max(maxChange, std::abs(f));
       for (int c = 0; c < 3; ++c) {
         share[jMomentum + c] += f * m(cell, 1 + c);
         share[jEnergy] += f * 0.5 * m(cell, 4 + c);
@@ -505,7 +514,8 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
       kick[3 * p + c] = du;
       energy += du * (share[jFlow + c] + 0.5 * share[jMass] * du);
     }
-    heat[p] = 1.0 - energy / share[jThermal];
+    const Real thermal = share[jThermal];
+    heat[p] = thermal > 0.0 ? 1.0 - energy / thermal : 0.0;
     if (!(heat[p] > 0.5))
       Abort("#DYNAMICREGION: too little thermal energy in the cells that leave "
             "the PIC region. Use more particles per cell.");

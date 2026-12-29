@@ -105,6 +105,8 @@ DistributionMapping FleksDistributionMap::make_two_load_map(
   // share. A box belongs to the piece that contains its center.
   auto assign = [&](const std::vector<int>& boxes, auto&& load,
                     const std::vector<Real>& share) {
+    if (boxes.empty())
+      return;
     Real total = 0.0;
     for (int i : boxes)
       total += load(i);

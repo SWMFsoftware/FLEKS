@@ -967,6 +967,11 @@ def _check_region_schedule(text):
             read=lambda folder: shutil.copytree(_restart_out(folder), saved),
         )
         again, last = _rerun(changes, restart=saved)
+        _, empty = _rerun(
+            {**changes, "MaxIter": 20},
+            restart=saved,
+            edit=lambda deck: deck.replace("+low +high", "none"),
+        )
     finally:
         shutil.rmtree(saved, ignore_errors=True)
     found = [
@@ -982,7 +987,12 @@ def _check_region_schedule(text):
         for k in ("Ee", "Eb", "Epart0", "Epart1")
     )
     text += f", {change:.0e} after a restart"
-    return len(rows) == 13 and len(last) == 8 and change < 1e-10, text
+    if not (len(rows) == 13 and len(last) == 8 and change < 1e-10):
+        return False, text
+    # Without the shapes, all particles return to the fluid after 10 steps.
+    if not (empty[0]["nParticles"] > 0 and empty[-1]["nParticles"] == 0):
+        return False, f"{empty[-1]['nParticles']} particles in a region that vanishes"
+    return bool(_energy_change(empty) < 1e-10), text
 
 
 def _check_region_move(text):
