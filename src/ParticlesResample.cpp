@@ -1,6 +1,8 @@
 #include <cstdlib>
+#include <numeric>
 
 #include <AMReX_ParReduce.H>
+#include <AMReX_Scan.H>
 
 #include "GpuBackend.h"
 #include "InitialCondition.h"
@@ -38,6 +40,200 @@ bool validate_merged_weights(const AoSType& particles, const Vector<int>& idx_I,
 
 } // namespace
 
+// External-linkage namespace: CUDA 12.6 rejects AMREX_GPU_DEVICE lambdas
+// inside anonymous namespaces or static functions.
+namespace fleks_resample_detail {
+
+template <class ParticleType> struct ResampleBoxBatch {
+  amrex::Vector<amrex::IntVect> cells;
+  amrex::Vector<int> nPart;
+  amrex::Gpu::PinnedVector<int> hostIdx;
+  amrex::Gpu::PinnedVector<ParticleType> hostBuf;
+  amrex::Gpu::DeviceVector<int> idx;
+  amrex::Gpu::DeviceVector<ParticleType> devBuf;
+};
+
+template <class ParticleType, class TileType, class PredFn>
+bool gather_resample_box_gpu(
+    TileType& tile, const amrex::Box& box,
+    const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& plo,
+    const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& invDx, int iqp,
+    bool needMass, bool useAbsMass, bool needMaxQ, amrex::Real qomSign,
+    PredFn&& cellPredicate, ResampleBoxBatch<ParticleType>& batch) {
+  const int np = static_cast<int>(tile.numParticles());
+  const int nBins = static_cast<int>(box.numPts());
+  if (np == 0 || nBins <= 0)
+    return false;
+
+  ParticleType* const pData = tile.GetArrayOfStructs()().data();
+  const amrex::Dim3 lo = amrex::lbound(box);
+  const amrex::Dim3 len = amrex::length(box);
+
+  amrex::Gpu::DeviceVector<int> cellBin(np);
+  amrex::Gpu::DeviceVector<int> cellCount(nBins, 0);
+  amrex::Gpu::DeviceVector<amrex::Real> cellMass(needMass ? nBins : 0, 0.0);
+  amrex::Gpu::DeviceVector<amrex::Real> cellMaxQ(needMaxQ ? nBins : 0, 0.0);
+
+  int* const binPtr = cellBin.data();
+  int* const cntPtr = cellCount.data();
+  amrex::Real* const massPtr = needMass ? cellMass.data() : nullptr;
+  amrex::Real* const maxPtr = needMaxQ ? cellMaxQ.data() : nullptr;
+
+  // Pass 1: per-cell particle count and optional mass / max|q| histogram.
+  amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(int ip) {
+    if (pData[ip].id() < 0) {
+      binPtr[ip] = -1;
+      return;
+    }
+    int ijk[3] = { 0, 0, 0 };
+    const int loD[3] = { lo.x, lo.y, lo.z };
+    const int lenD[3] = { len.x, len.y, len.z };
+    for (int d = 0; d < AMREX_SPACEDIM; ++d) {
+      const int c = static_cast<int>(
+          amrex::Math::floor((pData[ip].pos(d) - plo[d]) * invDx[d]));
+      ijk[d] = amrex::min(amrex::max(c - loD[d], 0), lenD[d] - 1);
+    }
+    const int b = ijk[0] + len.x * (ijk[1] + len.y * ijk[2]);
+    binPtr[ip] = b;
+    amrex::Gpu::Atomic::AddNoRet(&cntPtr[b], 1);
+    if (needMass || needMaxQ) {
+      const amrex::Real q = pData[ip].rdata(iqp);
+      if (needMass) {
+        const amrex::Real m = useAbsMass ? amrex::Math::abs(q) : (qomSign * q);
+        amrex::Gpu::Atomic::AddNoRet(&massPtr[b], m);
+      }
+      if (needMaxQ) {
+        amrex::Gpu::Atomic::Max(&maxPtr[b], amrex::Math::abs(q));
+      }
+    }
+  });
+
+  // Pass 2: select cells that may need resampling.
+  amrex::Gpu::DeviceVector<int> selCount(nBins);
+  amrex::Gpu::DeviceVector<int> selOff(nBins);
+  int* const selCntPtr = selCount.data();
+  amrex::ParallelFor(nBins, [=] AMREX_GPU_DEVICE(int b) {
+    const int cnt = cntPtr[b];
+    if (cnt <= 0) {
+      selCntPtr[b] = 0;
+      return;
+    }
+    const amrex::IntVect cell(AMREX_D_DECL(lo.x + b % len.x,
+                                           lo.y + (b / len.x) % len.y,
+                                           lo.z + b / (len.x * len.y)));
+    const amrex::Real totM = needMass ? massPtr[b] : amrex::Real(0);
+    const amrex::Real maxQ = needMaxQ ? maxPtr[b] : amrex::Real(0);
+    selCntPtr[b] = cellPredicate(cell, cnt, totM, maxQ) ? cnt : 0;
+  });
+
+  const int totalSelected =
+      amrex::Scan::ExclusiveSum(nBins, selCount.data(), selOff.data());
+  if (totalSelected == 0) {
+    sync_before_free();
+    return false;
+  }
+
+  // Pass 3: gather particles from selected cells into a compact buffer.
+  amrex::Gpu::DeviceVector<int> curPos(nBins, 0);
+  batch.idx.resize(totalSelected);
+  batch.hostIdx.resize(totalSelected);
+  batch.devBuf.resize(totalSelected);
+  batch.hostBuf.resize(totalSelected);
+  int* const curPtr = curPos.data();
+  const int* const offPtr = selOff.data();
+  int* const idxPtr = batch.idx.data();
+  ParticleType* const bufPtr = batch.devBuf.data();
+
+  amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(int ip) {
+    const int b = binPtr[ip];
+    if (b >= 0 && selCntPtr[b] > 0) {
+      const int pos = offPtr[b] + amrex::Gpu::Atomic::Add(&curPtr[b], 1);
+      idxPtr[pos] = ip;
+      bufPtr[pos] = pData[ip];
+    }
+  });
+
+  amrex::Gpu::PinnedVector<int> hostSelCount(nBins);
+  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, selCount.begin(),
+                        selCount.end(), hostSelCount.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, batch.idx.begin(),
+                        batch.idx.end(), batch.hostIdx.begin());
+  amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, batch.devBuf.begin(),
+                        batch.devBuf.end(), batch.hostBuf.begin());
+  amrex::Gpu::streamSynchronize();
+
+  batch.cells.clear();
+  batch.nPart.clear();
+  std::vector<int> order;
+  std::vector<int> tmpIdx;
+  std::vector<ParticleType> tmpBuf;
+  int offset = 0;
+  for (int b = 0; b < nBins; ++b) {
+    const int nCellPart = hostSelCount[b];
+    if (nCellPart <= 0)
+      continue;
+    if (nCellPart > 1) {
+      // Restore source tile index order within each cell so sort ties do not
+      // depend on GPU atomic arrival order.
+      order.resize(nCellPart);
+      std::iota(order.begin(), order.end(), 0);
+      const int* const cellIdxPtr = batch.hostIdx.data() + offset;
+      std::sort(order.begin(), order.end(), [cellIdxPtr](int a, int bIdx) {
+        return cellIdxPtr[a] < cellIdxPtr[bIdx];
+      });
+      tmpIdx.resize(nCellPart);
+      tmpBuf.resize(nCellPart);
+      ParticleType* const cellBufPtr = batch.hostBuf.data() + offset;
+      for (int i = 0; i < nCellPart; ++i) {
+        tmpIdx[i] = cellIdxPtr[order[i]];
+        tmpBuf[i] = cellBufPtr[order[i]];
+      }
+      std::copy(tmpIdx.begin(), tmpIdx.end(), batch.hostIdx.data() + offset);
+      std::copy(tmpBuf.begin(), tmpBuf.end(), cellBufPtr);
+    }
+    const amrex::IntVect cell(AMREX_D_DECL(lo.x + b % len.x,
+                                           lo.y + (b / len.x) % len.y,
+                                           lo.z + b / (len.x * len.y)));
+    batch.cells.push_back(cell);
+    batch.nPart.push_back(nCellPart);
+    offset += nCellPart;
+  }
+  return !batch.cells.empty();
+}
+
+template <class ParticleType, class TileType>
+void scatter_resample_box_gpu(TileType& tile,
+                              ResampleBoxBatch<ParticleType>& batch,
+                              const amrex::Vector<ParticleType>& newParticles) {
+  const int n = static_cast<int>(batch.idx.size());
+  if (n > 0) {
+    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, batch.hostIdx.begin(),
+                          batch.hostIdx.end(), batch.idx.begin());
+    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, batch.hostBuf.begin(),
+                          batch.hostBuf.end(), batch.devBuf.begin());
+    ParticleType* const pData = tile.GetArrayOfStructs()().data();
+    const int* const idxPtr = batch.idx.data();
+    const ParticleType* const bufPtr = batch.devBuf.data();
+    amrex::ParallelFor(
+        n, [=] AMREX_GPU_DEVICE(int i) { pData[idxPtr[i]] = bufPtr[i]; });
+    amrex::Gpu::streamSynchronize();
+  }
+
+  if (!newParticles.empty()) {
+    const std::size_t oldN = tile.numParticles();
+    const std::size_t nAdd = newParticles.size();
+    amrex::Gpu::PinnedVector<ParticleType> hostNew(nAdd);
+    std::copy(newParticles.begin(), newParticles.end(), hostNew.begin());
+    tile.resize(oldN + nAdd);
+    amrex::Gpu::copyAsync(amrex::Gpu::hostToDevice, hostNew.begin(),
+                          hostNew.end(),
+                          tile.GetArrayOfStructs().begin() + oldN);
+    amrex::Gpu::streamSynchronize();
+  }
+}
+
+} // namespace fleks_resample_detail
+
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
                                                       bool seperateVelocity,
@@ -48,83 +244,77 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
     return;
 
   IntVect iv = { AMREX_D_DECL(1, 1, 1) };
-  if (!(do_tiling && tile_size == iv))
+  if (useCellTiles && !(do_tiling && tile_size == iv))
     return;
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
-    const auto items = collect_cell_tiles(*this, iLev);
-    const int nTiles = static_cast<int>(items.size());
-    if (nTiles == 0)
-      continue;
-
     const amrex::Real vacuumMass = vacuum * dx[iLev].product();
+    const bool isNeutral = is_neutral();
+    const Real nominalTarget =
+        std::max<Real>(1.0, product(nPartPerCell) * std::pow(pLevRatio, iLev));
     const auto tppcFab = useTargetPPC ? &target_PPC(iLev) : nullptr;
-    Vector<Vector<ParticleType> > tileNewParticles(nTiles);
+    const Real cellDx = Geom(iLev).CellSize()[ix_];
+    const Real cellDy = Geom(iLev).CellSize()[iy_];
+    const Real cellDz = nDim > 2 ? Geom(iLev).CellSize()[iz_] : 0.0;
+    const Real maxNPPC = static_cast<Real>(std::max(1, nPartPerCell.max()));
 
-    parallel_for_cell_tiles(items, [&](const auto& item, int ord) {
-      AoS& particles = item.ptile->GetArrayOfStructs();
-      if (particles.empty())
+    auto processCell = [&](const IntVect& cell, ParticleType* particles,
+                           int nPart, const Array4<int const>& tppc,
+                           Vector<ParticleType>& newparticles) {
+      if (nPart == 0)
         return;
 
       Real totalMass = 0;
-      for (const auto& p : particles) {
-        totalMass += fabs(p.rdata(iqp_));
+      for (int ip = 0; ip < nPart; ++ip) {
+        totalMass += fabs(particles[ip].rdata(iqp_));
       }
-      if (!is_neutral() && vacuumMass > 0.0 && totalMass < vacuumMass)
+      if (!isNeutral && vacuumMass > 0.0 && totalMass < vacuumMass)
         return;
 
       Real avg = 0;
       Real dl = 0;
       if (useTargetPPC) {
-        const auto tppc = (*tppcFab)[item.grid].const_array();
-        const IntVect ibx = item.cell;
-        int target = tppc(ibx);
+        const int target = tppc(cell);
         if (target <= 0)
           return;
         avg = totalMass / target;
         // Pre-splitting spreads the fragments over the cell; with #CONSTANTPPV
         // they stay close (a large shift can leave the domain).
         dl = (isPPVconstant && !isFake2D)
-                 ? 0.1 * Geom(iLev).CellSize()[ix_] /
+                 ? 0.1 * cellDx /
                        std::max(1.0, std::cbrt(static_cast<Real>(target)))
-                 : 4.0 * Geom(iLev).CellSize()[ix_] /
-                       sqrt(static_cast<Real>(target));
+                 : 4.0 * cellDx / sqrt(static_cast<Real>(target));
       } else {
-        if (is_neutral()) {
+        if (isNeutral) {
           // Neutral populations (OH-PT) manage light source weights via
           // #ADAPTIVESOURCEPPC / #MERGELIGHT and reference the actual cell
           // average across the full resampling band.
-          avg = totalMass / particles.size();
+          avg = totalMass / nPart;
         } else {
           // For charged species without #CONSTANTPPV or #PRESPLITTING, cap
           // the reference count at the level's nominal target PPC so light
           // source/emission particles accumulating above the nominal count
           // cannot drag down the reference weight and trigger a splitting
-          // cascade on ordinary particles. When particles.size() <=
-          // nominalTarget, this reduces to the cell average so underpopulated
-          // cells are not spuriously split.
-          const Real nominalTarget = std::max<Real>(
-              1.0, product(nPartPerCell) * std::pow(pLevRatio, iLev));
-          const Real nRef =
-              std::min(static_cast<Real>(particles.size()), nominalTarget);
+          // cascade on ordinary particles. When nPart <= nominalTarget, this
+          // reduces to the cell average so underpopulated cells are not
+          // spuriously split.
+          const Real nRef = std::min(static_cast<Real>(nPart), nominalTarget);
           avg = totalMass / nRef;
         }
-        dl = 0.1 * Geom(iLev).CellSize()[ix_] / nPartPerCell.max();
+        dl = 0.1 * cellDx / maxNPPC;
       }
 
-      Real maxWeight = avg * maxRatio;
-
-      Vector<ParticleType>& newparticles = tileNewParticles[ord];
+      const Real maxWeight = avg * maxRatio;
 
       // Sort the particles first to make sure the results
       // are the same for different number of processors
-      std::sort(particles.begin(), particles.end(), compare_two_parts);
+      std::sort(particles, particles + nPart, compare_two_parts);
 
       if (seperateVelocity) {
         RandNum localRng;
-        localRng.set_seed(calc_random_seed(iLev, item.cell, IntVect(444)));
+        localRng.set_seed(calc_random_seed(iLev, cell, IntVect(444)));
         Vector<ParticleType*> pold;
-        for (size_t ip = 0; ip < particles.size(); ip++) {
+        for (int ip = 0; ip < nPart; ip++) {
           Real qp1 = particles[ip].rdata(iqp_);
           if (fabs(qp1) < maxWeight)
             continue;
@@ -132,29 +322,26 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
         }
         split_particles_by_velocity(pold, newparticles, &localRng, false);
       } else {
-        const Real xMin = Geom(iLev).LoEdge(item.cell[ix_], ix_) +
-                          Geom(iLev).CellSize()[ix_] * 1e-10,
-                   xMax = Geom(iLev).HiEdge(item.cell[ix_], ix_) -
-                          Geom(iLev).CellSize()[ix_] * 1e-10;
+        const Real xMin = Geom(iLev).LoEdge(cell[ix_], ix_) + cellDx * 1e-10,
+                   xMax = Geom(iLev).HiEdge(cell[ix_], ix_) - cellDx * 1e-10;
 
-        const Real yMin = Geom(iLev).LoEdge(item.cell[iy_], iy_) +
-                          Geom(iLev).CellSize()[iy_] * 1e-10,
-                   yMax = Geom(iLev).HiEdge(item.cell[iy_], iy_) -
-                          Geom(iLev).CellSize()[iy_] * 1e-10;
+        const Real yMin = Geom(iLev).LoEdge(cell[iy_], iy_) + cellDy * 1e-10,
+                   yMax = Geom(iLev).HiEdge(cell[iy_], iy_) - cellDy * 1e-10;
 
-        const Real zMin = nDim > 2 ? Geom(iLev).LoEdge(item.cell[iz_], iz_) +
-                                         Geom(iLev).CellSize()[iz_] * 1e-10
+        const Real zMin = nDim > 2 ? Geom(iLev).LoEdge(cell[iz_], iz_) +
+                                         cellDz * 1e-10
                                    : 0.0,
-                   zMax = nDim > 2 ? Geom(iLev).HiEdge(item.cell[iz_], iz_) -
-                                         Geom(iLev).CellSize()[iz_] * 1e-10
+                   zMax = nDim > 2 ? Geom(iLev).HiEdge(cell[iz_], iz_) -
+                                         cellDz * 1e-10
                                    : 0.0;
 
         RandNum localRng;
-        if (is_neutral()) {
-          localRng.set_seed(calc_random_seed(iLev, item.cell, IntVect(999)));
+        if (isNeutral) {
+          localRng.set_seed(calc_random_seed(iLev, cell, IntVect(999)));
         }
 
-        for (auto& p : particles) {
+        for (int ip = 0; ip < nPart; ++ip) {
+          auto& p = particles[ip];
           Real qp1 = p.rdata(iqp_);
           if (fabs(qp1) < maxWeight)
             continue;
@@ -167,10 +354,10 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           Real yp1 = p.pos(iy_);
           Real zp1 = nDim > 2 ? p.pos(iz_) : 0.0;
 
-          int nNew = is_neutral() ? 7 : 1;
+          int nNew = isNeutral ? 7 : 1;
           p.rdata(iqp_) = qp1 / (nNew + 1.0);
 
-          if (!is_neutral()) {
+          if (!isNeutral) {
             const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
             Real coef = (u2 < 1e-13) ? 0.0 : dl / sqrt(u2);
             const Real dpx = coef * up1;
@@ -231,15 +418,81 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           }
         }
       }
-    });
+    };
 
-    for (int ord = 0; ord < nTiles; ++ord) {
-      if (tileNewParticles[ord].empty())
+    if constexpr (useCellTiles) {
+      const auto items = collect_cell_tiles(*this, iLev);
+      const int nTiles = static_cast<int>(items.size());
+      if (nTiles == 0)
         continue;
-      auto& pTile = *items[ord].ptile;
-      for (auto& p : tileNewParticles[ord]) {
-        set_ids(p);
-        pTile.push_back(p);
+
+      Vector<Vector<ParticleType> > tileNewParticles(nTiles);
+      parallel_for_cell_tiles(items, [&](const auto& item, int ord) {
+        AoS& particles = item.ptile->GetArrayOfStructs();
+        if (particles.empty())
+          return;
+        const Array4<int const> tppc = useTargetPPC
+                                           ? (*tppcFab)[item.grid].const_array()
+                                           : Array4<int const>();
+        processCell(item.cell, particles().data(),
+                    static_cast<int>(particles.size()), tppc,
+                    tileNewParticles[ord]);
+      });
+
+      for (int ord = 0; ord < nTiles; ++ord) {
+        if (tileNewParticles[ord].empty())
+          continue;
+        auto& pTile = *items[ord].ptile;
+        for (auto& p : tileNewParticles[ord]) {
+          set_ids(p);
+          pTile.push_back(p);
+        }
+      }
+    } else {
+      const auto plo = Geom(iLev).ProbLoArray();
+      const auto invDx = Geom(iLev).InvCellSizeArray();
+      for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
+        auto& tile = get_particle_tile(iLev, pti);
+        const Array4<int const> tppcDev =
+            useTargetPPC ? tppcFab->const_array(pti) : Array4<int const>();
+        auto pred = [=] AMREX_GPU_DEVICE(const IntVect& cell, int count,
+                                         Real totalMass, Real maxQ) -> bool {
+          if (!isNeutral && vacuumMass > 0.0 &&
+              totalMass * Real(1.0 + 1e-9) < vacuumMass)
+            return false;
+          Real nRef = static_cast<Real>(count);
+          if (useTargetPPC) {
+            const int target = tppcDev(cell);
+            if (target <= 0)
+              return false;
+            nRef = static_cast<Real>(target);
+          } else if (!isNeutral) {
+            nRef = amrex::min(nRef, nominalTarget);
+          }
+          return maxQ * nRef * Real(1.0 + 1e-9) >= totalMass * maxRatio;
+        };
+
+        fleks_resample_detail::ResampleBoxBatch<ParticleType> batch;
+        if (!fleks_resample_detail::gather_resample_box_gpu(
+                tile, pti.validbox(), plo, invDx, iqp_, /*needMass=*/true,
+                /*useAbsMass=*/true, /*needMaxQ=*/true, qomSign, pred, batch))
+          continue;
+
+        HostFabCache tppcCache;
+        const Array4<int const> tppcHost =
+            useTargetPPC ? tppcCache.array(*tppcFab, pti) : Array4<int const>();
+        Vector<ParticleType> newParticles;
+        int start = 0;
+        for (Long i = 0; i < batch.cells.size(); ++i) {
+          processCell(batch.cells[i], batch.hostBuf.data() + start,
+                      batch.nPart[i], tppcHost, newParticles);
+          start += batch.nPart[i];
+        }
+        for (auto& p : newParticles) {
+          set_ids(p);
+        }
+        fleks_resample_detail::scatter_resample_box_gpu(tile, batch,
+                                                        newParticles);
       }
     }
   }
@@ -460,15 +713,10 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
   const int nInitial = product(nPartPerCell);
 
   IntVect iv = { AMREX_D_DECL(1, 1, 1) };
-  if (!(do_tiling && tile_size == iv))
+  if (useCellTiles && !(do_tiling && tile_size == iv))
     return;
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
-    const auto items = collect_cell_tiles(*this, iLev);
-    const int nTiles = static_cast<int>(items.size());
-    if (nTiles == 0)
-      continue;
-
     const Real vol = dx[iLev].product();
     const Real vacuumMass = vacuum * vol;
     const bool useTargetForPreSplit =
@@ -482,19 +730,30 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
          (!usePreSplitting && isPPVconstant && isTargetPPCDefined && !isFake2D))
             ? &target_PPC(iLev)
             : nullptr;
+    const bool useTppcFab = (tppcFab != nullptr);
+    const bool useStatusFab = (statusFab != nullptr);
+    const int refMax = useStatusFab ? get_ref_ratio(iLev).max() : 1;
+    const Real refFactor = useStatusFab ? std::pow(refMax, nDim) : 1.0;
+    const Real levFactor = std::pow(pLevRatio, iLev);
+    const bool isNeutral = is_neutral();
+    const Real cellDx = Geom(iLev).CellSize()[ix_];
+    const Real cellDy = Geom(iLev).CellSize()[iy_];
+    const Real cellDz = nDim > 2 ? Geom(iLev).CellSize()[iz_] : 0.0;
+    const Real maxNPPC = static_cast<Real>(std::max(1, nPartPerCell.max()));
+    const Real baseDl = 0.1 * cellDx / maxNPPC;
 
-    Vector<Vector<ParticleType> > tileNewParticles(nTiles);
-
-    parallel_for_cell_tiles(items, [&](const auto& item, int ord) {
-      Real dl = 0.1 * Geom(iLev).CellSize()[ix_] / (nPartPerCell.max());
+    auto processCell = [&](const IntVect& cell, ParticleType* particles,
+                           int nPart, const Array4<int const>& tppc,
+                           const Array4<int const>& status,
+                           Vector<ParticleType>& newparticles) {
+      Real dl = baseDl;
       int nLowerLimit = 0;
       int nGoal = 0;
 
-      if (tppcFab != nullptr) {
+      if (useTppcFab) {
         // Both #PRESPLITTING (2-cell collar via target_PPC) and #CONSTANTPPV
         // use the per-cell target count from target_PPC(iLev).
-        const auto tppc = (*tppcFab)[item.grid].const_array();
-        const int target = tppc(item.cell);
+        const int target = tppc(cell);
         nLowerLimit = target * limit;
         nGoal = target;
         if (useTargetForPreSplit) {
@@ -502,31 +761,23 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
             dl = dl / get_ref_ratio(iLev).max();
           }
         } else {
-          dl = 0.1 * Geom(iLev).CellSize()[ix_] /
+          dl = 0.1 * cellDx /
                std::max(1.0, std::cbrt(static_cast<Real>(target)));
         }
       } else if (usePreSplitting) {
         nLowerLimit = nInitial * limit;
         nGoal = nInitial;
-        if (doPreSplitting) {
-          const Array4<int const>& status =
-              (*statusFab)[item.grid].const_array();
-          if (bit::is_refined_neighbour(status(item.cell))) {
-            const int refMax = get_ref_ratio(iLev).max();
-            const Real refFactor = pow(refMax, nDim);
-            nLowerLimit = nLowerLimit * refFactor;
-            nGoal = nGoal * refFactor;
-            dl = dl / refMax;
-          }
+        if (useStatusFab && bit::is_refined_neighbour(status(cell))) {
+          nLowerLimit = nLowerLimit * refFactor;
+          nGoal = nGoal * refFactor;
+          dl = dl / refMax;
         }
       } else {
-        nLowerLimit = nInitial * limit * pow(pLevRatio, iLev);
+        nLowerLimit = nInitial * limit * levFactor;
         nGoal = nLowerLimit > nInitial ? nLowerLimit : nInitial;
       }
 
-      AoS& particles = item.ptile->GetArrayOfStructs();
-
-      const int nPartOrig = particles.size();
+      const int nPartOrig = nPart;
       if (nPartOrig > nLowerLimit || nPartOrig == 0)
         return;
 
@@ -536,22 +787,20 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
         return;
 
       Real totalMass = 0;
-      for (auto& p : particles) {
+      for (int ip = 0; ip < nPartOrig; ++ip) {
         // Both totalMass and vacuumMass represent normalized species number
         // times cell volume (n * vol).
-        totalMass += qomSign * p.rdata(iqp_);
+        totalMass += qomSign * particles[ip].rdata(iqp_);
       }
       if (vacuumMass > 0.0 && totalMass < vacuumMass)
         return;
 
-      Vector<ParticleType>& newparticles = tileNewParticles[ord];
-
       // Sort the particles by the location first to make sure the results
       // are the same for different number of processors
-      std::sort(particles.begin(), particles.end(), compare_two_parts);
+      std::sort(particles, particles + nPartOrig, compare_two_parts);
 
       // Sort the particles by the weight in descending order.
-      std::sort(particles.begin(), particles.end(),
+      std::sort(particles, particles + nPartOrig,
                 [](const ParticleType& pl, const ParticleType& pr) {
                   const Real ql = fabs(pl.rdata(iqp_));
                   const Real qr = fabs(pr.rdata(iqp_));
@@ -566,26 +815,22 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
                   return false;
                 });
 
-      const Real xMin = Geom(iLev).LoEdge(item.cell[ix_], ix_) +
-                        Geom(iLev).CellSize()[ix_] * 1e-10,
-                 xMax = Geom(iLev).HiEdge(item.cell[ix_], ix_) -
-                        Geom(iLev).CellSize()[ix_] * 1e-10;
+      const Real xMin = Geom(iLev).LoEdge(cell[ix_], ix_) + cellDx * 1e-10,
+                 xMax = Geom(iLev).HiEdge(cell[ix_], ix_) - cellDx * 1e-10;
 
-      const Real yMin = Geom(iLev).LoEdge(item.cell[iy_], iy_) +
-                        Geom(iLev).CellSize()[iy_] * 1e-10,
-                 yMax = Geom(iLev).HiEdge(item.cell[iy_], iy_) -
-                        Geom(iLev).CellSize()[iy_] * 1e-10;
+      const Real yMin = Geom(iLev).LoEdge(cell[iy_], iy_) + cellDy * 1e-10,
+                 yMax = Geom(iLev).HiEdge(cell[iy_], iy_) - cellDy * 1e-10;
 
-      const Real zMin = nDim > 2 ? Geom(iLev).LoEdge(item.cell[iz_], iz_) +
-                                       Geom(iLev).CellSize()[iz_] * 1e-10
-                                 : 0.0,
-                 zMax = nDim > 2 ? Geom(iLev).HiEdge(item.cell[iz_], iz_) -
-                                       Geom(iLev).CellSize()[iz_] * 1e-10
-                                 : 0.0;
+      const Real zMin = nDim > 2
+                            ? Geom(iLev).LoEdge(cell[iz_], iz_) + cellDz * 1e-10
+                            : 0.0,
+                 zMax = nDim > 2
+                            ? Geom(iLev).HiEdge(cell[iz_], iz_) - cellDz * 1e-10
+                            : 0.0;
 
       RandNum localRng;
-      if (is_neutral() || seperateVelocity) {
-        localRng.set_seed(calc_random_seed(iLev, item.cell, IntVect(888)));
+      if (isNeutral || seperateVelocity) {
+        localRng.set_seed(calc_random_seed(iLev, cell, IntVect(888)));
       }
 
       if (seperateVelocity) {
@@ -617,11 +862,11 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
           Real yp2 = yp1 + dpy;
           Real zp2 = zp1 + dpz;
 
-          int nNew = is_neutral() ? 7 : 1;
+          int nNew = isNeutral ? 7 : 1;
           p.rdata(iqp_) = qp1 / (nNew + 1.0);
 
           for (int iNew = 0; iNew < nNew; iNew++) {
-            if (is_neutral()) {
+            if (isNeutral) {
               xp2 = xp1 + (xMax - xMin) * (localRng() - 0.5);
               yp2 = yp1 + (yMax - yMin) * (localRng() - 0.5);
               zp2 = zp1 + (zMax - zMin) * (localRng() - 0.5);
@@ -662,15 +907,97 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
           }
         }
       }
-    });
+    };
 
-    for (int ord = 0; ord < nTiles; ++ord) {
-      if (tileNewParticles[ord].empty())
+    if constexpr (useCellTiles) {
+      const auto items = collect_cell_tiles(*this, iLev);
+      const int nTiles = static_cast<int>(items.size());
+      if (nTiles == 0)
         continue;
-      auto& pTile = *items[ord].ptile;
-      for (auto& p : tileNewParticles[ord]) {
-        set_ids(p);
-        pTile.push_back(p);
+
+      Vector<Vector<ParticleType> > tileNewParticles(nTiles);
+      parallel_for_cell_tiles(items, [&](const auto& item, int ord) {
+        AoS& particles = item.ptile->GetArrayOfStructs();
+        const Array4<int const> tppc = useTppcFab
+                                           ? (*tppcFab)[item.grid].const_array()
+                                           : Array4<int const>();
+        const Array4<int const> status =
+            useStatusFab ? (*statusFab)[item.grid].const_array()
+                         : Array4<int const>();
+        processCell(item.cell, particles().data(),
+                    static_cast<int>(particles.size()), tppc, status,
+                    tileNewParticles[ord]);
+      });
+
+      for (int ord = 0; ord < nTiles; ++ord) {
+        if (tileNewParticles[ord].empty())
+          continue;
+        auto& pTile = *items[ord].ptile;
+        for (auto& p : tileNewParticles[ord]) {
+          set_ids(p);
+          pTile.push_back(p);
+        }
+      }
+    } else {
+      const auto plo = Geom(iLev).ProbLoArray();
+      const auto invDx = Geom(iLev).InvCellSizeArray();
+      const bool needMass = (vacuumMass > 0.0);
+      for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
+        auto& tile = get_particle_tile(iLev, pti);
+        const Array4<int const> tppcDev =
+            useTppcFab ? tppcFab->const_array(pti) : Array4<int const>();
+        const Array4<int const> statusDev =
+            useStatusFab ? statusFab->const_array(pti) : Array4<int const>();
+        auto pred = [=] AMREX_GPU_DEVICE(const IntVect& cell, int count,
+                                         Real totalMass, Real) -> bool {
+          int nLow = 0;
+          int nGoal = 0;
+          if (useTppcFab) {
+            const int target = tppcDev(cell);
+            nLow = static_cast<int>(target * limit);
+            nGoal = target;
+          } else if (usePreSplitting) {
+            nLow = static_cast<int>(nInitial * limit);
+            nGoal = nInitial;
+            if (useStatusFab && bit::is_refined_neighbour(statusDev(cell))) {
+              nLow = static_cast<int>(nLow * refFactor);
+              nGoal = static_cast<int>(nGoal * refFactor);
+            }
+          } else {
+            nLow = static_cast<int>(nInitial * limit * levFactor);
+            nGoal = nLow > nInitial ? nLow : nInitial;
+          }
+          if (count <= 0 || count > nLow || count >= nGoal)
+            return false;
+          if (needMass && totalMass * Real(1.0 + 1e-9) < vacuumMass)
+            return false;
+          return true;
+        };
+
+        fleks_resample_detail::ResampleBoxBatch<ParticleType> batch;
+        if (!fleks_resample_detail::gather_resample_box_gpu(
+                tile, pti.validbox(), plo, invDx, iqp_, needMass,
+                /*useAbsMass=*/false, /*needMaxQ=*/false, qomSign, pred, batch))
+          continue;
+
+        HostFabCache fabCache;
+        const Array4<int const> tppcHost =
+            useTppcFab ? fabCache.array(*tppcFab, pti) : Array4<int const>();
+        const Array4<int const> statusHost =
+            useStatusFab ? fabCache.array(*statusFab, pti)
+                         : Array4<int const>();
+        Vector<ParticleType> newParticles;
+        int start = 0;
+        for (Long i = 0; i < batch.cells.size(); ++i) {
+          processCell(batch.cells[i], batch.hostBuf.data() + start,
+                      batch.nPart[i], tppcHost, statusHost, newParticles);
+          start += batch.nPart[i];
+        }
+        for (auto& p : newParticles) {
+          set_ids(p);
+        }
+        fleks_resample_detail::scatter_resample_box_gpu(tile, batch,
+                                                        newParticles);
       }
     }
   }
@@ -680,7 +1007,7 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
 
 template <int NStructReal, int NStructInt>
 bool Particles<NStructReal, NStructInt>::merge_particles_accurate(
-    int iLev, AoS& particles, Vector<int>& partIdx, Vector<int>& idx_I,
+    int iLev, ParticleType* particles, Vector<int>& partIdx, Vector<int>& idx_I,
     int nPartCombine, int nPartNew, Vector<Real>& x, Real velNorm) {
   timing_func("Pts::merge_particles_accurate");
 
@@ -867,7 +1194,7 @@ bool Particles<NStructReal, NStructInt>::merge_particles_accurate(
 
 template <int NStructReal, int NStructInt>
 bool Particles<NStructReal, NStructInt>::merge_particles_fast(
-    int iLev, AoS& particles, Vector<int>& partIdx, Vector<int>& idx_I,
+    int iLev, ParticleType* particles, Vector<int>& partIdx, Vector<int>& idx_I,
     int nPartCombine, int nPartNew, Vector<Real>& x, long seed) {
   timing_func("Pts::merge_particles_fast");
 
@@ -1006,29 +1333,30 @@ template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
   timing_func("Pts::merge");
   IntVect iv = { AMREX_D_DECL(1, 1, 1) };
-  if (!(do_tiling && tile_size == iv))
+  if (useCellTiles && !(do_tiling && tile_size == iv))
     return;
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     const auto* tppcFab = useTargetPPC ? &target_PPC(iLev) : nullptr;
+    const int nPartGoalLev =
+        static_cast<int>(product(nPartPerCell) * limit * pow(pLevRatio, iLev));
 
-    parallel_for_cell_tiles(*this, iLev, [&](const auto& item, int) {
+    auto processCell = [&](const IntVect& cell, ParticleType* particles,
+                           int nPart, const Array4<int const>& tppc) {
       int nPartGoal = 0;
-      if (tppcFab != nullptr) {
-        const auto tppc = (*tppcFab)[item.grid].const_array();
-        int target = tppc(item.cell);
+      if (useTargetPPC) {
+        int target = tppc(cell);
         nPartGoal = target * limit;
       } else {
-        nPartGoal = product(nPartPerCell) * limit * pow(pLevRatio, iLev);
+        nPartGoal = nPartGoalLev;
       }
 
       // It is assumed the tile size is 1x1x1.
-      long seed = calc_random_seed(iLev, item.cell, IntVect(777));
+      long seed = calc_random_seed(iLev, cell, IntVect(777));
       RandNum localRng;
       localRng.set_seed(seed);
 
-      AoS& particles = item.ptile->GetArrayOfStructs();
-      const int nPartOrig = particles.size();
+      const int nPartOrig = nPart;
 
       if (nPartOrig <= nPartGoal || nPartOrig == 0)
         return;
@@ -1050,7 +1378,7 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
 
       // Sort the particles by the location first to make sure the results
       // are the same for different number of processors
-      std::sort(particles.begin(), particles.end(), compare_two_parts);
+      std::sort(particles, particles + nPartOrig, compare_two_parts);
 
       // One particle may belong to more than one velocity bins, but it can be
       // only merged at most once.
@@ -1218,7 +1546,51 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
               merged[idx_I[ip]] = true;
             }
           }
-    });
+    };
+
+    if constexpr (useCellTiles) {
+      parallel_for_cell_tiles(*this, iLev, [&](const auto& item, int) {
+        AoS& particles = item.ptile->GetArrayOfStructs();
+        const Array4<int const> tppc = useTargetPPC
+                                           ? (*tppcFab)[item.grid].const_array()
+                                           : Array4<int const>();
+        processCell(item.cell, particles().data(),
+                    static_cast<int>(particles.size()), tppc);
+      });
+    } else {
+      const auto plo = Geom(iLev).ProbLoArray();
+      const auto invDx = Geom(iLev).InvCellSizeArray();
+      for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
+        auto& tile = get_particle_tile(iLev, pti);
+        const Array4<int const> tppcDev =
+            useTargetPPC ? tppcFab->const_array(pti) : Array4<int const>();
+        auto pred = [=] AMREX_GPU_DEVICE(const IntVect& cell, int count, Real,
+                                         Real) -> bool {
+          const int nGoal = useTargetPPC
+                                ? static_cast<int>(tppcDev(cell) * limit)
+                                : nPartGoalLev;
+          return count > nGoal && count > 0;
+        };
+
+        fleks_resample_detail::ResampleBoxBatch<ParticleType> batch;
+        if (!fleks_resample_detail::gather_resample_box_gpu(
+                tile, pti.validbox(), plo, invDx, iqp_, /*needMass=*/false,
+                /*useAbsMass=*/false, /*needMaxQ=*/false, qomSign, pred, batch))
+          continue;
+
+        HostFabCache tppcCache;
+        const Array4<int const> tppcHost =
+            useTargetPPC ? tppcCache.array(*tppcFab, pti) : Array4<int const>();
+        int start = 0;
+        for (Long i = 0; i < batch.cells.size(); ++i) {
+          processCell(batch.cells[i], batch.hostBuf.data() + start,
+                      batch.nPart[i], tppcHost);
+          start += batch.nPart[i];
+        }
+        Vector<ParticleType> emptyNew;
+        fleks_resample_detail::scatter_resample_box_gpu(tile, batch, emptyNew);
+      }
+    }
   }
 }
 
@@ -1234,10 +1606,10 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
   template bool T::split_by_seperate_velocity(                                 \
       T::ParticleType&, T::ParticleType&, T::ParticleType&, T::ParticleType&,  \
       RandNum*, bool);                                                         \
-  template bool T::merge_particles_accurate(int, T::AoS&, Vector<int>&,        \
-                                            Vector<int>&, int, int,            \
-                                            Vector<Real>&, Real);              \
-  template bool T::merge_particles_fast(int, T::AoS&, Vector<int>&,            \
+  template bool T::merge_particles_accurate(int, T::ParticleType*,             \
+                                            Vector<int>&, Vector<int>&, int,   \
+                                            int, Vector<Real>&, Real);         \
+  template bool T::merge_particles_fast(int, T::ParticleType*, Vector<int>&,   \
                                         Vector<int>&, int, int, Vector<Real>&, \
                                         long);
 

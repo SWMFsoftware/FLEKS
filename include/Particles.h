@@ -2020,13 +2020,13 @@ public:
   // per-particle hooks) can call this.
   void add_velocity_perturbation(amrex::Real ampY, amrex::Real ampZ,
                                  amrex::Real kx);
-  bool merge_particles_fast(int iLev, AoS& particles,
+  bool merge_particles_fast(int iLev, ParticleType* particles,
                             amrex::Vector<int>& partIdx,
                             amrex::Vector<int>& idx_I, int nPartCombine,
                             int nPartNew, amrex::Vector<amrex::Real>& x,
                             long seed);
 
-  bool merge_particles_accurate(int iLev, AoS& particles,
+  bool merge_particles_accurate(int iLev, ParticleType* particles,
                                 amrex::Vector<int>& partIdx,
                                 amrex::Vector<int>& idx_I, int nPartCombine,
                                 int nPartNew, amrex::Vector<amrex::Real>& x,
