@@ -464,7 +464,30 @@ def validate_plot(test_name=None):
             f"ni=[{np.min(ni_t):.3f}, {np.max(ni_t):.3f}], max|ni-ne|={dn_t:.3f}"
         )
 
+    fine_inflow = (np.abs(y) < 0.85) & (x >= 0.25) & (x < 1.0)
+    if not np.any(fine_inflow):
+        return False, "No points in L1 fine_inflow region [0.25, 1.0)"
+    min_ppc0 = float(np.min(ppc0[fine_inflow]))
+    min_ppc1 = float(np.min(ppc1[fine_inflow]))
+    std_ne = float(np.std(ne[fine_inflow]))
+    std_ni = float(np.std(ni[fine_inflow]))
+    logger.debug(
+        "  L1 fine_inflow [0.25, 1.0): min_ppc=(%.2f, %.2f), std(ne, ni)=(%.3f, %.3f)",
+        min_ppc0, min_ppc1, std_ne, std_ni,
+    )
+    if min_ppc0 < 2.0 or min_ppc1 < 2.0:
+        return False, (
+            f"L1 fine_inflow pre-split PPC void/starvation: "
+            f"min(ppcS0)={min_ppc0:.2f}, min(ppcS1)={min_ppc1:.2f} (min 2.0)"
+        )
+    if std_ne >= 0.45 or std_ni >= 0.45:
+        return False, (
+            f"L1 fine_inflow pre-split density clumping: "
+            f"std(ne)={std_ne:.3f}, std(ni)={std_ni:.3f} (limit 0.45)"
+        )
+
     return True, (
         f"Verified: collar PPC=({mean_ppc0:.1f}, {mean_ppc1:.1f}), "
+        f"fine_inflow min_ppc=({min_ppc0:.1f}, {min_ppc1:.1f}) std=({std_ne:.3f}, {std_ni:.3f}), "
         f"max|ni-ne| collar={dn_c:.3f} transition={dn_t:.3f}, fine max|QC|={max_qc_fine:.1f}"
     )

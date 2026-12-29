@@ -35,6 +35,11 @@ and `#COMOVING` are active together:
    intrinsic `nodeB0` in `eBg = -uBg x (B1 + B0)` consistently with the
    particle mass matrix, and syncs coarse-fine ghosts without overwriting
    fine-interface midpoint `eBg`.
+5. **`#PRESPLITTING` half-cell octant-spread uniformity (`src/ParticlesResample.cpp`)**:
+   In `amr_dive_inflow.full`, verifies that pre-split daughters populate the
+   freshly refilled L1 inflow zone (`0.25 <= x < 1.0`, `|y| < 0.85`) without
+   cell voids (`min(ppcS0), min(ppcS1) >= 2.0`) or clumping
+   (`std(ne), std(ni) < 0.45`).
 
 ## Variants
 
