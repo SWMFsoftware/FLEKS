@@ -641,6 +641,9 @@ def _check_particles(case, rows, text):
     text += f", Gauss error {error / charge:.0e}"
     if not error < 0.01 * charge:
         return False, text
+    # The first plot must count the particles and the fluids in the same way.
+    if not abs(_read_plots()[0]["qc"].mean()) < 1e-5 * charge:
+        return False, "The first plot has a net charge"
     if case == "convert":
         exact = _check_changes(_stdout(), 7)
 

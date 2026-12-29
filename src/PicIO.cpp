@@ -1047,6 +1047,9 @@ void Pic::read_restart() {
         // sum_moments() has calculated the charge.
       } else if (finestLevel() == 0) {
         sum_to_center(false);
+        // The first call only counts half of the charge of the particles.
+        if (momentFluid)
+          sum_to_center(false);
       } else if (use_divE_correction() && useSingleSolveDivE) {
         sum_to_center_single_solve(false);
       } else if (use_divE_correction()) {

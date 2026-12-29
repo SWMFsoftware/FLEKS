@@ -111,6 +111,10 @@ void Pic::fill_new_cells() {
 #endif
       if (finestLevel() == 0) {
         sum_to_center(false);
+        // The first call has no older charge of the particles and only counts
+        // half of the present one, but all of the charge of the fluids.
+        if (momentFluid)
+          sum_to_center(false);
       } else if (use_divE_correction() && useSingleSolveDivE) {
         sum_to_center_single_solve(false);
       } else if (use_divE_correction()) {
