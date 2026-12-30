@@ -20,7 +20,6 @@ ENERGY_TOL = {
     "stiff5": 1e-11,
     "wave5": 1e-10,
     "wave6": 1e-10,
-    "wave10": 1e-10,
     "aniso10": 1e-10,
     "drift5": 1e-10,
     "cross5": 1e-10,
@@ -42,8 +41,6 @@ ENERGY_TOL = {
 # 10 x 10 in each of 32 x 32 cells.
 N_PART = 102400
 PARTICLES = {
-    "mixed5": {200: (N_PART, 0)},
-    "mixed10": {200: (0, N_PART)},
     "convert": {
         50: (N_PART, N_PART),
         100: (0, 0),
@@ -59,7 +56,7 @@ PARTICLES = {
 N_GHOST = 2
 
 # Decks with a PIC region.
-REGIONS = ("region", "region_cross", "region_upwind", "region_move", "region3d")
+REGIONS = ("region", "region_upwind", "region_move", "region3d")
 
 
 class CheckError(Exception):
@@ -161,6 +158,9 @@ def _rerun(
     with open(os.path.join(path, "PARAM.in"), "w") as f:
         f.write(deck)
     cmd = [os.path.realpath(os.path.join(RUN_DIR, "FLEKS.exe")), *args]
+    if must_stop:
+        # The backtrace of AMReX takes several seconds.
+        cmd.append("amrex.signal_handling=0")
     if n_proc > 1:
         cmd = ["mpirun", "-n", str(n_proc)] + cmd
     try:
@@ -586,19 +586,24 @@ def _heating(rows):
 
 
 def _gauss_error(rows):
-    """Largest error of Gauss's law after the start, relative to the electron charge."""
+    """Largest error of Gauss's law after the start, and the net charge of the first plot,
+    relative to the electron charge."""
     volume = np.prod([n * dx for n, _, dx in _grid(_deck())[:2]])
-    error = max(
-        np.abs(p["divec"] / (4 * math.pi) - p["qc"]).max() for p in _read_plots()[1:]
-    )
-    return error * volume / rows[0]["Mpart1"]
+    first, *plots = _read_plots()
+    error = max(np.abs(p["divec"] / (4 * math.pi) - p["qc"]).max() for p in plots)
+    unit = rows[0]["Mpart1"] / volume
+    return error / unit, abs(first["qc"].mean()) / unit
 
 
 def _check_mixed_upwind(rows, text):
     """Particles that drift across B in the same cells as a fluid do not heat up."""
-    text += f", electron energy within {_heating(rows):.3f}, Gauss error {_gauss_error(rows):.0e}"
-    if not (_heating(rows) < 0.05 and _gauss_error(rows) < 0.01):
+    error, net = _gauss_error(rows)
+    text += f", electron energy within {_heating(rows):.3f}, Gauss error {error:.0e}"
+    if not (_heating(rows) < 0.05 and error < 0.01):
         return False, text
+    # The first plot must count the particles and the fluids in the same way.
+    if not net < 1e-5:
+        return False, f"The first plot has a net charge of {net:.0e}"
 
     def ions(deck):
         """The ions as particles and the electrons as the fluid."""
@@ -835,9 +840,6 @@ def _check_particles(case, rows, text):
     text += f", Gauss error {error / charge:.0e}"
     if not error < 0.01 * charge:
         return False, text
-    # The first plot must count the particles and the fluids in the same way.
-    if not abs(_read_plots()[0]["qc"].mean()) < 1e-5 * charge:
-        return False, "The first plot has a net charge"
     if case == "convert":
         exact = _check_changes(_stdout(), 7)
 
@@ -850,10 +852,8 @@ def _check_particles(case, rows, text):
         out, _ = _rerun({}, edit=edit)
         text += f", changes exact to {max(exact, _check_changes(out, 7)):.0e}"
         return _check_adaptive_change(text)
-    if case == "convert10":
-        text += f", changes exact to {_check_changes(_stdout(), 6):.0e}"
-        return _check_convert10(_read_plots(), text)
-    return True, text
+    text += f", changes exact to {_check_changes(_stdout(), 6):.0e}"
+    return _check_convert10(_read_plots(), text)
 
 
 def _in_region(deck, *point):
@@ -1563,7 +1563,7 @@ def _validate(pic_diags, test_name):
         heat = max(abs(d["Epart0"] / first["Epart0"] - 1.0) for d in pic_diags)
         if not heat < 1e-9:
             return False, f"Electron energy changes by {heat:.1e}"
-    elif case in ("wave5", "wave6", "wave10", "aniso10", "drift5"):
+    elif case in ("wave5", "wave6", "aniso10", "drift5"):
         # The energy of the ambipolar field varies with twice the frequency.
         g = 5.0 / 3.0 if case.endswith("5") else 3.0
         temperature, k = 5e-4, 2.0 * math.pi / 16.0

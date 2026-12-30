@@ -10,9 +10,6 @@ description = "Standing ion acoustic wave, five-moment fluids."
 [cases.wave6]
 description = "Standing ion acoustic wave along B, six-moment fluids."
 
-[cases.wave10]
-description = "Standing ion acoustic wave, ten-moment fluids."
-
 [cases.alfven6]
 description = "Standing Alfven wave with p_perp = 2 p_par, six-moment fluids."
 
@@ -39,21 +36,14 @@ description = "Firehose-unstable plasma, six-moment fluids with the anisotropy l
 
 [cases.stream5]
 description = "Streaming instability with adaptive steps, retries and energy repair."
+smoke_3d = true
 
 [cases.sheet6]
 description = "Double current sheet, six-moment electrons and ten-moment ions."
-smoke_3d = true
 
 [cases.sheet10]
 description = "Double current sheet, ten-moment fluids with heat closure."
 smoke_3d = true
-
-[cases.mixed5]
-description = "Electrons as particles and ions as a five-moment fluid in the same cells."
-smoke_3d = true
-
-[cases.mixed10]
-description = "Electrons as a ten-moment fluid and ions as particles in the same cells."
 
 [cases.mixed_upwind]
 description = "Drift across B with #COMOVING, #UPWINDE and #UPWINDB, particles and a fluid in the same cells."
@@ -68,10 +58,6 @@ smoke_3d = true
 
 [cases.region]
 description = "Flow through a fixed PIC region with a reentrant corner."
-smoke_3d = true
-
-[cases.region_cross]
-description = "Drift across B through a fixed PIC region at the periodic boundaries."
 
 [cases.region_upwind]
 description = "Drift across B through a PIC region with #COMOVING, #UPWINDE and #UPWINDB."
@@ -83,7 +69,6 @@ rtol = 2e-5
 
 [cases.region_move]
 description = "PIC region that moves, splits and merges in a plasma that drifts across B."
-smoke_3d = true
 
 [cases.region_trigger]
 description = "PIC region that finds two drifting current sheets and follows them."

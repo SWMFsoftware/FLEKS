@@ -1,8 +1,8 @@
 #DESCRIPTION
-The ion acoustic wave of PARAM.in.wave10 with p_perp = 0.05 p_par and adaptive
-time steps. The parallel pressure sets the frequency, which does not change, and
-the largest eigenvalue of the pressure tensor limits the time step. The mean
-pressure would allow a step that is 1.65 times larger.
+The ion acoustic wave of PARAM.in.wave5 with ten moments, p_perp = 0.05 p_par and
+adaptive time steps. The parallel pressure sets the frequency, which is that of
+PARAM.in.wave6 (g = 3), and the largest eigenvalue of the pressure tensor limits the
+time step. The mean pressure would allow a step that is 1.65 times larger.
 
 #INITFROMSWMF
 F                       initFromSWMF

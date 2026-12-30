@@ -1248,7 +1248,7 @@ Repository tests are in [tests/basic/moment_fluid](../../tests/basic/moment_flui
 
 ### Phase 2 — Static mixed response, charge correction, and conversion
 
-**Done.** Tests 1 and 2 are in [check_interface.py](check_interface.py), a NumPy prototype with a fixed mask that runs in seconds. Test 3 and the mixed species are in FLEKS, in the decks `mixed5`, `mixed10`, `convert`, and `convert10`.
+**Done.** Tests 1 and 2 are in [check_interface.py](check_interface.py), a NumPy prototype with a fixed mask that runs in seconds. Test 3 and the mixed species are in FLEKS, in the decks `mixed_upwind`, `convert`, and `convert10`.
 
     python3 docs/plans/check_interface.py
 
