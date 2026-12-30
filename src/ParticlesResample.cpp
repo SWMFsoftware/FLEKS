@@ -1226,7 +1226,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           } else {
             nRef = amrex::min(nRef, nominalTarget);
           }
-          const bool sel = (maxQ * nRef >= totalMass * maxRatio);
+          const bool sel = (maxQ >= (totalMass / nRef) * maxRatio);
           selCntAll[gb] = sel ? cnt : 0;
           flagAll[gb] = 0;
         });
