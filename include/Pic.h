@@ -569,9 +569,9 @@ private:
   // True if the run has or had a fluid. Its restart folder can hold old fluid
   // files after the fluids have become particles.
   bool hasUsedFluid_ = false;
-  // Step used in the second half of the last particle push, < 0 before the
-  // first one. Particles are ahead of their velocity by half of it.
-  amrex::Real dtNextPush_ = -1.0;
+  // Time by which the positions of the particles are ahead of their velocities,
+  // half of the coming step. < 0 before the first push.
+  amrex::Real positionLead_ = -1.0;
 
   bool doCorrectDivE = true;
   int nDivECorrection = 3;
@@ -1423,7 +1423,7 @@ public:
   void update_moment_fluid_charge();
   // Warn if the initial state violates Gauss's law.
   void check_moment_fluid_charge();
-  void limit_fluid_dt();
+  void limit_fluid_dt(bool isNewFluid = false);
   // Parts of update_moment_fluid(). The two solve functions return the
   // tolerance of the residual.
   amrex::Real check_transport_number(

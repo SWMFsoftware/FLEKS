@@ -1979,7 +1979,9 @@ void Pic::particle_mover(int pushStage) {
 
   Real dt = tc->get_dt();
   Real dtnext = tc->get_next_dt();
-  dtNextPush_ = dtnext;
+  if (positionLead_ < 0.0)
+    positionLead_ = 0.5 * dt;
+  positionLead_ += 0.5 * (dtnext - dt);
 
   const Vector<MultiFab>& nodeEbase = solveEM ? nodeEth : nodeE;
   const Vector<MultiFab>& nodeEpush = total_node_E(nodeEbase);

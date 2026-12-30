@@ -745,11 +745,17 @@ def _check_changes(out, n_change):
 
 def _check_adaptive_change(text):
     """Hot electrons become a fluid after a time step that only suits particles. The fluid
-    must limit the next one. Without #DIVE only the change itself sets the net charge."""
+    must limit the next one, and the ions must move back to its half step. Later they
+    must take the steps that they were pushed for. Without #DIVE only the change itself
+    sets the net charge."""
+    u = 0.05
 
     def edit(deck):
         first, second = deck.split("#RUN")[:2]
         first = first.replace("605.73 ", "6057.3 ").replace("1.0439e-8 ", "1.0439e-11 ")
+        first = re.sub(r"(?m)^0.0( +ux )", rf"{u * 100}\1", first)
+        first = re.sub(r"(?m)^10( +dnReport)", r"1\1\nF\t\tdoCompact", first)
+        first = re.sub(r"qc divEc( +varName)", r"qc divEc rhoS1\1", first)
         first = re.sub(
             r"#TIMESTEPPING\n.*\n.*\n",
             "#TIMESTEPPING\nF\t\tuseFixedDt\n2.0\t\tcfl\nlegacy\t\tdtMode\n",
@@ -758,25 +764,39 @@ def _check_adaptive_change(text):
         first = re.sub(r"(?m)^50( +(?:MaxIter|dn\n))", r"3\1", first)
         first = first.replace("#STOP\n", "#DIVE\nF\t\tdoCorrectDivE\n\n#STOP\n")
         second = re.sub(r"(10 +nMoment\n)10( +nMoment)", r"\g<1>0\2", second)
-        return first + "#RUN" + re.sub(r"(?m)^100( +MaxIter)", r"6\1", second)
+        return first + "#RUN" + re.sub(r"(?m)^100( +MaxIter)", r"15\1", second)
 
-    charge = []
+    k = 2.0 * math.pi / 16.0
+    charge, position = [], []
 
     def read(folder):
-        # One record per node: dx, position, qc and divEc.
-        kind = [("n", "<i4"), ("v", "<f8", 6), ("m", "<i4")]
-        files = glob.glob(os.path.join(folder, "z=0*_n00000006_pe*.idl"))
-        nodes = np.concatenate([np.fromfile(f, dtype=kind)["v"] for f in files])
-        charge.append(abs(nodes[:, 4].mean()))
+        # One record per node: dx, position, qc, divEc and the ion density.
+        kind = [("n", "<i4"), ("v", "<f8", 7), ("m", "<i4")]
+        for step in (3, 6):
+            files = glob.glob(os.path.join(folder, f"z=0*_n{step:08d}_pe*.idl"))
+            nodes = np.concatenate([np.fromfile(f, dtype=kind)["v"] for f in files])
+            charge.append(abs(nodes[:, 4].mean()))
+            wave = nodes[:, 6] * np.exp(-1j * k * nodes[:, 1])
+            position.append(wave.sum())
 
-    _, rows = _rerun({}, edit=edit, read=read)
+    out, rows = _rerun({}, edit=edit, read=read)
     steps = np.diff([r["time"] for r in rows])
-    charge = charge[0] * 16.0**2 / rows[0]["Mpart1"]
+    charge = charge[1] * 16.0**2 / rows[0]["Mpart1"]
+    # The step and the next one that every report shows.
+    number = r"([-+0-9.e]+)"
+    pushed = np.array(re.findall(rf"dt = {number} dtNext = {number}", out), dtype=float)
+    late = np.abs(pushed[4:, 0] / pushed[3:-1, 1] - 1.0).max()
+    # The ions are ahead of the time of the plot by half of the coming step.
+    moved = -np.angle(position[1] / position[0]) / (k * u)
+    back = 0.5 * (pushed[2, 1] - steps[6])
+    error = abs(moved - steps[3:6].sum() + back) / back
     text += (
         f", adaptive steps {steps[2]:.2f} before and {steps[3]:.2f} after a change, "
-        f"net charge {charge:.0e}"
+        f"net charge {charge:.0e}, error of the shift {error:.2f}, "
+        f"later steps differ by {late:.0e}"
     )
-    return bool(len(steps) == 6 and steps[3] < 0.3 * steps[2] and charge < 1e-5), text
+    is_good = len(steps) == 15 and steps[3] < 0.3 * steps[2] and charge < 1e-5
+    return bool(is_good and error < 0.2 and late < 2e-4), text
 
 
 def _check_convert10(plots, text):
@@ -844,13 +864,19 @@ def _check_particles(case, rows, text):
         exact = _check_changes(_stdout(), 7)
 
         def edit(deck):
-            """A fluid without a time step between two changes. Without resampling
-            the code checks the number of particles."""
+            """A fluid without a time step between two changes, and fewer particles
+            after it. Without resampling the code checks the number of particles."""
             deck = re.sub(r"(?m)^100( +MaxIter)", r"50\1", deck)
+            sessions = deck.split("#RUN\n")
+            sessions[2] = "\n#PARTICLES\n8\tnX\n8\tnY\n1\tnZ\n" + sessions[2]
+            deck = "#RUN\n".join(sessions)
             return deck.replace("#STOP\n", "#RESAMPLING\nF\t\tdoReSampling\n\n#STOP\n", 1)
 
-        out, _ = _rerun({}, edit=edit)
+        out, rows = _rerun({}, edit=edit)
         text += f", changes exact to {max(exact, _check_changes(out, 7)):.0e}"
+        found = {r["nStep"]: (r["nPart0"], r["nPart1"]) for r in rows}[150]
+        if found != (8 * 8 * 32**2,) * 2:
+            return False, f"{found} particles after a change of #PARTICLES"
         return _check_adaptive_change(text)
     text += f", changes exact to {_check_changes(_stdout(), 6):.0e}"
     return _check_convert10(_read_plots(), text)

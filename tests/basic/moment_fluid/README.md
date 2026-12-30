@@ -21,7 +21,7 @@ described in Section 2 of `docs/plans/2026-12-22-pic-multifluid.md`.
 | `PARAM.in.sheet6` | Periodic double current sheet, six-moment electrons and ten-moment ions, limiter on | `0.8 < Eb/Eb(0) < 1` |
 | `PARAM.in.sheet10` | Periodic double current sheet, ten moments, heat closure, active dissipation | The sheets release magnetic energy, `0.8 < Eb/Eb(0) < 1`. A larger time step runs if the passes converge and stops if they do not |
 | `PARAM.in.mixed_upwind` | Electrons as particles and five-moment ions in a plasma that drifts across B by 0.3 cells per step, `wpe*dt = 10`, with `#COMOVING`, `#UPWINDE` and `#UPWINDB` | The electron energy stays within 5% (a quarter of it is thermal), Gauss's law holds to 1%, and the first plot has no net charge. The electron energy also stays in reruns with the ions as particles and with the curl type of `#UPWINDB`. Without the options the electrons get several hundred times hotter |
-| `PARAM.in.convert` | Five sessions: particles, ten moments, particles, only the electrons as a fluid, only the ions as a fluid | The energy changes by less than 1e-9 of the thermal energy, and Gauss's law holds to 1% of the charge of a species. Without the charge of the fluid the error would be one. Every change keeps mass, momentum and energy to 1e-11 and the charge density to 1e-9. The same in a rerun without `#RESAMPLING` where a fluid takes no time step. In a rerun with an adaptive time step and without `#DIVE`, the new fluid must limit the next step, and the plots must have no net charge |
+| `PARAM.in.convert` | Five sessions: particles, ten moments, particles, only the electrons as a fluid, only the ions as a fluid | The energy changes by less than 1e-9 of the thermal energy, and Gauss's law holds to 1% of the charge of a species. Without the charge of the fluid the error would be one. Every change keeps mass, momentum and energy to 1e-11 and the charge density to 1e-9. The same in a rerun without `#RESAMPLING` where a fluid takes no time step. There a later `#PARTICLES` must set the number of the new particles. In a rerun with an adaptive time step and without `#DIVE`, the new fluid must limit the next step, the ions must move back to half of it within 20%, and the plots must have no net charge. Every later step must be the one that the particles were pushed for |
 | `PARAM.in.convert10` | Particles, ten- and six-moment fluids, particles, fluids in a drifting plasma with `p_perp = 4 p_par` | The phase of a density wave shows the positions to half of a half step. The parallel pressure and, for ten moments, the norm of the pressure tensor stay within 3% |
 | `PARAM.in.region` | Flow along B through a fixed PIC region (`#PICREGION`) with a reentrant corner, five-moment electrons and ten-moment ions outside | See below |
 | `PARAM.in.region_upwind` | The drift of `mixed_upwind` through a PIC region, five-moment electrons and ten-moment ions outside, with the three options | See below |
@@ -78,10 +78,10 @@ for which the first report must contain the way of the electrons, and bad input.
 between two checks must report the same way of the electrons.
 
 Every case checks that total energy and the mass of each species are conserved
-and, without a PIC region, that a fluid species has no particles. NaN in a log or plot, a missing plot and a
-rerun with an unexpected exit code fail the test. The frequency is fitted to the energy of the
-ambipolar electric field (`alfven6`: the magnetic field) in the log, which varies
-with twice the wave frequency.
+and, without a PIC region, that a fluid species has no particles. NaN in a log or plot,
+a missing plot and a rerun with an unexpected exit code fail the test. The frequency is
+fitted to the energy of the ambipolar electric field (`alfven6`: the magnetic field) in
+the log, which varies with twice the wave frequency.
 
 The restart of the fluid state is tested by `PARAM.in.momentfluid`,
 `PARAM.in.momentfluid6`, `PARAM.in.momentfluid_mixed`, `PARAM.in.momentfluid_region` and

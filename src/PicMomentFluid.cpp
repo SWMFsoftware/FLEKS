@@ -296,6 +296,8 @@ Real Pic::convert_to_particles(const std::vector<int>& iSpecies, Real shift) {
                     momentFluid->get_state(iFluid)[iLev], 0, 0, 1, 0);
     MultiFab state(ba, dm, PicParticles::nFluidState, 0);
     momentFluid->get_tensor_state(iFluid, nodeB[iLev], state);
+    // #PARTICLES can differ from the one of the first session.
+    parts[i]->set_ppc(pInfo.nPartPerCell);
     parts[i]->sample_fluid_state(state, iLev);
   }
   const Real error = fit_particle_charge(iSpecies, target);
@@ -349,8 +351,8 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
   // Particles are half a step ahead of their velocity, except before the first
   // step.
   const Real dtNow = tc->get_cycle() > 0 ? std::max(tc->get_dt(), 0.0) : 0.0;
-  const Real halfOld = 0.5 * (dtNextPush_ >= 0.0 ? dtNextPush_ : dtNow);
-  const Real halfNew = 0.5 * dtNow;
+  if (positionLead_ < 0.0 || !has_particle_species())
+    positionLead_ = 0.5 * dtNow;
 
   nodeE[iLev].FillBoundary(period);
   nodeB[iLev].FillBoundary(period);
@@ -379,17 +381,17 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
     } else if (iNew >= 0) {
       toFluid.push_back(i);
     } else {
-      MultiFab::Saxpy(target, -qom, particle_center_moments(i, -halfOld), 0, 0,
-                      1, 0);
+      MultiFab::Saxpy(target, -qom, particle_center_moments(i, -positionLead_),
+                      0, 0, 1, 0);
     }
   }
 
   Real chargeError = 0.0;
   if (!toFluid.empty())
-    chargeError = convert_to_fluid(toFluid, *newFluid, target, -halfOld);
+    chargeError = convert_to_fluid(toFluid, *newFluid, target, -positionLead_);
   if (!toParticles.empty())
     chargeError =
-        std::max(chargeError, convert_to_particles(toParticles, halfNew));
+        std::max(chargeError, convert_to_particles(toParticles, positionLead_));
   momentFluid = std::move(newFluid);
 
   if (has_particle_species())
@@ -400,7 +402,7 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
 
   sum_moments(false);
   // The particles have chosen the next steps without the limit of a new fluid.
-  limit_fluid_dt();
+  limit_fluid_dt(true);
   if (has_particle_species()) {
     sum_to_center(false);
     // The first call averages the charge before and after the change.
@@ -510,7 +512,7 @@ void Pic::update_moment_fluid() {
 
 //==========================================================
 // Limit an adaptive time step, because the fluid transport is explicit.
-void Pic::limit_fluid_dt() {
+void Pic::limit_fluid_dt(bool isNewFluid) {
   if (!momentFluid || tc->get_cfl() <= 0.0)
     return;
   const Real rate = momentFluid->max_transport_rate().bound;
@@ -521,8 +523,23 @@ void Pic::limit_fluid_dt() {
     dtLimitingReason = "fluid transport";
     tc->set_next_dt(dtFluid);
   }
-  if (tc->get_dt() > dtFluid)
-    tc->set_dt(dtFluid);
+  const Real dt = tc->get_dt();
+  // The particles have moved for half of the coming step already, so it stays.
+  // It was limited one step ago, and the rate can grow by a quarter since then.
+  // The step can be much too long only for a new fluid. Then the particles have
+  // to move back.
+  const bool isPushed = has_particle_species() && tc->get_cycle() > 0;
+  if (dt <= dtFluid || (isPushed && !isNewFluid))
+    return;
+  tc->set_dt(dtFluid);
+  if (!isPushed)
+    return;
+  const Real shift = 0.5 * (dtFluid - dt);
+  positionLead_ += shift;
+  for (int i = 0; i < nSpecies; ++i)
+    if (has_particles(i))
+      parts[i]->drift(shift);
+  sum_moments(false);
 }
 
 //==========================================================
