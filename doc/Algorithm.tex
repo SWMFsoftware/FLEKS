@@ -898,7 +898,7 @@ The transport is explicit in the passes and limits the time step to
 \begin{equation}
 h\left[\sum_d\frac{|u_d|}{\Delta x_d} + c_s\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\right] \le 1,
 \end{equation}
-with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step. The extreme values often double the actual number, so a fixed step may exceed the limit up to a factor of 3 as long as the passes converge. The code stops if the limit is exceeded and the last pass still changes the field equation by more than 1\%.
+with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step. If there are particles, the limit applies one step later. Their positions have already moved for half of the next step, so that step stays, and the margin of 20\% covers the change of the limit in the meantime. The extreme values often double the actual number, so a fixed step may exceed the limit up to a factor of 3 as long as the passes converge. The code stops if the limit is exceeded and the last pass still changes the field equation by more than 1\%.
 
 The field equation does not show a divergence of the passes if the currents of the species cancel. So the number without the extreme values,
 \begin{equation}
@@ -930,7 +930,7 @@ A species can change at the start of a session, when $\mathbf{E}^n$ and $\mathbf
   \item \emph{Particles to a fluid.} Move the particles back to $t^n$ by $-\frac h2\mathbf{v}^n$. Shift them with the correction of Gauss's law until their charge density is $\rho_c^*$. Then deposit density, momentum and momentum flux at the cell centers with linear weights, the same ones that define the charge density. The pressure is the momentum flux minus $\rho\mathbf{u}\mathbf{u}$. Five moments take a third of its trace, and six moments also its component along $\mathbf{B}$.
   \item \emph{A fluid to particles.} Place the particles of a cell on a jittered grid, at the same positions for all species. Draw their velocities in pairs $\mathbf{u} \pm \mathbf{L}\boldsymbol\xi$ with $\mathbf{L}\mathbf{L}^T = \mathbf{P}/\rho$, after a linear transformation that gives the $\boldsymbol\xi$ of each cell a covariance of exactly one. This needs at least three pairs. Shift the particles with the correction of Gauss's law until they have the charge density of the fluid, and advance them by $\frac h2\mathbf{v}^n$.
 \end{itemize}
-Both directions conserve mass, momentum and energy of each species to roundoff, because the weights add up to one and the shifts do not change velocities. The error of Gauss's law after the change is at roundoff except for a net charge of the whole domain, which no shift can remove. The new particles have no heat flux and no higher moments.
+Both directions conserve mass, momentum and energy of each species to roundoff, because the weights add up to one and the shifts do not change velocities. With an adaptive step, the next step $h$ can be too long for a new fluid. It is then reduced to $h'$, and all particles move by $\frac12(h'-h)\mathbf{v}^n$, because their positions must be ahead by half of the next step. The error of Gauss's law after the change is at roundoff except for a net charge of the whole domain, which no shift can remove. The new particles have no heat flux and no higher moments.
 
 \subsection{A PIC region inside the fluids}
 \label{sec:pic_region}
@@ -1027,7 +1027,7 @@ The implicit PIC method heats particles that drift fast across $\mathbf{B}$. \te
 
 In the frame of $\mathbf{U}_0$, the current in Amp\`ere's law does not contain $\rho_c\mathbf{U}_0$, the current of the net charge. What follows depends on where the particles are.
 \begin{itemize}
-  \item \emph{Only fluids.} The option has no effect.
+  \item \emph{Only fluids.} The current does not change. The option only smooths the velocity $\mathbf{U}_0$ that the upwind diffusion uses.
   \item \emph{Particles and fluids in the same cells.} The noise of the particle density makes $\rho_c$, and the fluid must take part in it. The current of a fluid cell becomes $a_s(\mathbf{M}_{c,s} - \bar\rho_s\langle\mathbf{U}_0\rangle_c)$. Without the second term, the particles would leave out the current of their whole charge instead of the net charge. The fluid still moves with $\mathbf{M}_{c,s}$, and the correction of the particle positions restores Gauss's law, as in full PIC.
   \item \emph{A PIC region.} The fluid cells use their whole current, and only the PIC cells leave out $\rho_c\mathbf{U}_0$. The charge that crosses the interface must be the one in Amp\`ere's law. So the mass flux of the lightest species in eq.~\eqref{eq:interface_flux} becomes
 \begin{equation}

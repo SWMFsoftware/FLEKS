@@ -155,6 +155,8 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
   several field options. `Pic::check_moment_fluid_options` has the list.
 - `#COMOVING`, `#UPWINDE` and `#UPWINDB` work in every mix of particles and fluids
   (`src/PicFluidUpwind.cpp`). In fluid cells the diffusion of E must not change div(E).
+- With an adaptive step, `Pic::limit_fluid_dt` must not change the step that the
+  particles were already pushed for. `positionLead_` is how far they are ahead.
 - **Constraint:** the fluid adapts to PIC. Do not change the mover, the deposits,
   the time levels or the Gauss's law correction for it. Without the command,
   results must stay identical.

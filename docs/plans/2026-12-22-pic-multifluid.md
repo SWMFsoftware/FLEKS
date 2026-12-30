@@ -1,6 +1,6 @@
 # A shared Maxwell solver for local PIC and two-fluid regions in FLEKS
 
-Updated December 27, 2026 · Design, reproducible tests, and status of the fluid mode in FLEKS
+Updated December 30, 2026 · Design, reproducible tests, and status of the fluid mode in FLEKS
 
 ## Project goal
 
@@ -1241,10 +1241,12 @@ Both moment models are implemented in [MomentFluid.cpp](../../src/MomentFluid.cp
 | A species used densities that others had already updated in the same pass | The neutral mass exchange carried charge within a pass, and the result depended on the order of the species, by 1e-3 in `stream5` | Replace the densities after all species have moved. Now 2e-10 | `stream5` |
 | No test reached the firehose limit | An error there would go unnoticed | New deck | `firehose6` |
 | Restart decks had 25 times more ions than electrons | Unphysical but valid comparison | Equal number densities, also in the two older PIC decks | `restart` |
+| The limit of an adaptive step changed the step that the particles were already pushed for | The particles ran ahead of the fields, by 1.5 to 2.8 steps after 300 steps with a PIC region. The reconnection runs are not affected, because they have fixed steps | Limit only the step after it. For a new fluid, move the particles back | `convert` |
+| `#PARTICLES` of a later session was ignored | New particles had the number per cell of the first session | Use the new value when a fluid becomes particles | `convert` |
 
 Four claims were checked and rejected, so do not repeat them. Plain lambdas inside a device lambda need no annotation, and CUDA forbids nested annotated ones. `std::setprecision` in `amrex::Print` does not affect later output. The tensor rotation is accurate to roundoff up to $|\mathbf b|=10^6$. A missing `#EFIELDSOLVER` command is safe, because the defaults are a tolerance of 1e-6 and 200 iterations.
 
-Repository tests are in [tests/basic/moment_fluid](../../tests/basic/moment_fluid/README.md) and [tests/basic/restart](../../tests/basic/restart/README.md). **Not tested:** GPU, OpenMP, and GCC builds, and real mass ratios. The coupling with SWMF is refused until it is tested.
+Repository tests are in [tests/basic/moment_fluid](../../tests/basic/moment_fluid/README.md) and [tests/basic/restart](../../tests/basic/restart/README.md). **Not tested:** GPU and OpenMP builds, and real mass ratios. The coupling with SWMF is refused until it is tested.
 
 ### Phase 2 — Static mixed response, charge correction, and conversion
 
@@ -1494,10 +1496,11 @@ Prioritize AMR, load balancing, nonlocal heat-flux closures, or independent spec
 
 - [MomentFluid.h](../../include/MomentFluid.h) holds the fluid state and all fluid operators. [MomentFluid.cpp](../../src/MomentFluid.cpp) has the step and the output, [MomentFluidDissipation.cpp](../../src/MomentFluidDissipation.cpp) the dissipation and the energy repair, and [MomentFluidRegion.cpp](../../src/MomentFluidRegion.cpp) the fixed PIC region. [PicMomentFluid.cpp](../../src/PicMomentFluid.cpp) checks the input, runs the passes, and accepts the step. The fluid replaces the particle step in `Pic::update`, and the local response enters `update_E_M_dot_E`. Restart files add one fluid file per species.
 - [ParticlesInterface.cpp](../../src/ParticlesInterface.cpp) removes and injects particles at the edge of a PIC region and gives their fluxes to the fluid. [ParticlesFluid.cpp](../../src/ParticlesFluid.cpp) gives the particle moments to the fluid and samples particles from its state.
+- [PicRegionMap.cpp](../../src/PicRegionMap.cpp) knows which cells are PIC, and [PicDynamicRegion.cpp](../../src/PicDynamicRegion.cpp) has the triggers and changes the cells. [PicFluidUpwind.cpp](../../src/PicFluidUpwind.cpp) has `#UPWINDE` and `#UPWINDB` with fluids.
 
-- [Pic.cpp](../../src/Pic.cpp#L2217) multiplies `jHat` by inverse volume before reduction and uses a dedicated reduction for `nodeMM`. Verify both conventions with a known single-cell response. Remove particle dependencies such as `parts[0]` from fluid-only boundary handling. Provide fluid paths for time-step selection, output, and initialization. Prevent accumulation or repeated `SumBoundary` calls on previously reduced data across iterations.
-- Keep the existing matrix-vector product in [PicFieldSolver.cpp](../../src/PicFieldSolver.cpp#L514). Separate trial solves from committing the accepted state so iterations do not repeatedly advance B, apply smoothing, or overwrite old fields. [Algorithm.tex](../../doc/Algorithm.tex#L308) describes the additional divergence term.
-- Check GL response and limiting in [PicDivE.cpp](../../src/PicDivE.cpp#L202), [ParticlesMoments.cpp](../../src/ParticlesMoments.cpp#L90), and [ParticlesMover.cpp](../../src/ParticlesMover.cpp#L631). [Grid.cpp](../../src/Grid.cpp#L166) manages the computational domain. Migrate and restart the fluid state and mode mask together. Preserve `FluidInterface` for external coupling.
+- [Pic.cpp](../../src/Pic.cpp) multiplies `jHat` by inverse volume before reduction and uses a dedicated reduction for `nodeMM`. Verify both conventions with a known single-cell response. Remove particle dependencies such as `parts[0]` from fluid-only boundary handling. Provide fluid paths for time-step selection, output, and initialization. Prevent accumulation or repeated `SumBoundary` calls on previously reduced data across iterations.
+- Keep the existing matrix-vector product in [PicFieldSolver.cpp](../../src/PicFieldSolver.cpp). Separate trial solves from committing the accepted state so iterations do not repeatedly advance B, apply smoothing, or overwrite old fields. [Algorithm.tex](../../doc/Algorithm.tex) describes the additional divergence term.
+- Check GL response and limiting in [PicDivE.cpp](../../src/PicDivE.cpp), [ParticlesMoments.cpp](../../src/ParticlesMoments.cpp), and [ParticlesMover.cpp](../../src/ParticlesMover.cpp). [Grid.cpp](../../src/Grid.cpp) manages the computational domain. Migrate and restart the fluid state and mode mask together. Preserve `FluidInterface` for external coupling.
 - Use [Wang et al. on multifluid Maxwell source terms](https://arxiv.org/abs/1909.04125) for uniform-source comparisons, [Chen and Tóth on GL-ECSIM](https://arxiv.org/abs/1808.05745) for particle corrections, and [Wang et al. on five-moment, ten-moment, and PIC models](https://arxiv.org/abs/1409.0262) for reconnection diagnostics. The coupled iteration, parameter scan, and interface experiments are specific to this proposal. These papers do not validate the combined method.
 
 - [Lautenbach and Grauer](https://arxiv.org/abs/1805.05698) and [muphyII](https://arxiv.org/abs/2305.01487) motivate testing a hierarchy of closures and adaptive model boundaries. [Markidis et al.](https://arxiv.org/abs/1306.1089) provide a related implicit particle–multifluid approach. Compare their model assumptions and field coupling before transferring interface rules to FLEKS.
