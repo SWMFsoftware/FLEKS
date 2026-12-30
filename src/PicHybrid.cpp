@@ -1433,6 +1433,365 @@ void Pic::apply_fake2d_k_clamp(MultiFab& mf) {
 }
 
 //==========================================================
+void Pic::extrapolate_body_ue(int iLev) {
+  if (!use_body() || body_particle_bc() != ParticleBC::absorb ||
+      node_status(iLev).empty() || nodePeVec[iLev].empty())
+    return;
+
+  const BoxArray& ba = nodePeVec[iLev].boxArray();
+  const DistributionMapping& dm = nodePeVec[iLev].DistributionMap();
+  MultiFab ueSrc(ba, dm, nDim3, 1);
+  MultiFab::Copy(ueSrc, nodePeVec[iLev], 0, 0, nDim3, 0);
+  ueSrc.FillBoundary(Geom(iLev).periodicity());
+
+  const bool isFake2D = is_fake_2d();
+  const int dkMax = (nDim > 2 && !isFake2D) ? 1 : 0;
+  const bool hasNorm = has_body_normals(iLev);
+
+  for (MFIter mfi(nodePeVec[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
+    const Box& vBox = mfi.validbox();
+    const Array4<Real>& arrUe = nodePeVec[iLev][mfi].array();
+    const Array4<Real const>& arrSrc = ueSrc[mfi].const_array();
+    const Array4<int const>& nStat = node_status(iLev)[mfi].const_array();
+    const Array4<Real const> normArr =
+        hasNorm ? node_body_normal(iLev)[mfi].const_array()
+                : Array4<Real const>();
+    const Box statBox = node_status(iLev)[mfi].box();
+    const Box srcBox = ueSrc[mfi].box();
+    const Box normBox = hasNorm ? node_body_normal(iLev)[mfi].box() : Box();
+
+    parallel_for_omp(vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (!bit::is_body(nStat(i, j, k)))
+        return;
+
+      Real sum[nDim3] = { 0.0, 0.0, 0.0 };
+      int count = 0;
+
+      auto add_if_exterior = [&](int ni, int nj, int nk) noexcept {
+        const IntVect niv(AMREX_D_DECL(ni, nj, nk));
+        if (statBox.contains(niv) && srcBox.contains(niv) &&
+            !bit::is_body(nStat(ni, nj, nk))) {
+          for (int d = 0; d < nDim3; ++d) {
+            sum[d] += arrSrc(ni, nj, nk, d);
+          }
+          ++count;
+        }
+      };
+
+      // Prefer cardinal face-adjacent plasma nodes first.
+      add_if_exterior(i - 1, j, k);
+      add_if_exterior(i + 1, j, k);
+      add_if_exterior(i, j - 1, k);
+      add_if_exterior(i, j + 1, k);
+      if (dkMax > 0) {
+        add_if_exterior(i, j, k - 1);
+        add_if_exterior(i, j, k + 1);
+      }
+
+      // Fall back to the full 3^nDim neighborhood for corner cut nodes.
+      if (count == 0) {
+        for (int dk = -dkMax; dk <= dkMax; ++dk) {
+          for (int dj = -1; dj <= 1; ++dj) {
+            for (int di = -1; di <= 1; ++di) {
+              if (di == 0 && dj == 0 && dk == 0)
+                continue;
+              add_if_exterior(i + di, j + dj, k + dk);
+            }
+          }
+        }
+      }
+
+      if (count > 0) {
+        const Real invCount = 1.0 / static_cast<Real>(count);
+        Real u[nDim3] = { sum[0] * invCount, sum[1] * invCount,
+                          sum[2] * invCount };
+        // One-way absorbing valve: allow inward flow (u.n < 0) into the body
+        // while clamping outward normal flow (u.n > 0) so the body never
+        // injects enthalpy back out into a near-vacuum wake.
+        const IntVect iv(AMREX_D_DECL(i, j, k));
+        if (hasNorm && normBox.contains(iv)) {
+          const Real nx = normArr(i, j, k, 0);
+          const Real ny = normArr(i, j, k, 1);
+          const Real nz = normArr(i, j, k, 2);
+          const Real n2 = nx * nx + ny * ny + nz * nz;
+          if (n2 > 0.0) {
+            const Real invN = 1.0 / std::sqrt(n2);
+            const Real nhx = nx * invN;
+            const Real nhy = ny * invN;
+            const Real nhz = nz * invN;
+            const Real un = u[0] * nhx + u[1] * nhy + u[2] * nhz;
+            if (un > 0.0) {
+              u[0] -= un * nhx;
+              u[1] -= un * nhy;
+              u[2] -= un * nhz;
+            }
+          }
+        }
+        for (int d = 0; d < nDim3; ++d) {
+          arrUe(i, j, k, d) = u[d];
+        }
+      } else {
+        for (int d = 0; d < nDim3; ++d) {
+          arrUe(i, j, k, d) = 0.0;
+        }
+      }
+    });
+  }
+}
+
+//==========================================================
+void Pic::apply_centerPe_body_bc(int iLev, MultiFab& mf) {
+  if (!use_body() || cell_status(iLev).empty() || mf.empty())
+    return;
+
+  mf.FillBoundary(Geom(iLev).periodicity());
+
+  const BoxArray& ba = mf.boxArray();
+  const DistributionMapping& dm = mf.DistributionMap();
+  const int nComp = mf.nComp();
+  const bool isCold = (bodyPeBC_ == ElectronBodyBC::Cold);
+  const Real bodyTe = bodyElectronTemp;
+  const Real peMinLocal = peMin;
+  const bool hasRho = isCold && iLev < static_cast<int>(centerPeRho.size()) &&
+                      !centerPeRho[iLev].empty();
+  const bool isFake2D = is_fake_2d();
+  const int dkMax = (nDim > 2 && !isFake2D) ? 1 : 0;
+
+  MultiFab pSrc(ba, dm, nComp, 1);
+  MultiFab::Copy(pSrc, mf, 0, 0, nComp, 0);
+  pSrc.FillBoundary(Geom(iLev).periodicity());
+
+  MultiFab rhoSrc;
+  if (hasRho) {
+    rhoSrc.define(ba, dm, 1, 1);
+    MultiFab::Copy(rhoSrc, centerPeRho[iLev], 0, 0, 1, 0);
+    rhoSrc.FillBoundary(Geom(iLev).periodicity());
+  }
+
+  iMultiFab filled(ba, dm, 1, 1);
+  iMultiFab filledNext(ba, dm, 1, 0);
+  for (MFIter mfi(filled, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+    const Box& vBox = mfi.validbox();
+    const Array4<int>& arrF = filled[mfi].array();
+    const Array4<int>& arrFn = filledNext[mfi].array();
+    const Array4<int const>& cStat = cell_status(iLev)[mfi].const_array();
+    parallel_for_omp(vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      const int flag = bit::is_body(cStat(i, j, k)) ? 0 : 1;
+      arrF(i, j, k) = flag;
+      arrFn(i, j, k) = flag;
+    });
+  }
+  filled.FillBoundary(Geom(iLev).periodicity());
+
+  // Pass 1: fill first body layer adjacent to exterior plasma cells.
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+    const Box& vBox = mfi.validbox();
+    const Array4<Real>& arrMf = mf[mfi].array();
+    const Array4<Real const>& arrP = pSrc[mfi].const_array();
+    const Array4<Real const> arrRho =
+        hasRho ? rhoSrc[mfi].const_array() : Array4<Real const>();
+    const Array4<int const>& arrF = filled[mfi].const_array();
+    const Array4<int>& arrFn = filledNext[mfi].array();
+    const Box pBox = pSrc[mfi].box();
+    const Box fBox = filled[mfi].box();
+
+    parallel_for_omp(vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (arrF(i, j, k) != 0)
+        return;
+
+      Real sumP0 = 0.0;
+      Real sumP1 = 0.0;
+      Real sumRho = 0.0;
+      int count = 0;
+
+      auto add_if_match = [&](int ni, int nj, int nk) noexcept {
+        const IntVect niv(AMREX_D_DECL(ni, nj, nk));
+        if (fBox.contains(niv) && pBox.contains(niv) && arrF(ni, nj, nk) == 1) {
+          sumP0 += arrP(ni, nj, nk, 0);
+          if (nComp > 1)
+            sumP1 += arrP(ni, nj, nk, 1);
+          if (hasRho)
+            sumRho += amrex::max(arrRho(ni, nj, nk), static_cast<Real>(0.0));
+          ++count;
+        }
+      };
+
+      add_if_match(i - 1, j, k);
+      add_if_match(i + 1, j, k);
+      add_if_match(i, j - 1, k);
+      add_if_match(i, j + 1, k);
+      if (dkMax > 0) {
+        add_if_match(i, j, k - 1);
+        add_if_match(i, j, k + 1);
+      }
+
+      if (count == 0) {
+        for (int dk = -dkMax; dk <= dkMax; ++dk) {
+          for (int dj = -1; dj <= 1; ++dj) {
+            for (int di = -1; di <= 1; ++di) {
+              if (di == 0 && dj == 0 && dk == 0)
+                continue;
+              add_if_match(i + di, j + dj, k + dk);
+            }
+          }
+        }
+      }
+
+      if (count > 0) {
+        const Real invCount = 1.0 / static_cast<Real>(count);
+        if (isCold) {
+          const Real pCold =
+              amrex::max((sumRho * invCount) * bodyTe, peMinLocal);
+          arrMf(i, j, k, 0) = pCold;
+          if (nComp > 1)
+            arrMf(i, j, k, 1) = pCold;
+        } else {
+          arrMf(i, j, k, 0) = amrex::max(sumP0 * invCount, peMinLocal);
+          if (nComp > 1)
+            arrMf(i, j, k, 1) = amrex::max(sumP1 * invCount, peMinLocal);
+        }
+        arrFn(i, j, k) = 2;
+      }
+    });
+  }
+
+  MultiFab::Copy(pSrc, mf, 0, 0, nComp, 0);
+  pSrc.FillBoundary(Geom(iLev).periodicity());
+  iMultiFab::Copy(filled, filledNext, 0, 0, 1, 0);
+  filled.FillBoundary(Geom(iLev).periodicity());
+
+  // Pass 2: propagate first body layer into second body layer so 2nd-order
+  // MUSCL stencils (i+/-2) never hit a peMin vacuum cliff.
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+    const Box& vBox = mfi.validbox();
+    const Array4<Real>& arrMf = mf[mfi].array();
+    const Array4<Real const>& arrP = pSrc[mfi].const_array();
+    const Array4<int const>& arrF = filled[mfi].const_array();
+    const Box pBox = pSrc[mfi].box();
+    const Box fBox = filled[mfi].box();
+
+    parallel_for_omp(vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (arrF(i, j, k) != 0)
+        return;
+
+      Real sumP0 = 0.0;
+      Real sumP1 = 0.0;
+      int count = 0;
+
+      auto add_if_layer1 = [&](int ni, int nj, int nk) noexcept {
+        const IntVect niv(AMREX_D_DECL(ni, nj, nk));
+        if (fBox.contains(niv) && pBox.contains(niv) && arrF(ni, nj, nk) == 2) {
+          sumP0 += arrP(ni, nj, nk, 0);
+          if (nComp > 1)
+            sumP1 += arrP(ni, nj, nk, 1);
+          ++count;
+        }
+      };
+
+      add_if_layer1(i - 1, j, k);
+      add_if_layer1(i + 1, j, k);
+      add_if_layer1(i, j - 1, k);
+      add_if_layer1(i, j + 1, k);
+      if (dkMax > 0) {
+        add_if_layer1(i, j, k - 1);
+        add_if_layer1(i, j, k + 1);
+      }
+
+      if (count == 0) {
+        for (int dk = -dkMax; dk <= dkMax; ++dk) {
+          for (int dj = -1; dj <= 1; ++dj) {
+            for (int di = -1; di <= 1; ++di) {
+              if (di == 0 && dj == 0 && dk == 0)
+                continue;
+              add_if_layer1(i + di, j + dj, k + dk);
+            }
+          }
+        }
+      }
+
+      if (count > 0) {
+        const Real invCount = 1.0 / static_cast<Real>(count);
+        arrMf(i, j, k, 0) = amrex::max(sumP0 * invCount, peMinLocal);
+        if (nComp > 1)
+          arrMf(i, j, k, 1) = amrex::max(sumP1 * invCount, peMinLocal);
+      } else {
+        arrMf(i, j, k, 0) = peMinLocal;
+        if (nComp > 1)
+          arrMf(i, j, k, 1) = peMinLocal;
+      }
+    });
+  }
+}
+
+//==========================================================
+void Pic::apply_photochem_electron_bc(int iLev, Real dt, bool instantReset) {
+  if (!use_body() || bodyPeBC_ != ElectronBodyBC::Cold ||
+      !bodyPeApplyPhotochem || !usePhotochemBoundary_ ||
+      photochemRadiusSI_ <= 0.0 || cell_status(iLev).empty() ||
+      centerPeState[iLev].empty() || centerPeRho[iLev].empty())
+    return;
+
+  const Real rPhoto = photochemRadiusSI_ * fi->get_Si2NoL();
+  const Real rPhoto2 = rPhoto * rPhoto;
+  const Real* bc = get_body_center();
+  const Real bc0 = bc[0];
+  const Real bc1 = bc[1];
+  const Real bc2 = (nDim > 2) ? bc[2] : 0.0;
+  const auto& probLo = Geom(iLev).ProbLo();
+  const auto& dx = Geom(iLev).CellSize();
+  const Real plo0 = probLo[0];
+  const Real plo1 = probLo[1];
+  const Real plo2 = (nDim > 2) ? probLo[2] : 0.0;
+  const Real dx0 = dx[0];
+  const Real dx1 = dx[1];
+  const Real dx2 = (nDim > 2) ? dx[2] : 0.0;
+  const Real bodyTe = bodyElectronTemp;
+  const Real peMinLocal = peMin;
+  const int nComps = nPeComps_;
+  const bool doReset = instantReset || (bodyPePhotochemRelax <= 0.0);
+  const Real alpha = doReset ? 0.0 : (dt / bodyPePhotochemRelax);
+  const Real invOnePlusAlpha = doReset ? 1.0 : (1.0 / (1.0 + alpha));
+
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
+    const Box& vBox = mfi.validbox();
+    const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
+    const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].const_array();
+    const Array4<int const>& cStat = cell_status(iLev)[mfi].const_array();
+
+    parallel_for_omp(vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (bit::is_body(cStat(i, j, k)))
+        return;
+
+      const Real x = plo0 + (i + 0.5) * dx0 - bc0;
+      const Real y = plo1 + (j + 0.5) * dx1 - bc1;
+      Real r2 = x * x + y * y;
+      if constexpr (nDim > 2) {
+        const Real z = plo2 + (k + 0.5) * dx2 - bc2;
+        r2 += z * z;
+      }
+
+      if (r2 < rPhoto2) {
+        const Real ne = amrex::max(arrRho(i, j, k), static_cast<Real>(0.0));
+        const Real pTarget = amrex::max(ne * bodyTe, peMinLocal);
+        if (doReset) {
+          for (int c = 0; c < nComps; ++c) {
+            arrPe(i, j, k, c) = pTarget;
+          }
+        } else {
+          for (int c = 0; c < nComps; ++c) {
+            arrPe(i, j, k, c) = amrex::max(
+                (arrPe(i, j, k, c) + alpha * pTarget) * invOnePlusAlpha,
+                peMinLocal);
+          }
+        }
+      }
+    });
+  }
+}
+
+//==========================================================
 void Pic::apply_centerPe_BC(int iLev) {
   MultiFab& mf = centerPeState[iLev];
   mf.FillBoundary(Geom(iLev).periodicity());
@@ -1468,6 +1827,10 @@ void Pic::apply_centerPe_BC(int iLev) {
     }
   }
 
+  if (use_body()) {
+    apply_centerPe_body_bc(iLev, mf);
+  }
+
   apply_fake2d_k_clamp(mf);
   mf.FillBoundary(Geom(iLev).periodicity());
 }
@@ -1501,6 +1864,23 @@ void Pic::compute_node_electron_pressure(int iLev, const MultiFab& nodeNe,
         fi->get_iPe() >= 0 && bcField.has(FieldBC::coupled)) {
       fill_ext_dir(cell_status(iLev), centerTmp, 0, 1, &Pic::get_center_Pe,
                    iLev, &bcField);
+    }
+    // Pic::fill_plasma_state() rescales nodePe by 1/f_outside assuming body
+    // cells contribute 0 to average_center_to_node. Zero body cells here so
+    // non-zero body ghosts in centerPeState never inflate surface-node Pe.
+    if (use_body() && !cell_status(iLev).empty()) {
+      for (MFIter mfi(centerTmp, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+        const Box gbox = mfi.growntilebox(1) & cell_status(iLev)[mfi].box();
+        const Array4<Real>& arr = centerTmp[mfi].array();
+        const Array4<int const>& cStat = cell_status(iLev)[mfi].const_array();
+        parallel_for_omp(gbox,
+                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           if (bit::is_body(cStat(i, j, k))) {
+                             arr(i, j, k, 0) = 0.0;
+                           }
+                         });
+      }
+      centerTmp.FillBoundary(Geom(iLev).periodicity());
     }
     average_center_to_node(centerTmp, nodePe);
     return;
@@ -1590,6 +1970,7 @@ void Pic::init_electron_pressure(int iLev) {
       }
     });
   }
+  apply_photochem_electron_bc(iLev, 0.0, true);
   apply_centerPe_BC(iLev);
 }
 
@@ -2063,6 +2444,10 @@ void Pic::update_Pe_hybrid() {
     for (int iLev = finestLevel(); iLev > 0; iLev--)
       average_down(centerPeState[iLev], centerPeState[iLev - 1], 0, nPeComps_,
                    refRatio(iLev - 1));
+    if (use_body()) {
+      for (int iLev = 0; iLev < finestLevel(); ++iLev)
+        apply_centerPe_BC(iLev);
+    }
   }
 
   update_max_evolved_Te();
@@ -2079,6 +2464,10 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
   //--------------------------------------------------------------------
 
   electron_velocity_at_nodes(iLev);
+  // Keep cell-centered n_e fresh before advection so #ELECTRONBODY cold ghosts
+  // use the current step's exterior density.
+  nodePeRho[iLev].FillBoundary(Geom(iLev).periodicity());
+  average_node_to_center(nodePeRho[iLev], centerPeRho[iLev]);
   advect_electron_pressure(iLev, dt);
   add_ohmic_heating(iLev, dt);
 
@@ -2091,6 +2480,7 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
   if (useAnisoPe) {
     apply_electron_isotropization(iLev, dt);
   }
+  apply_photochem_electron_bc(iLev, dt, false);
 
   apply_centerPe_BC(iLev);
 }
@@ -2149,6 +2539,9 @@ void Pic::electron_velocity_at_nodes(int iLev) {
         }
       }
     });
+  }
+  if (use_body() && body_particle_bc() == ParticleBC::absorb) {
+    extrapolate_body_ue(iLev);
   }
   apply_pe_zero_gradient_bc(iLev, nodePeVec[iLev]);
   apply_fake2d_k_clamp(nodePeVec[iLev]);
@@ -2249,7 +2642,11 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
             Geom(iLev), cell_status(iLev), *get_cell_interp());
       }
       apply_pe_zero_gradient_bc(iLev, mf);
+      if (use_body()) {
+        apply_centerPe_body_bc(iLev, mf);
+      }
       apply_fake2d_k_clamp(mf);
+      mf.FillBoundary(Geom(iLev).periodicity());
     };
 
     apply_centerPe_BC(iLev);

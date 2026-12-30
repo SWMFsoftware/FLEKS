@@ -627,6 +627,43 @@ which is unconditionally stable.
 Pi is computed from the scalar ion pressure Tr(P_i)/3 in nodePlasma.
 </command>
 
+<command name="ELECTRONBODY" alias="ELECTRONBODY_FLEKS0,ELECTRONBODY_FLEKS1,ELECTRONBODY_FLEKS2" multiple="T">
+  <parameter name="bodyPeBC" type="string" default="neumann">
+    <option name="neumann" value="neumann"/>
+    <option name="zero_gradient" value="zero_gradient"/>
+    <option name="cold" value="cold"/>
+    <option name="dirichlet" value="dirichlet"/>
+  </parameter>
+  <if expr="$bodyPeBC eq 'cold' or $bodyPeBC eq 'dirichlet'">
+    <parameter name="bodyTeEV" type="real" min="0" default="0.0"/>
+    <parameter name="applyInPhotochemShell" type="logical" required="F" default="F"/>
+    <parameter name="photochemRelaxTimeSI" type="real" required="F" min="0" default="0.0"/>
+  </if>
+
+#ELECTRONBODY
+cold                    bodyPeBC
+0.25                    bodyTeEV
+T                       applyInPhotochemShell
+0.0                     photochemRelaxTimeSI
+
+Configure the inner-body boundary condition for the evolved electron pressure
+equation (#ELECTRONPRESSURE T) when #BODY is defined.
+
+- `neumann` (default when omitted): fills two layers of body ghost cells with
+  the exterior neighbor average (zero normal gradient across the body wall).
+- `cold` (`dirichlet`): sets the first layer of body ghost cells to
+  max(&lt;n_e&gt;_ext * bodyTeEV, peMin) (isotropic when #ELECTRONANISO is active)
+  and copies that layer into the second body layer for MUSCL stencils.
+- `applyInPhotochemShell` (optional, default F): when T and #BODYBOUNDARY
+  enables a photochemical radius `rPhotochem`, applies two-sided thermalization
+  of Pe toward max(n_e * bodyTeEV, peMin) in non-body cells with
+  r &lt; rPhotochem.
+- `photochemRelaxTimeSI` (optional, default 0.0 s): relaxation timescale tau
+  [s] in the photochemical shell. 0 resets Pe directly to the target; &gt; 0
+  uses the unconditionally stable point-implicit relaxation
+  (Pe + dt/tau * P_target) / (1 + dt/tau).
+</command>
+
 <command name="ELECTRONHEATING" alias="ELECTRONHEATING_FLEKS0,ELECTRONHEATING_FLEKS1,ELECTRONHEATING_FLEKS2" multiple="T">
   <parameter name="useOhmicHeating" type="logical" default="T"/>
 

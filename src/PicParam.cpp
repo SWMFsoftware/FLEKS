@@ -972,6 +972,31 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     if (useHeatExchange) {
       param.read_var("collisionFactor", collisionFactor);
     }
+  } else if (command == "#ELECTRONBODY") {
+    hasElectronPressure_ = true;
+    hasElectronBody_ = true;
+    std::string bcStr;
+    param.read_var("bodyPeBC", bcStr);
+    if (bcStr == "neumann" || bcStr == "zero_gradient") {
+      bodyPeBC_ = ElectronBodyBC::Neumann;
+    } else if (bcStr == "cold" || bcStr == "dirichlet") {
+      bodyPeBC_ = ElectronBodyBC::Cold;
+      param.read_var("bodyTeEV", bodyElectronTempEV);
+      if (bodyElectronTempEV < 0.0)
+        Abort("Invalid #ELECTRONBODY: bodyTeEV must be >= 0.");
+      bool progress = true;
+      while (progress) {
+        progress =
+            param.read_optional("applyInPhotochemShell", bodyPeApplyPhotochem);
+        progress |=
+            param.read_optional("photochemRelaxTimeSI", bodyPePhotochemRelaxSI);
+      }
+      if (bodyPePhotochemRelaxSI < 0.0)
+        Abort("Invalid #ELECTRONBODY: photochemRelaxTimeSI must be >= 0.");
+    } else {
+      Abort("Invalid #ELECTRONBODY: bodyPeBC '" + bcStr +
+            "' not recognized. Use 'neumann' or 'cold'.");
+    }
   } else if (command == "#ELECTRONHEATING") {
     hasElectronPressure_ = true;
     param.read_var("useOhmicHeating", useOhmicHeating);
@@ -1426,6 +1451,21 @@ void Pic::post_process_param() {
     bodyBoundarySet_ = false;
   }
 
+  if (hasElectronBody_) {
+    if (!useElectronPressureEq) {
+      Print() << "  Warning: #ELECTRONBODY is ignored because "
+                 "#ELECTRONPRESSURE T is not active.\n";
+    }
+    if (!use_body()) {
+      Print() << "  Warning: #ELECTRONBODY is ignored because no #BODY is "
+                 "defined.\n";
+    } else if (bodyPeBC_ == ElectronBodyBC::Cold && bodyPeApplyPhotochem &&
+               !usePhotochemBoundary_) {
+      Print() << "  Warning: #ELECTRONBODY applyInPhotochemShell has no effect "
+                 "without #BODYBOUNDARY ... photochemical.\n";
+    }
+  }
+
   // A conducting inner body makes the *total* field tangential (see
   // project_body_B), so an intrinsic field is allowed and the combination is no
   // longer rejected here.
@@ -1670,6 +1710,7 @@ void Pic::finalize_units_conversion() {
   convert_electron_heat_conduction();
   convert_electron_collision();
   convert_electron_aniso();
+  convert_electron_body();
   convert_inflow_state();
   convert_intrinsic_B();
   convert_ionosphere_emission();
@@ -2007,6 +2048,27 @@ void Pic::convert_electron_aniso() {
             << ", firehoseLimit = " << (usePeInstabilityLimit ? "T" : "F")
             << "\n";
   }
+}
+
+//==========================================================
+// SI -> code conversion for inner-body electron pressure BC (#ELECTRONBODY).
+void Pic::convert_electron_body() {
+  if (!useElectronPressureEq || bodyPeBC_ != ElectronBodyBC::Cold)
+    return;
+
+  const Real unormSI = fi->get_unorm_si();
+  bodyElectronTemp =
+      bodyElectronTempEV * cUnitChargeSI / (cProtonMassSI * unormSI * unormSI);
+  const Real Si2NoT = fi->get_Si2NoL() / fi->get_Si2NoV();
+  bodyPePhotochemRelax =
+      (bodyPePhotochemRelaxSI > 0.0) ? (bodyPePhotochemRelaxSI * Si2NoT) : 0.0;
+  Print() << "  #ELECTRONBODY: cold, bodyTeEV = " << bodyElectronTempEV
+          << " [eV] -> " << bodyElectronTemp << " [code units]";
+  if (bodyPeApplyPhotochem) {
+    Print() << ", applyInPhotochemShell = T, photochemRelaxTimeSI = "
+            << bodyPePhotochemRelaxSI << " [s]";
+  }
+  Print() << "\n";
 }
 
 //==========================================================
