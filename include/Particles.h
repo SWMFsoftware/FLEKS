@@ -82,6 +82,19 @@ struct ResampleSortKey {
   int ip;
 };
 
+struct MergeParticle {
+  amrex::Real x;
+  amrex::Real y;
+#if (AMREX_SPACEDIM > 2)
+  amrex::Real z;
+#endif
+  amrex::Real u;
+  amrex::Real v;
+  amrex::Real w;
+  amrex::Real q;
+  int ip;
+};
+
 // Persistent per-species GPU scratch for level-batched resampling.
 template <class ParticleType> struct FleksResampleScratch {
   amrex::Gpu::DeviceVector<int> cellBin;
@@ -96,7 +109,9 @@ template <class ParticleType> struct FleksResampleScratch {
   amrex::Gpu::DeviceVector<int> selCellOff;
   amrex::Gpu::DeviceVector<int> curPos;
   amrex::Gpu::DeviceVector<ResampleSortKey> selKeys;
+  amrex::Gpu::DeviceVector<MergeParticle> mergeParts;
   amrex::Gpu::DeviceVector<int> selCellList;
+  amrex::Gpu::DeviceVector<int> dMergeMeta;
   amrex::Gpu::DeviceVector<int> dBoxAddCnt;
   amrex::Gpu::DeviceVector<std::size_t> dBoxNewOff;
   amrex::Gpu::DeviceVector<std::size_t> dBoxOldN;
@@ -112,6 +127,7 @@ template <class ParticleType> struct FleksResampleScratch {
   amrex::Gpu::PinnedVector<amrex::Array4<int const> > hTppcArrs;
   amrex::Gpu::PinnedVector<amrex::Array4<int const> > hStatusArrs;
   amrex::Gpu::PinnedVector<int> hBoxAddCnt;
+  amrex::Gpu::PinnedVector<int> hMergeMeta;
   amrex::Gpu::PinnedVector<std::size_t> hBoxNewOff;
   amrex::Gpu::PinnedVector<std::size_t> hBoxOldN;
   amrex::Gpu::PinnedVector<int> hostSelCount;

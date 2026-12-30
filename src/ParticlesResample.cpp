@@ -10,6 +10,7 @@
 #include "InitialCondition.h"
 #include "Morton.h"
 #include "Particles.h"
+#include "RandNumHD.h"
 #include "SWMFInterface.h"
 #include "Timer.h"
 #include "Utility.h"
@@ -903,6 +904,851 @@ void apply_binary_split_level_gpu(
 
   // Pass 4 reads persistent scratch buffers (and copyAsync reads sc.h*) that
   // the next AMR level or resampling stage immediately overwrites.
+  amrex::Gpu::streamSynchronize();
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE long calc_random_seed_dev(
+    int speciesID, int iCycle, int nxcg, int nycg, int nzcg, int ci, int cj,
+    int ck, long prodNPPC) noexcept {
+  const long nCellOffset = static_cast<long>(nxcg) * nycg * nzcg * iCycle +
+                           static_cast<long>(nycg) * nzcg * ci +
+                           static_cast<long>(nzcg) * cj + ck;
+  return static_cast<long>(speciesID + 3) * 7L * prodNPPC * nCellOffset;
+}
+
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE bool merge_part_less(
+    const MergeParticle& a, const MergeParticle& b) noexcept {
+  if (b.ip < 0)
+    return a.ip >= 0;
+  if (a.ip < 0)
+    return false;
+  if (amrex::Math::abs(a.x - b.x) >
+      Real(1e-9) * (amrex::Math::abs(a.x) + amrex::Math::abs(b.x)))
+    return a.x > b.x;
+  if (amrex::Math::abs(a.u - b.u) >
+      Real(1e-9) * (amrex::Math::abs(a.u) + amrex::Math::abs(b.u)))
+    return a.u > b.u;
+  return a.ip < b.ip;
+}
+
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE int find_parity_bin(Real v, Real vMin,
+                                                        Real dv, Real invDv,
+                                                        Real buf, int nCell,
+                                                        int parity) noexcept {
+  const int ic =
+      amrex::min(nCell - 1, amrex::max(0, fastfloor((v - vMin) * invDv)));
+  if ((ic & 1) == parity)
+    return ic;
+  if (ic > 0) {
+    const Real bMaxL = vMin + (static_cast<Real>(ic) + buf) * dv;
+    if (v <= bMaxL)
+      return ic - 1;
+  }
+  if (ic + 1 < nCell) {
+    const Real bMinR = vMin + (static_cast<Real>(ic + 1) - buf) * dv;
+    if (v >= bMinR)
+      return ic + 1;
+  }
+  return -1;
+}
+
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE bool gauss_elimination_5x6_dev(
+    Real* a, Real* x, const Real* ref) noexcept {
+  constexpr int m = 5;
+  constexpr int n = 6;
+  for (int i = 0; i < m - 1; ++i) {
+    for (int k = i + 1; k < m; ++k) {
+      if (amrex::Math::abs(a[i * n + i]) < amrex::Math::abs(a[k * n + i])) {
+        for (int j = 0; j < n; ++j) {
+          const Real tmp = a[i * n + j];
+          a[i * n + j] = a[k * n + j];
+          a[k * n + j] = tmp;
+        }
+      }
+    }
+    for (int k = i + 1; k < m; ++k) {
+      const Real piv = a[i * n + i];
+      if (!(amrex::Math::abs(piv) > ref[i]))
+        return false;
+      const Real term = a[k * n + i] / piv;
+      for (int j = 0; j < n; ++j) {
+        a[k * n + j] -= term * a[i * n + j];
+      }
+    }
+  }
+  for (int i = m - 1; i >= 0; --i) {
+    Real sum = a[i * n + (n - 1)];
+    for (int j = i + 1; j < n - 1; ++j) {
+      sum -= a[i * n + j] * x[j];
+    }
+    const Real piv = a[i * n + i];
+    if (!(amrex::Math::abs(piv) > ref[i]))
+      return false;
+    x[i] = sum / piv;
+  }
+  for (int i = 0; i < m; ++i) {
+    if (amrex::isnan(x[i]) || amrex::isinf(x[i]))
+      return false;
+  }
+  return true;
+}
+
+AMREX_GPU_DEVICE AMREX_FORCE_INLINE bool validate_merged_weights_dev(
+    const MergeParticle* sP, const int* idx_I, const Real* x, int nPartCombine,
+    int nPartNew, Real mergeRatioMax) noexcept {
+  const Real c0 = static_cast<Real>(nPartCombine) /
+                  static_cast<Real>(nPartNew) * mergeRatioMax;
+  for (int ip = 0; ip < nPartNew; ++ip) {
+    const Real pold = sP[idx_I[ip]].q;
+    const Real pnew = x[ip];
+    const bool sameSign = (pold > Real(0.0) && pnew > Real(0.0)) ||
+                          (pold < Real(0.0) && pnew < Real(0.0));
+    if (amrex::isnan(pnew) || amrex::isinf(pnew) || !sameSign)
+      return false;
+    const Real apold = amrex::Math::abs(pold);
+    const Real apnew = amrex::Math::abs(pnew);
+    if (apnew > c0 * apold || apold > c0 * apnew)
+      return false;
+  }
+  return true;
+}
+
+template <bool FastMerge, class ParticleType, class TileType>
+void apply_merge_level_gpu(
+    ResampleLevelBatch<ParticleType, TileType>& batch,
+    const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& invDx, int iup, int ivp,
+    int iwp, int iqp, int speciesID, int iCycle, int nxcg, int nycg, int nzcg,
+    long prod777, int nPartCombine, int nPartNew, int nMergeTry,
+    Real mergeThresholdDistance, Real velBinBufferSize, Real mergeRatioMax,
+    Real mergePartRatioMax, bool mergeLight, int totalSel, int maxSelCnt,
+    int maxNCell) {
+  auto& sc = batch.sc;
+  const int nBoxes = batch.nBoxes;
+  const int totalNP = batch.totalNP;
+  const int totalBins = batch.totalBins;
+
+  sc.selCellOff.resize(totalBins);
+  const int totalSelCells = amrex::Scan::ExclusiveSum(
+      totalBins, sc.cellFlag.data(), sc.selCellOff.data());
+  if (totalSelCells <= 0)
+    return;
+
+  sc.curPos.resize(totalBins);
+  sc.mergeParts.resize(totalSel);
+  sc.selCellList.resize(totalSelCells);
+
+  int* const curAll = sc.curPos.data();
+  MergeParticle* const mpPtr = sc.mergeParts.data();
+  int* const selCellListPtr = sc.selCellList.data();
+  const int* const binAll = sc.cellBin.data();
+  const int* const selCntAll = sc.selCount.data();
+  const int* const selOffAll = sc.selOff.data();
+  const int* const flagAll = sc.cellFlag.data();
+  const int* const selCellOffAll = sc.selCellOff.data();
+  const ResampleBoxGpuMeta* const boxMetaPtr = sc.dBoxMeta.data();
+  const std::uintptr_t* const partPtrs = sc.dPartPtrs.data();
+
+  amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
+    curAll[gb] = 0;
+    if (flagAll[gb] > 0)
+      selCellListPtr[selCellOffAll[gb]] = gb;
+  });
+
+  amrex::ParallelFor(totalNP, [=] AMREX_GPU_DEVICE(int gip) noexcept {
+    const int lb = binAll[gip];
+    if (lb < 0)
+      return;
+    const int bi = find_resample_box(boxMetaPtr, nBoxes, gip, false);
+    const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+    const int gb = meta.binOff + lb;
+    if (selCntAll[gb] > 0) {
+      const int ip = gip - meta.partOff;
+      const ParticleType& p =
+          reinterpret_cast<const ParticleType*>(partPtrs[bi])[ip];
+      const int pos = selOffAll[gb] + amrex::Gpu::Atomic::Add(&curAll[gb], 1);
+      MergeParticle mp;
+      mp.x = p.pos(0);
+      mp.y = p.pos(1);
+#if (AMREX_SPACEDIM > 2)
+      mp.z = p.pos(2);
+#endif
+      mp.u = p.rdata(iup);
+      mp.v = p.rdata(ivp);
+      mp.w = p.rdata(iwp);
+      mp.q = p.rdata(iqp);
+      mp.ip = ip;
+      mpPtr[pos] = mp;
+    }
+  });
+
+  const Real invDx0 = invDx[0];
+  const Real invDx1 = invDx[1];
+#if (AMREX_SPACEDIM > 2)
+  const Real invDx2 = invDx[2];
+#else
+  const Real invDx2 = Real(0);
+#endif
+
+  // Tight dynamic shared-memory capacities (8-byte aligned sections first).
+  const int capCnt = (maxSelCnt <= 64) ? 64 : ((maxSelCnt <= 128) ? 128 : 256);
+  const int capNCell = amrex::max(3, maxNCell);
+  const int capHalf = (capNCell + 1) / 2;
+  const int capColorBins = capHalf * capHalf * capHalf;
+  constexpr int nThreads = 32;
+  constexpr int maxSolvers = 8;
+  const int dist2Elems = FastMerge ? 0 : capCnt;
+  const int xElems = FastMerge ? (maxSolvers * 16) : 0;
+  const std::size_t realBytes =
+      static_cast<std::size_t>(capCnt) * sizeof(MergeParticle) +
+      static_cast<std::size_t>(nThreads * 3 + dist2Elems + maxSolvers * 30 +
+                               maxSolvers * 5 + maxSolvers * 5 + xElems) *
+          sizeof(Real);
+  const std::size_t intBytes =
+      static_cast<std::size_t>(2 * capCnt + 4 * capColorBins + 1) * sizeof(int);
+  const std::size_t byteBytes =
+      static_cast<std::size_t>(3 * capCnt) * sizeof(std::uint8_t);
+  const std::size_t smemBytes = realBytes + intBytes + byteBytes;
+
+  launch_tiled_smem_gpu<
+      nThreads>(totalSelCells, smemBytes, [=] AMREX_GPU_DEVICE() noexcept {
+    const int cid = gpu_block_idx_x();
+    const int tid = gpu_thread_idx_x();
+    const int gb = selCellListPtr[cid];
+    const int bi = find_resample_box(boxMetaPtr, nBoxes, gb, true);
+    const ResampleBoxGpuMeta meta = boxMetaPtr[bi];
+    const int lb = gb - meta.binOff;
+    const int lx = lb % meta.len.x;
+    const int ly = (lb / meta.len.x) % meta.len.y;
+#if (AMREX_SPACEDIM > 2)
+    const int lz = lb / (meta.len.x * meta.len.y);
+#else
+        constexpr int lz = 0;
+#endif
+    const int ci = meta.lo.x + lx;
+    const int cj = meta.lo.y + ly;
+#if (AMREX_SPACEDIM > 2)
+    const int ck = meta.lo.z + lz;
+#else
+        constexpr int ck = 0;
+#endif
+    const int cnt = selCntAll[gb];
+    const int beg = selOffAll[gb];
+    if (cnt <= 0)
+      return;
+
+    // Shared-memory layout: 8-byte aligned first, then int, then uint8_t.
+    MergeParticle* const sP =
+        reinterpret_cast<MergeParticle*>(gpu_shared_mem<Real>());
+    Real* const sRed = reinterpret_cast<Real*>(sP + capCnt);
+    Real* const sDist2 = sRed + nThreads * 3;
+    Real* const sMat = sDist2 + dist2Elems;
+    Real* const sMu = sMat + maxSolvers * 30;
+    Real* const sRef = sMu + maxSolvers * 5;
+    Real* const sX = sRef + maxSolvers * 5;
+    int* const sPartIdx = reinterpret_cast<int*>(sX + xElems);
+    int* const sIdxI = sPartIdx + capCnt;
+    int* const sColorCnt = sIdxI + capCnt;
+    int* const sColorOff = sColorCnt + capColorBins;
+    int* const sColorCur = sColorOff + capColorBins;
+    int* const sActiveSlots = sColorCur + capColorBins;
+    int* const sMeta = sActiveSlots + capColorBins;
+    std::uint8_t* const sMerged = reinterpret_cast<std::uint8_t*>(sMeta + 1);
+    std::uint8_t* const sDeleted = sMerged + capCnt;
+    std::uint8_t* const sOutside = sDeleted + capCnt;
+
+    constexpr Real r0 = FastMerge ? Real(2.0) : Real(1.0);
+    const int nCell = static_cast<int>(
+        r0 * ceil((FastMerge ? Real(0.5) : Real(0.8)) *
+                  pow(static_cast<Real>(cnt), Real(1.0 / 3.0))));
+    if (nCell < 3 || nCell > capNCell)
+      return;
+
+    int nPow2 = 1;
+    while (nPow2 < cnt)
+      nPow2 <<= 1;
+
+    for (int i = tid; i < nPow2; i += nThreads) {
+      if (i < cnt) {
+        sP[i] = mpPtr[beg + i];
+      } else {
+        MergeParticle pad{};
+        pad.ip = -1;
+        sP[i] = pad;
+      }
+    }
+    for (int i = tid; i < cnt; i += nThreads) {
+      sMerged[i] = 0;
+      sDeleted[i] = 0;
+      sOutside[i] = 0;
+    }
+    gpu_block_sync();
+
+    // Parallel bitonic sort matching compare_two_parts (tie-break: ip).
+    for (int k = 2; k <= nPow2; k <<= 1) {
+      for (int j = k >> 1; j > 0; j >>= 1) {
+        for (int i = tid; i < nPow2; i += nThreads) {
+          const int ixj = i ^ j;
+          if (ixj > i) {
+            const bool asc = ((i & k) == 0);
+            const bool lt = merge_part_less(sP[i], sP[ixj]);
+            if (asc ? !lt : lt) {
+              const MergeParticle tmp = sP[i];
+              sP[i] = sP[ixj];
+              sP[ixj] = tmp;
+            }
+          }
+        }
+        gpu_block_sync();
+      }
+    }
+
+    // Parallel bulk velocity reduction.
+    Real su = Real(0), sv = Real(0), sw = Real(0);
+    for (int i = tid; i < cnt; i += nThreads) {
+      su += sP[i].u;
+      sv += sP[i].v;
+      sw += sP[i].w;
+    }
+    sRed[tid] = su;
+    sRed[nThreads + tid] = sv;
+    sRed[2 * nThreads + tid] = sw;
+    gpu_block_sync();
+    for (int off = nThreads >> 1; off > 0; off >>= 1) {
+      if (tid < off) {
+        sRed[tid] += sRed[tid + off];
+        sRed[nThreads + tid] += sRed[nThreads + tid + off];
+        sRed[2 * nThreads + tid] += sRed[2 * nThreads + tid + off];
+      }
+      gpu_block_sync();
+    }
+    const Real invCnt = Real(1.0) / static_cast<Real>(cnt);
+    const Real uBulk0 = sRed[0] * invCnt;
+    const Real uBulk1 = sRed[nThreads] * invCnt;
+    const Real uBulk2 = sRed[2 * nThreads] * invCnt;
+
+    // Parallel thermal speed reduction.
+    Real sth2 = Real(0);
+    for (int i = tid; i < cnt; i += nThreads) {
+      const Real du = sP[i].u - uBulk0;
+      const Real dv = sP[i].v - uBulk1;
+      const Real dw = sP[i].w - uBulk2;
+      sth2 += du * du + dv * dv + dw * dw;
+    }
+    sRed[tid] = sth2;
+    gpu_block_sync();
+    for (int off = nThreads >> 1; off > 0; off >>= 1) {
+      if (tid < off) {
+        sRed[tid] += sRed[tid + off];
+      }
+      gpu_block_sync();
+    }
+
+    const long seed = calc_random_seed_dev(speciesID, iCycle, nxcg, nycg, nzcg,
+                                           ci, cj, ck, prod777);
+    if (tid == 0) {
+      const Real thVel = sqrt(sRed[0] * invCnt);
+      const Real velNorm =
+          (thVel < Real(1e-13)) ? Real(0.0) : Real(1.0) / (Real(0.5) * thVel);
+      const Real dv = (Real(2.0) * r0 * thVel) / static_cast<Real>(nCell);
+      const Real invDv = (dv < Real(1e-13)) ? Real(0.0) : Real(1.0) / dv;
+      RandNumHD localRng(seed);
+      const Real s0 = (localRng() - Real(0.5)) * dv;
+      const Real s1 = (localRng() - Real(0.5)) * dv;
+      const Real s2 = (localRng() - Real(0.5)) * dv;
+      sRed[0] = -r0 * thVel + uBulk0 + s0;
+      sRed[1] = -r0 * thVel + uBulk1 + s1;
+      sRed[2] = -r0 * thVel + uBulk2 + s2;
+      sRed[3] = r0 * thVel + uBulk0 + s0;
+      sRed[4] = r0 * thVel + uBulk1 + s1;
+      sRed[5] = r0 * thVel + uBulk2 + s2;
+      sRed[6] = dv;
+      sRed[7] = invDv;
+      sRed[8] = velNorm;
+    }
+    gpu_block_sync();
+
+    const Real vMin0 = sRed[0], vMin1 = sRed[1], vMin2 = sRed[2];
+    const Real vMax0 = sRed[3], vMax1 = sRed[4], vMax2 = sRed[5];
+    const Real dv = sRed[6];
+    const Real invDv = sRed[7];
+    const Real velNorm = sRed[8];
+
+    // Mark particles outside the velocity box once.
+    for (int pid = tid; pid < cnt; pid += nThreads) {
+      const Real u = sP[pid].u;
+      const Real v = sP[pid].v;
+      const Real w = sP[pid].w;
+      if (u < vMin0 || u > vMax0 || v < vMin1 || v > vMax1 || w < vMin2 ||
+          w > vMax2) {
+        sOutside[pid] = 1;
+      }
+    }
+    gpu_block_sync();
+
+    // Hoist captures outside if constexpr for CUDA 12.6 extended lambdas.
+    const int nCombCfg = nPartCombine;
+    const int nNewCfg = nPartNew;
+    const int nTryCfg = nMergeTry;
+    const Real threshDist = mergeThresholdDistance;
+    const Real ratioMaxCfg = mergeRatioMax;
+    const Real partRatioMaxCfg = mergePartRatioMax;
+    const bool mergeLightCfg = mergeLight;
+    const Real threshDist2 = threshDist * threshDist;
+    const Real bufCfg = velBinBufferSize;
+    const long seedCfg = seed;
+    (void)invDx0;
+    (void)invDx1;
+    (void)invDx2;
+    (void)threshDist2;
+    (void)nTryCfg;
+    (void)ratioMaxCfg;
+    (void)partRatioMaxCfg;
+    (void)mergeLightCfg;
+    (void)seedCfg;
+
+    // 8-color 3D checkerboard: within each color, bins are strictly
+    // particle-disjoint when velBinBufferSize < 0.5, so up to maxSolvers
+    // bins solve in parallel with disjoint shared-memory slices.
+    for (int color = 0; color < 8; ++color) {
+      const int cx = color & 1;
+      const int cy = (color >> 1) & 1;
+      const int cz = (color >> 2) & 1;
+      const int nxC = (nCell - cx + 1) >> 1;
+      const int nyC = (nCell - cy + 1) >> 1;
+      const int nzC = (nCell - cz + 1) >> 1;
+      const int nColorBins = nxC * nyC * nzC;
+      if (nColorBins <= 0)
+        continue;
+
+      for (int s = tid; s < nColorBins; s += nThreads) {
+        sColorCnt[s] = 0;
+      }
+      gpu_block_sync();
+
+      for (int pid = tid; pid < cnt; pid += nThreads) {
+        if (sOutside[pid] || sMerged[pid])
+          continue;
+        const int xc =
+            find_parity_bin(sP[pid].u, vMin0, dv, invDv, bufCfg, nCell, cx);
+        if (xc < 0)
+          continue;
+        const int yc =
+            find_parity_bin(sP[pid].v, vMin1, dv, invDv, bufCfg, nCell, cy);
+        if (yc < 0)
+          continue;
+        const int zc =
+            find_parity_bin(sP[pid].w, vMin2, dv, invDv, bufCfg, nCell, cz);
+        if (zc < 0)
+          continue;
+        const int slot = ((xc >> 1) * nyC + (yc >> 1)) * nzC + (zc >> 1);
+        amrex::Gpu::Atomic::AddNoRet(&sColorCnt[slot], 1);
+      }
+      gpu_block_sync();
+
+      if (tid == 0) {
+        int off = 0;
+        int nAct = 0;
+        for (int s = 0; s < nColorBins; ++s) {
+          sColorOff[s] = off;
+          sColorCur[s] = 0;
+          const int c = sColorCnt[s];
+          if (c >= nNewCfg + 1) {
+            sActiveSlots[nAct++] = s;
+            off += c;
+          }
+        }
+        sMeta[0] = nAct;
+      }
+      gpu_block_sync();
+
+      const int nActive = sMeta[0];
+      if (nActive == 0)
+        continue;
+
+      for (int pid = tid; pid < cnt; pid += nThreads) {
+        if (sOutside[pid] || sMerged[pid])
+          continue;
+        const int xc =
+            find_parity_bin(sP[pid].u, vMin0, dv, invDv, bufCfg, nCell, cx);
+        if (xc < 0)
+          continue;
+        const int yc =
+            find_parity_bin(sP[pid].v, vMin1, dv, invDv, bufCfg, nCell, cy);
+        if (yc < 0)
+          continue;
+        const int zc =
+            find_parity_bin(sP[pid].w, vMin2, dv, invDv, bufCfg, nCell, cz);
+        if (zc < 0)
+          continue;
+        const int slot = ((xc >> 1) * nyC + (yc >> 1)) * nzC + (zc >> 1);
+        if (sColorCnt[slot] >= nNewCfg + 1) {
+          const int pos =
+              sColorOff[slot] + amrex::Gpu::Atomic::Add(&sColorCur[slot], 1);
+          sPartIdx[pos] = pid;
+        }
+      }
+      gpu_block_sync();
+
+      for (int wBase = 0; wBase < nActive; wBase += maxSolvers) {
+        if (tid < maxSolvers && wBase + tid < nActive) {
+          const int slot = sActiveSlots[wBase + tid];
+          const int m = sColorCnt[slot];
+          const int sBeg = sColorOff[slot];
+          int* const pIdx = sPartIdx + sBeg;
+          int* const idxI = sIdxI + sBeg;
+          Real* const mat = sMat + tid * 30;
+          Real* const mu = sMu + tid * 5;
+          Real* const ref = sRef + tid * 5;
+
+          if constexpr (!FastMerge) {
+            if (m >= nCombCfg) {
+              Real* const d2Arr = sDist2 + sBeg;
+              // Accurate 6 -> 5 merge.
+              Real midX = Real(0), midY = Real(0), midZ = Real(0);
+              Real midU = Real(0), midV = Real(0), midW = Real(0);
+              for (int i = 0; i < m; ++i) {
+                const MergeParticle& p = sP[pIdx[i]];
+                midX += p.x;
+                midY += p.y;
+#if (AMREX_SPACEDIM > 2)
+                midZ += p.z;
+#endif
+                midU += p.u;
+                midV += p.v;
+                midW += p.w;
+              }
+              const Real invM = Real(1.0) / static_cast<Real>(m);
+              midX *= invM;
+              midY *= invM;
+              midZ *= invM;
+              midU *= invM;
+              midV *= invM;
+              midW *= invM;
+
+              // Distance^2 to center + insertion sort ascending
+              // (tie-break by idx so result is independent of scatter
+              // order).
+              for (int i = 0; i < m; ++i) {
+                const int idx = pIdx[i];
+                const MergeParticle& p = sP[idx];
+                const Real dxp = (p.x - midX) * invDx0;
+                const Real dyp = (p.y - midY) * invDx1;
+#if (AMREX_SPACEDIM > 2)
+                const Real dzp = (p.z - midZ) * invDx2;
+                const Real dl2 = dxp * dxp + dyp * dyp + dzp * dzp;
+#else
+                    const Real dl2 = dxp * dxp + dyp * dyp;
+#endif
+                const Real dup = (p.u - midU) * velNorm;
+                const Real dvp = (p.v - midV) * velNorm;
+                const Real dwp = (p.w - midW) * velNorm;
+                const Real d2 = dl2 + dup * dup + dvp * dvp + dwp * dwp;
+                int j = i;
+                while (j > 0) {
+                  const Real prev = d2Arr[j - 1];
+                  const int prevIdx = pIdx[j - 1];
+                  const bool diff =
+                      amrex::Math::abs(d2 - prev) > Real(1e-9) * (d2 + prev);
+                  if (diff ? (d2 < prev) : (idx < prevIdx)) {
+                    d2Arr[j] = prev;
+                    pIdx[j] = prevIdx;
+                    --j;
+                  } else {
+                    break;
+                  }
+                }
+                d2Arr[j] = d2;
+                pIdx[j] = idx;
+              }
+
+              midX = Real(0);
+              midY = Real(0);
+              midZ = Real(0);
+              midU = Real(0);
+              midV = Real(0);
+              midW = Real(0);
+              for (int ip = 0; ip < nCombCfg; ++ip) {
+                const int idx = pIdx[ip];
+                idxI[ip] = idx;
+                const MergeParticle& p = sP[idx];
+                midX += p.x;
+                midY += p.y;
+#if (AMREX_SPACEDIM > 2)
+                midZ += p.z;
+#endif
+                midU += p.u;
+                midV += p.v;
+                midW += p.w;
+              }
+              const Real invC = Real(1.0) / static_cast<Real>(nCombCfg);
+              midX *= invC;
+              midY *= invC;
+              midZ *= invC;
+              midU *= invC;
+              midV *= invC;
+              midW *= invC;
+
+              bool doCombine = true;
+              for (int ip = 0; ip < nCombCfg; ++ip) {
+                const MergeParticle& p = sP[idxI[ip]];
+                const Real dxp = (p.x - midX) * invDx0;
+                const Real dyp = (p.y - midY) * invDx1;
+#if (AMREX_SPACEDIM > 2)
+                const Real dzp = (p.z - midZ) * invDx2;
+                const Real dl2 = dxp * dxp + dyp * dyp + dzp * dzp;
+#else
+                    const Real dl2 = dxp * dxp + dyp * dyp;
+#endif
+                const Real dup = (p.u - midU) * velNorm;
+                const Real dvp = (p.v - midV) * velNorm;
+                const Real dwp = (p.w - midW) * velNorm;
+                if (dl2 + dup * dup + dvp * dvp + dwp * dwp > threshDist2) {
+                  doCombine = false;
+                  break;
+                }
+              }
+
+              if (doCombine) {
+                int pair1 = 0, pair2 = 0;
+                Real dis2Min = Real(1e30);
+                for (int ip1 = 0; ip1 < nCombCfg - 1; ++ip1) {
+                  const MergeParticle& p1 = sP[idxI[ip1]];
+                  for (int ip2 = ip1 + 1; ip2 < nCombCfg; ++ip2) {
+                    const MergeParticle& p2 = sP[idxI[ip2]];
+                    const Real dxp = (p1.x - p2.x) * invDx0;
+                    const Real dyp = (p1.y - p2.y) * invDx1;
+#if (AMREX_SPACEDIM > 2)
+                    const Real dzp = (p1.z - p2.z) * invDx2;
+                    const Real dl2 = dxp * dxp + dyp * dyp + dzp * dzp;
+#else
+                        const Real dl2 = dxp * dxp + dyp * dyp;
+#endif
+                    const Real dup = (p1.u - p2.u) * velNorm;
+                    const Real dvp = (p1.v - p2.v) * velNorm;
+                    const Real dwp = (p1.w - p2.w) * velNorm;
+                    const Real dis2 = dl2 + dup * dup + dvp * dvp + dwp * dwp;
+                    if (dis2 < dis2Min) {
+                      dis2Min = dis2;
+                      pair1 = ip1;
+                      pair2 = ip2;
+                    }
+                  }
+                }
+                int iPartDel = pair1;
+                if (amrex::Math::abs(sP[idxI[pair1]].q) >
+                    Real(1.0 + 1e-9) * amrex::Math::abs(sP[idxI[pair2]].q)) {
+                  iPartDel = pair2;
+                }
+                const int tmpIdx = idxI[iPartDel];
+                idxI[iPartDel] = idxI[nCombCfg - 1];
+                idxI[nCombCfg - 1] = tmpIdx;
+
+                for (int t = 0; t < 30; ++t)
+                  mat[t] = Real(0.0);
+                for (int ip = 0; ip < nCombCfg; ++ip) {
+                  const MergeParticle& p = sP[idxI[ip]];
+                  const Real v2 = p.u * p.u + p.v * p.v + p.w * p.w;
+                  if (ip < 5) {
+                    mat[0 * 6 + ip] = Real(1.0);
+                    mat[1 * 6 + ip] = p.u;
+                    mat[2 * 6 + ip] = p.v;
+                    mat[3 * 6 + ip] = p.w;
+                    mat[4 * 6 + ip] = v2;
+                  }
+                  mat[0 * 6 + 5] += p.q;
+                  mat[1 * 6 + 5] += p.q * p.u;
+                  mat[2 * 6 + 5] += p.q * p.v;
+                  mat[3 * 6 + 5] += p.q * p.w;
+                  mat[4 * 6 + 5] += p.q * v2;
+                }
+                constexpr Real csmall = Real(1e-9);
+                const Real tmpR =
+                    csmall * amrex::Math::abs(Real(1.0) / mat[0 * 6 + 5]);
+                for (int i = 0; i < 5; ++i) {
+                  ref[i] = amrex::max(amrex::Math::abs(mat[i * 6 + 5] * tmpR),
+                                      csmall * tmpR);
+                }
+                if (gauss_elimination_5x6_dev(mat, mu, ref) &&
+                    validate_merged_weights_dev(sP, idxI, mu, nCombCfg, nNewCfg,
+                                                Real(2000.0))) {
+                  for (int ip = 0; ip < nNewCfg; ++ip) {
+                    const int idx = idxI[ip];
+                    sP[idx].q = mu[ip];
+                    sMerged[idx] = 1;
+                  }
+                  for (int ip = nNewCfg; ip < nCombCfg; ++ip) {
+                    const int idx = idxI[ip];
+                    sDeleted[idx] = 1;
+                    sMerged[idx] = 1;
+                  }
+                }
+              }
+            }
+          } else {
+            // Fast merge via exact 5x5 Schur complement:
+            //   x_p = q_p * (1 + c_p^T * mu)
+            //   (sum_{p<nNew} q_p c_p c_p^T) * mu = sum_{p>=nNew} q_p c_p
+            Real* const xOut = sX + tid * 16;
+            const int nOld = (nCombCfg > m) ? m : nCombCfg;
+            const int sIx = slot / (nyC * nzC);
+            const int sRem = slot - sIx * nyC * nzC;
+            const int sIy = sRem / nzC;
+            const int sIz = sRem - sIy * nzC;
+            const int iu = (sIx << 1) | cx;
+            const int iv = (sIy << 1) | cy;
+            const int iw = (sIz << 1) | cz;
+
+            // Insertion sort ascending by (|q|, x, idx) for determinism.
+            for (int i = 1; i < m; ++i) {
+              const int keyIdx = pIdx[i];
+              const MergeParticle keyP = sP[keyIdx];
+              int j = i;
+              while (j > 0) {
+                const int prevIdx = pIdx[j - 1];
+                const MergeParticle prevP = sP[prevIdx];
+                const Real ql = amrex::Math::abs(keyP.q);
+                const Real qr = amrex::Math::abs(prevP.q);
+                bool before = false;
+                if (amrex::Math::abs(ql - qr) > Real(1e-9) * (ql + qr)) {
+                  before = (ql < qr);
+                } else if (amrex::Math::abs(keyP.x - prevP.x) >
+                           Real(1e-9) * (amrex::Math::abs(keyP.x) +
+                                         amrex::Math::abs(prevP.x))) {
+                  before = (keyP.x < prevP.x);
+                } else {
+                  before = (keyIdx < prevIdx);
+                }
+                if (before) {
+                  pIdx[j] = prevIdx;
+                  --j;
+                } else {
+                  break;
+                }
+              }
+              pIdx[j] = keyIdx;
+            }
+
+            for (int iTry = 0; iTry < nTryCfg; ++iTry) {
+              const long sd = seedCfg + iu * 777 + iv * 77 + iw + iTry;
+              RandNumHD tryRng(sd);
+              if (mergeLightCfg) {
+                Real plight = Real(1e99);
+                Real pheavy = Real(0.0);
+                for (int ip = 0; ip < nOld; ++ip) {
+                  const int idx = pIdx[ip];
+                  idxI[ip] = idx;
+                  const Real wAbs = amrex::Math::abs(sP[idx].q);
+                  if (wAbs < plight)
+                    plight = wAbs;
+                  if (wAbs > pheavy)
+                    pheavy = wAbs;
+                }
+                if (pheavy / plight > partRatioMaxCfg)
+                  break;
+                for (int i = nOld - 1; i > 0; --i) {
+                  const int j =
+                      static_cast<int>(floor(tryRng() * static_cast<Real>(i)));
+                  if (i != j) {
+                    const int t = idxI[i];
+                    idxI[i] = idxI[j];
+                    idxI[j] = t;
+                  }
+                }
+              } else {
+                for (int ip = 0; ip < m; ++ip) {
+                  idxI[ip] = pIdx[ip];
+                }
+                for (int i = m - 1; i > 0; --i) {
+                  const int j =
+                      static_cast<int>(floor(tryRng() * static_cast<Real>(i)));
+                  if (i != j) {
+                    const int t = idxI[i];
+                    idxI[i] = idxI[j];
+                    idxI[j] = t;
+                  }
+                }
+              }
+
+              for (int t = 0; t < 30; ++t)
+                mat[t] = Real(0.0);
+              for (int ip = 0; ip < nNewCfg; ++ip) {
+                const MergeParticle& p = sP[idxI[ip]];
+                const Real q = p.q;
+                const Real e = Real(0.5) * (p.u * p.u + p.v * p.v + p.w * p.w);
+                const Real c[5] = { Real(1.0), p.u, p.v, p.w, e };
+                for (int a = 0; a < 5; ++a) {
+                  const Real qa = q * c[a];
+                  for (int b = a; b < 5; ++b) {
+                    mat[a * 6 + b] += qa * c[b];
+                  }
+                }
+              }
+              for (int a = 1; a < 5; ++a) {
+                for (int b = 0; b < a; ++b) {
+                  mat[a * 6 + b] = mat[b * 6 + a];
+                }
+              }
+              for (int ip = nNewCfg; ip < nOld; ++ip) {
+                const MergeParticle& p = sP[idxI[ip]];
+                const Real q = p.q;
+                const Real e = Real(0.5) * (p.u * p.u + p.v * p.v + p.w * p.w);
+                mat[0 * 6 + 5] += q;
+                mat[1 * 6 + 5] += q * p.u;
+                mat[2 * 6 + 5] += q * p.v;
+                mat[3 * 6 + 5] += q * p.w;
+                mat[4 * 6 + 5] += q * e;
+              }
+              constexpr Real csmall = Real(1e-9);
+              const Real s00 = amrex::Math::abs(mat[0]);
+              for (int a = 0; a < 5; ++a) {
+                ref[a] = amrex::max(csmall * amrex::Math::abs(mat[a * 6 + a]),
+                                    csmall * csmall * s00);
+              }
+              if (gauss_elimination_5x6_dev(mat, mu, ref)) {
+                for (int ip = 0; ip < nNewCfg; ++ip) {
+                  const MergeParticle& p = sP[idxI[ip]];
+                  const Real e =
+                      Real(0.5) * (p.u * p.u + p.v * p.v + p.w * p.w);
+                  xOut[ip] = p.q * (Real(1.0) + mu[0] + p.u * mu[1] +
+                                    p.v * mu[2] + p.w * mu[3] + e * mu[4]);
+                }
+                if (validate_merged_weights_dev(sP, idxI, xOut, nOld, nNewCfg,
+                                                ratioMaxCfg)) {
+                  for (int ip = 0; ip < nNewCfg; ++ip) {
+                    const int idx = idxI[ip];
+                    sP[idx].q = xOut[ip];
+                    sMerged[idx] = 1;
+                  }
+                  for (int ip = nNewCfg; ip < nOld; ++ip) {
+                    const int idx = idxI[ip];
+                    sDeleted[idx] = 1;
+                    sMerged[idx] = 1;
+                  }
+                  break;
+                }
+              }
+            }
+          }
+        }
+        gpu_block_sync();
+      }
+    }
+
+    // Parallel write-back of modified/deleted particles only.
+    ParticleType* const pData = reinterpret_cast<ParticleType*>(partPtrs[bi]);
+    for (int i = tid; i < cnt; i += nThreads) {
+      if (!sMerged[i])
+        continue;
+      ParticleType& dst = pData[sP[i].ip];
+      if (sDeleted[i]) {
+        dst.id() = -1;
+        dst.rdata(iqp) = Real(0.0);
+      } else {
+        dst.rdata(iqp) = sP[i].q;
+      }
+    }
+  });
+
   amrex::Gpu::streamSynchronize();
 }
 
@@ -2599,7 +3445,7 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
           batch(resampleScratch);
       if (!fleks_resample_detail::build_resample_level_histogram_gpu(
               *this, iLev, plo, invDx, iqp_, /*needMass=*/false,
-              /*useAbsMass=*/false, /*needMaxQ=*/false, /*zeroAddCount=*/false,
+              /*useAbsMass=*/false, /*needMaxQ=*/false, /*zeroAddCount=*/true,
               qomSign, batch, useTargetPPC ? tppcFab : nullptr, nullptr))
         continue;
 
@@ -2608,14 +3454,37 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
       const int totalBins = batch.totalBins;
       const int* const cntAll = sc.cellCount.data();
       int* const selCntAll = sc.selCount.data();
+      int* const overflowCntAll = sc.addCount.data();
+      sc.cellFlag.resize(totalBins);
+      sc.dMergeMeta.resize(3);
+      sc.hMergeMeta.resize(3);
+      int* const flagAll = sc.cellFlag.data();
+      int* const mergeMetaPtr = sc.dMergeMeta.data();
       const ResampleBoxGpuMeta* const boxMetaPtr = sc.dBoxMeta.data();
       const Array4<int const>* const tppcArrs =
           useTargetPPC ? sc.dTppcArrs.data() : nullptr;
+
+      const bool isFastMerge = fastMerge;
+      if (isFastMerge && nPartNew < 5)
+        continue;
+      const bool canUseDeviceMode =
+          velBinBufferSize < Real(0.5) &&
+          (isFastMerge
+               ? (nPartNew >= 5 && nPartNew <= 16 && nPartCombine > nPartNew &&
+                  nPartCombine <= 256)
+               : (nPartNew == 5 && nPartCombine >= 5 && nPartCombine <= 256));
+      constexpr int maxDeviceCnt = 256;
+      constexpr int maxDeviceNCell = 8;
+
+      amrex::ParallelFor(3, [=] AMREX_GPU_DEVICE(int i)
+                                noexcept { mergeMetaPtr[i] = 0; });
 
       amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
         const int cnt = cntAll[gb];
         if (cnt <= 0) {
           selCntAll[gb] = 0;
+          overflowCntAll[gb] = 0;
+          flagAll[gb] = 0;
           return;
         }
         int nGoal = nPartGoalLev;
@@ -2633,34 +3502,95 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
           nGoal = static_cast<int>(tppcArrs[bi](ci, cj, 0) * limit);
 #endif
         }
-        selCntAll[gb] = (cnt > nGoal) ? cnt : 0;
+        if (cnt <= nGoal) {
+          selCntAll[gb] = 0;
+          overflowCntAll[gb] = 0;
+          flagAll[gb] = 0;
+          return;
+        }
+        const Real r0Loc = isFastMerge ? Real(2.0) : Real(1.0);
+        const int nCellLoc = static_cast<int>(
+            r0Loc * ceil((isFastMerge ? Real(0.5) : Real(0.8)) *
+                         pow(static_cast<Real>(cnt), Real(1.0 / 3.0))));
+        if (nCellLoc < 3) {
+          selCntAll[gb] = 0;
+          overflowCntAll[gb] = 0;
+          flagAll[gb] = 0;
+          return;
+        }
+        if (canUseDeviceMode && cnt <= maxDeviceCnt &&
+            nCellLoc <= maxDeviceNCell) {
+          selCntAll[gb] = cnt;
+          overflowCntAll[gb] = 0;
+          flagAll[gb] = 1;
+          amrex::Gpu::Atomic::Max(&mergeMetaPtr[0], cnt);
+          amrex::Gpu::Atomic::Max(&mergeMetaPtr[2], nCellLoc);
+        } else {
+          selCntAll[gb] = 0;
+          overflowCntAll[gb] = cnt;
+          flagAll[gb] = 0;
+          amrex::Gpu::Atomic::AddNoRet(&mergeMetaPtr[1], 1);
+        }
       });
 
-      if (!fleks_resample_detail::finalize_resample_level_gpu(batch))
-        continue;
+      amrex::Gpu::copyAsync(amrex::Gpu::deviceToHost, sc.dMergeMeta.begin(),
+                            sc.dMergeMeta.end(), sc.hMergeMeta.begin());
+      const int totalSel = amrex::Scan::ExclusiveSum(
+          totalBins, sc.selCount.data(), sc.selOff.data());
+      const int maxSelCnt = sc.hMergeMeta[0];
+      const int overflowCells = sc.hMergeMeta[1];
+      const int maxNCell = sc.hMergeMeta[2];
 
-      HostFabCache tppcCache;
-      for (int bi = 0; bi < nBoxes; ++bi) {
-        if (sc.boxCellCnt[bi] <= 0)
-          continue;
-        const int gridIdx = sc.hBoxMeta[bi].gridIdx;
-        const Array4<int const> tppcHost =
-            useTargetPPC ? tppcCache.array(*tppcFab, gridIdx)
-                         : Array4<int const>();
-        int start = sc.boxSelOff[bi];
-        const int cBeg = sc.boxCellOff[bi];
-        const int cEnd = cBeg + sc.boxCellCnt[bi];
-        for (int ci = cBeg; ci < cEnd; ++ci) {
-          processCell(sc.cells[ci], sc.hostBuf.data() + start, sc.nPart[ci],
-                      tppcHost);
-          start += sc.nPart[ci];
+      if (totalSel > 0) {
+        const IntVect domSz = Geom(iLev).Domain().size();
+        const int nxcg = domSz[ix_];
+        const int nycg = domSz[iy_];
+        const int nzcg = (nDim > 2) ? domSz[iz_] : 1;
+        const int iCycle = tc->get_cycle();
+        const long prod777 = static_cast<long>(product(IntVect(777)));
+        if (isFastMerge) {
+          fleks_resample_detail::apply_merge_level_gpu<true>(
+              batch, invDx, iup_, ivp_, iwp_, iqp_, speciesID, iCycle, nxcg,
+              nycg, nzcg, prod777, nPartCombine, nPartNew, nMergeTry,
+              mergeThresholdDistance, velBinBufferSize, mergeRatioMax,
+              mergePartRatioMax, mergeLight, totalSel, maxSelCnt, maxNCell);
+        } else {
+          fleks_resample_detail::apply_merge_level_gpu<false>(
+              batch, invDx, iup_, ivp_, iwp_, iqp_, speciesID, iCycle, nxcg,
+              nycg, nzcg, prod777, nPartCombine, nPartNew, nMergeTry,
+              mergeThresholdDistance, velBinBufferSize, mergeRatioMax,
+              mergePartRatioMax, mergeLight, totalSel, maxSelCnt, maxNCell);
         }
       }
-      sc.hostNewBuf.clear();
-      Vector<int> zeroOff(nBoxes, 0);
-      Vector<int> zeroCnt(nBoxes, 0);
-      fleks_resample_detail::scatter_resample_level_gpu(batch, sc.hostNewBuf,
-                                                        zeroOff, zeroCnt);
+
+      if (overflowCells > 0) {
+        sc.selCount.swap(sc.addCount);
+        if (!fleks_resample_detail::finalize_resample_level_gpu(batch))
+          continue;
+
+        HostFabCache tppcCache;
+        for (int bi = 0; bi < nBoxes; ++bi) {
+          if (sc.boxCellCnt[bi] <= 0)
+            continue;
+          const int gridIdx = sc.hBoxMeta[bi].gridIdx;
+          const Array4<int const> tppcHost =
+              useTargetPPC ? tppcCache.array(*tppcFab, gridIdx)
+                           : Array4<int const>();
+          int start = sc.boxSelOff[bi];
+          const int cBeg = sc.boxCellOff[bi];
+          const int cEnd = cBeg + sc.boxCellCnt[bi];
+          for (int ci = cBeg; ci < cEnd; ++ci) {
+            processCell(sc.cells[ci], sc.hostBuf.data() + start, sc.nPart[ci],
+                        tppcHost);
+            start += sc.nPart[ci];
+          }
+        }
+        sc.hostNewBuf.clear();
+        Vector<int> zeroOff(nBoxes, 0);
+        Vector<int> zeroCnt(nBoxes, 0);
+        fleks_resample_detail::scatter_resample_level_gpu(batch, sc.hostNewBuf,
+                                                          zeroOff, zeroCnt);
+      }
     }
   }
 }
