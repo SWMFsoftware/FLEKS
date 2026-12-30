@@ -105,7 +105,7 @@ def _estimate_freq_from_real_series(times, values):
 def _validate_convection():
     files = _find_plots()
     if not files:
-        return True, "Passed (no .out plot files; skipped Ey check)"
+        return False, "No .out plot files found; cannot run analytic convection check"
     t_last, data = _load_out_columns(files[-1], ["Ey", "Bz"])
     if data is None:
         return False, "Could not parse Ey/Bz from convection .out plot"
@@ -129,7 +129,7 @@ def _validate_convection():
 def _validate_ambipolar():
     files = _find_plots()
     if not files:
-        return True, "Passed (no .out plot files; skipped ambipolar check)"
+        return False, "No .out plot files found; cannot run analytic ambipolar check"
     lx = 4.0
     kx = 2.0 * math.pi / lx
     pert = 0.02
@@ -193,7 +193,7 @@ def _validate_ambipolar():
 def _validate_whistler():
     files = _find_plots()
     if not files:
-        return True, "Passed (no .out plot files; skipped whistler check)"
+        return False, "No .out plot files found; cannot run analytic whistler check"
     lx = 6.4
     kx = 2.0 * math.pi / lx
     l_norm = 1.0e5

@@ -100,22 +100,31 @@ void Pic::get_fluid_state_for_points(const int nDim, const int nPoint,
       if (useElectronPressureEq) {
         dataPIC_I[iPePIC] =
             get_value_at_loc(centerPeState[iLev], Geom(iLev), xyz, 0);
-      } else if (!nodeHybridMoments.empty() &&
-                 iLev < static_cast<int>(nodeHybridMoments.size()) &&
-                 !nodeHybridMoments[iLev].empty()) {
-        const Real ne = get_value_at_loc(nodeHybridMoments[iLev], Geom(iLev),
-                                         xyz, iRhoQ_);
-        const Real p0 = electronDensity0 * electronTemperature;
-        const Real invRho0 =
-            (electronDensity0 > 0.0) ? (1.0 / electronDensity0) : 0.0;
-        dataPIC_I[iPePIC] =
-            (electronGamma == 1.0)
-                ? (electronTemperature * ne)
-                : ((ne > 0.0 && electronDensity0 > 0.0)
-                       ? p0 * std::pow(ne * invRho0, electronGamma)
-                       : 0.0);
       } else {
-        dataPIC_I[iPePIC] = 0.0;
+        const bool hasHybMom =
+            useSeparateHybridMoments_
+                ? (!nodeHybridMoments.empty() &&
+                   iLev < static_cast<int>(nodeHybridMoments.size()) &&
+                   !nodeHybridMoments[iLev].empty())
+                : (!nodePlasma.empty() &&
+                   nSpecies < static_cast<int>(nodePlasma.size()) &&
+                   iLev < static_cast<int>(nodePlasma[nSpecies].size()) &&
+                   !nodePlasma[nSpecies][iLev].empty());
+        if (hasHybMom) {
+          const Real ne =
+              get_value_at_loc(hybrid_moments(iLev), Geom(iLev), xyz, iRhoQ_);
+          const Real p0 = electronDensity0 * electronTemperature;
+          const Real invRho0 =
+              (electronDensity0 > 0.0) ? (1.0 / electronDensity0) : 0.0;
+          dataPIC_I[iPePIC] =
+              (electronGamma == 1.0)
+                  ? (electronTemperature * ne)
+                  : ((ne > 0.0 && electronDensity0 > 0.0)
+                         ? p0 * std::pow(ne * invRho0, electronGamma)
+                         : 0.0);
+        } else {
+          dataPIC_I[iPePIC] = 0.0;
+        }
       }
     }
 

@@ -270,10 +270,11 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
     const auto arrBavgAll = centerBtimeAvg.const_arrays();
     const auto arrBAll =
         inlineB ? Eout.const_arrays() : nodeBstage[iLev].const_arrays();
-    const auto momentsAll = nodeHybridMoments[iLev].const_arrays();
+    const auto momentsAll = hybrid_moments(iLev).const_arrays();
     const auto momentsPrevAll =
         usePrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
                        : momentsAll;
+    const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
     const auto arrJAll =
         (needJ && !inlineJ) ? nodeJ[iLev].const_arrays() : Eout.const_arrays();
     const bool useAmbi =
@@ -517,17 +518,15 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
         if (fixedSpeedUp <= 0) {
           const Real b2 = bx * bx + by * by + bz * bz;
           bAbs = std::sqrt(b2);
-          Real rhoM = wCurRho * moments(i, j, k, iRhoM_);
+          Real rhoM = wCurRho * moments(i, j, k, iRhoMComp);
           if (usePrevMoments) {
-            rhoM += wPrevRho * momentsPrev(i, j, k, iRhoM_);
+            rhoM += wPrevRho * momentsPrev(i, j, k, iRhoMComp);
           }
           const Real invRhoMEff =
               (rhoM > 0.0) ? (1.0 / amrex::max(rhoM, rhoMinOhmLocal))
                            : invRhoEff;
           const Real rhoQOverRhoM =
-              (rhoM > 0.0 && rhoM != rho)
-                  ? (amrex::max(rho, rhoMinOhmLocal) * invRhoMEff)
-                  : Real(1.0);
+              (rhoM > 0.0 && rhoM != rho) ? (rho / rhoM) : Real(1.0);
           cFast = std::sqrt(b2 * invRhoMEff * invFourPI + cs2Up * rhoQOverRhoM);
           if (useHall) {
             ue[ix_] -= jx * invRhoEff;
@@ -622,10 +621,11 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       const Array4<Real>& arrE = Eout[mfi].array();
       const Array4<Real const>& arrB = nodeBstage[iLev][mfi].array();
       const Array4<Real const>& moments =
-          nodeHybridMoments[iLev][mfi].const_array();
+          hybrid_moments(iLev)[mfi].const_array();
       const Array4<Real const> momentsPrev =
           usePrevMoments ? nodeHybridMomentsPrev[iLev][mfi].const_array()
                          : Array4<Real const>();
+      const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
       const Array4<Real const> arrJ =
           needJ ? nodeJ[iLev][mfi].array() : Array4<Real const>();
       const Array4<Real const> arrEambi = (electronTemperature > 0)
@@ -830,17 +830,15 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           if (fixedSpeedUp <= 0) {
             const Real b2 = bx * bx + by * by + bz * bz;
             bAbs = std::sqrt(b2);
-            Real rhoM = wCurRho * moments(i, j, k, iRhoM_);
+            Real rhoM = wCurRho * moments(i, j, k, iRhoMComp);
             if (usePrevMoments) {
-              rhoM += wPrevRho * momentsPrev(i, j, k, iRhoM_);
+              rhoM += wPrevRho * momentsPrev(i, j, k, iRhoMComp);
             }
             const Real invRhoMEff =
                 (rhoM > 0.0) ? (1.0 / amrex::max(rhoM, rhoMinOhmLocal))
                              : invRhoEff;
             const Real rhoQOverRhoM =
-                (rhoM > 0.0 && rhoM != rho)
-                    ? (amrex::max(rho, rhoMinOhmLocal) * invRhoMEff)
-                    : Real(1.0);
+                (rhoM > 0.0 && rhoM != rho) ? (rho / rhoM) : Real(1.0);
             cFast =
                 std::sqrt(b2 * invRhoMEff * invFourPI + cs2Up * rhoQOverRhoM);
             if (useHall) {
@@ -1146,7 +1144,7 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrEambi = nodeEambi[iLev][mfi].array();
     const Array4<Real const>& moments =
-        nodeHybridMoments[iLev][mfi].const_array();
+        hybrid_moments(iLev)[mfi].const_array();
 
     const Real rhoMinOhmLocal = rhoMinOhm;
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
@@ -1343,7 +1341,7 @@ void Pic::smooth_moments() {
   };
 
   smooth_moment_mf(nodePlasma[nSpecies], nActive);
-  if (useHybridPIC) {
+  if (useHybridPIC && useSeparateHybridMoments_) {
     smooth_moment_mf(nodeHybridMoments, nHybridMomentsComps);
   }
 }
@@ -1357,15 +1355,17 @@ void Pic::save_current_moments_to_prev() {
   timing_func(nameFunc);
 
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
-    MultiFab::Copy(nodeHybridMomentsPrev[iLev], nodeHybridMoments[iLev], 0, 0,
-                   nHybridMomentsComps, nodeHybridMoments[iLev].nGrow());
+    const int nHybComp = nodeHybridMomentsPrev[iLev].nComp();
+    const MultiFab& src = hybrid_moments(iLev);
+    MultiFab::Copy(nodeHybridMomentsPrev[iLev], src, 0, 0, nHybComp,
+                   src.nGrow());
     nodeHybridMomentsPrev[iLev].FillBoundary(Geom(iLev).periodicity());
   }
   for (int iLev = 1; iLev < n_lev(); ++iLev) {
     fill_fine_lev_bny_from_coarse(
         nodeHybridMomentsPrev[iLev - 1], nodeHybridMomentsPrev[iLev], 0,
-        nHybridMomentsComps, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
-        node_status(iLev), node_bilinear_interp);
+        nodeHybridMomentsPrev[iLev].nComp(), refRatio(iLev - 1), Geom(iLev - 1),
+        Geom(iLev), node_status(iLev), node_bilinear_interp);
   }
 }
 
@@ -1803,6 +1803,29 @@ Real Pic::max_ion_charge_to_mass() const {
     }
   }
   return (maxQom > 0.0) ? maxQom : 1.0;
+}
+
+//==========================================================
+bool Pic::needs_separate_hybrid_moments() const {
+  if (!useHybridPIC)
+    return false;
+  for (int s : kineticSpecies_) {
+    if (std::abs(species_charge_to_mass(s) - Real(1.0)) > Real(1e-12))
+      return true;
+  }
+  return false;
+}
+
+//==========================================================
+MultiFab& Pic::hybrid_moments(int iLev) {
+  return useSeparateHybridMoments_ ? nodeHybridMoments[iLev]
+                                   : nodePlasma[nSpecies][iLev];
+}
+
+//==========================================================
+const MultiFab& Pic::hybrid_moments(int iLev) const {
+  return useSeparateHybridMoments_ ? nodeHybridMoments[iLev]
+                                   : nodePlasma[nSpecies][iLev];
 }
 
 //==========================================================
@@ -4173,12 +4196,14 @@ void Pic::update_B_hybrid() {
 
       const Real rhoFloor = amrex::max(rhoMinOhm, static_cast<Real>(1e-10));
       auto const& nbArrays = nodeBstage[iLev].const_arrays();
-      auto const& rhoArrays = nodeHybridMoments[iLev].const_arrays();
+      const MultiFab& hybMom = hybrid_moments(iLev);
+      auto const& rhoArrays = hybMom.const_arrays();
       const bool hasPrevMoments = !nodeHybridMomentsPrev.empty() &&
                                   !nodeHybridMomentsPrev[iLev].empty();
       auto const& rhoPrevArrays =
           hasPrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
                          : rhoArrays;
+      const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
       const bool isPC = usePredictorCorrector;
       const int nSubBound =
           amrex::max(nBSubcycleMax, amrex::max(nBSubcycle, 1));
@@ -4186,7 +4211,7 @@ void Pic::update_B_hybrid() {
       auto const& nStatArrays = node_status(iLev).const_arrays();
       auto redTuple = ParReduce(
           TypeList<ReduceOpMin, ReduceOpMax, ReduceOpMax>{},
-          TypeList<Real, Real, Real>{}, nodeHybridMoments[iLev], IntVect(0),
+          TypeList<Real, Real, Real>{}, hybMom, IntVect(0),
           [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                int k) noexcept -> GpuTuple<Real, Real, Real> {
             if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j, k,
@@ -4200,9 +4225,9 @@ void Pic::update_B_hybrid() {
                                                    minSubW);
             if (rQ >= std::numeric_limits<Real>::max())
               return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rMCur = rhoArrays[nb](i, j, k, iRhoM_);
+            const Real rMCur = rhoArrays[nb](i, j, k, iRhoMComp);
             const Real rMPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoM_) : rMCur;
+                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoMComp) : rMCur;
             const Real rM = min_positive_stage_rho(rMCur, rMPrev,
                                                    hasPrevMoments, isPC,
                                                    minSubW);
@@ -4243,8 +4268,7 @@ void Pic::update_B_hybrid() {
           auto const& jArrays = nodeJ[iLev].const_arrays();
           const Real invFourPI = 1.0 / fourPI;
           uMaxLev = ParReduce(
-              TypeList<ReduceOpMax>{}, TypeList<Real>{},
-              nodeHybridMoments[iLev], IntVect(0),
+              TypeList<ReduceOpMax>{}, TypeList<Real>{}, hybMom, IntVect(0),
               [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                    int k) noexcept -> GpuTuple<Real> {
                 if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
@@ -4281,8 +4305,7 @@ void Pic::update_B_hybrid() {
               });
         } else {
           uMaxLev = ParReduce(
-              TypeList<ReduceOpMax>{}, TypeList<Real>{},
-              nodeHybridMoments[iLev], IntVect(0),
+              TypeList<ReduceOpMax>{}, TypeList<Real>{}, hybMom, IntVect(0),
               [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                    int k) noexcept -> GpuTuple<Real> {
                 if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
@@ -4953,20 +4976,22 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
 
     if (sMax > 0.0) {
       const Real rhoFloor = amrex::max(rhoMinOhm, static_cast<Real>(1e-10));
-      auto const& rhoArrays = nodeHybridMoments[iLev].const_arrays();
+      const MultiFab& hybMom = hybrid_moments(iLev);
+      auto const& rhoArrays = hybMom.const_arrays();
       const bool hasPrevMoments = !isFirstHybridStep &&
                                   !nodeHybridMomentsPrev.empty() &&
                                   !nodeHybridMomentsPrev[iLev].empty();
       auto const& rhoPrevArrays =
           hasPrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
                          : rhoArrays;
+      const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
       const bool isPC = usePredictorCorrector;
       const int nSubBound =
           amrex::max(nBSubcycleMax, amrex::max(nBSubcycle, 1));
       const Real minSubW = 0.5 / static_cast<Real>(nSubBound);
       auto redTuple = ParReduce(
           TypeList<ReduceOpMin, ReduceOpMax, ReduceOpMax>{},
-          TypeList<Real, Real, Real>{}, nodeHybridMoments[iLev], IntVect(0),
+          TypeList<Real, Real, Real>{}, hybMom, IntVect(0),
           [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                int k) noexcept -> GpuTuple<Real, Real, Real> {
             if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j, k,
@@ -4980,9 +5005,9 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
                                                    minSubW);
             if (rQ >= std::numeric_limits<Real>::max())
               return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rMCur = rhoArrays[nb](i, j, k, iRhoM_);
+            const Real rMCur = rhoArrays[nb](i, j, k, iRhoMComp);
             const Real rMPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoM_) : rMCur;
+                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoMComp) : rMCur;
             const Real rM = min_positive_stage_rho(rMCur, rMPrev,
                                                    hasPrevMoments, isPC,
                                                    minSubW);

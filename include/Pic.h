@@ -591,6 +591,10 @@ private:
   // Guard: true on the first hybrid step before nodeHybridMomentsPrev is
   // seeded.
   bool isFirstHybridStep = true;
+  // True when any kinetic ion species has q_s/m_s != 1, requiring a dedicated
+  // charge/current + mass density MultiFab instead of aliasing
+  // nodePlasma[nSpecies].
+  bool useSeparateHybridMoments_ = false;
   // False when hybrid step deposited only 5 trace-pressure moments
   // (rho, mx, my, mz, Tr(P)) instead of all 11 components.
   bool hasFullMoments_ = true;
@@ -1526,6 +1530,12 @@ public:
   amrex::Real species_charge_to_mass(int s) const;
   // Upper bound on rho_q / rho_m across kinetic ion species for hybrid CFL.
   amrex::Real max_ion_charge_to_mass() const;
+  // True when any kinetic ion species has q_s/m_s != 1 (so rho_q != rho_m).
+  bool needs_separate_hybrid_moments() const;
+  // Hybrid nodal moments (nodeHybridMoments when separate, else alias to
+  // nodePlasma[nSpecies]).
+  amrex::MultiFab &hybrid_moments(int iLev);
+  const amrex::MultiFab &hybrid_moments(int iLev) const;
   // Nodal ion density -> cell-centered n_e. useGrownTile also covers the
   // coarse-fine interface nodes, which compute_ambipolar_E needs.
   void compute_electron_density(int iLev, amrex::MultiFab &nodalRho,

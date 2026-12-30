@@ -56,6 +56,9 @@ inline constexpr int iRhoQ_ = 0;
 inline constexpr int iJix_ = 1, iJiy_ = 2, iJiz_ = 3;
 inline constexpr int iRhoM_ = 4;
 inline constexpr int nHybridMomentsComps = 5;
+// Slim layout (rho_q, J_ix, J_iy, J_iz) when all kinetic species have
+// q_s / m_s == 1 (so rho_m == rho_q and nodePlasma[nSpecies] is aliased).
+inline constexpr int nHybridUnitMomentsComps = 4;
 
 inline constexpr bool doTiling = false;                
 
