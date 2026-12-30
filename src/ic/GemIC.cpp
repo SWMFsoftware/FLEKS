@@ -341,27 +341,27 @@ void GemIC::set_fields(PicICFields& fields) const {
 
     // Node-centered B
     for (MFIter mfi(nodeB); mfi.isValid(); ++mfi) {
-      FArrayBox& fab = nodeB[mfi];
       const Box& box = mfi.fabbox();
-      const Array4<Real>& arrB = fab.array();
-      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-        const amrex::Real x = prob_lo[0] + dx[0] * i;
-        const amrex::Real y = prob_lo[1] + dx[1] * j;
-        const amrex::Real bx0 = eval_Bx0(y);
-        amrex::Real dbx = 0.0, dby = 0.0;
-        eval_perturbation(x, y, dbx, dby);
+      host_fill_fab(
+          nodeB, mfi, box,
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrB) {
+            const amrex::Real x = prob_lo[0] + dx[0] * i;
+            const amrex::Real y = prob_lo[1] + dx[1] * j;
+            const amrex::Real bx0 = eval_Bx0(y);
+            amrex::Real dbx = 0.0, dby = 0.0;
+            eval_perturbation(x, y, dbx, dby);
 
-        amrex::Real bz = b0Eff * bg;
-        if (useUniformPressure) {
-          const amrex::Real bz2 =
-              b0Eff * b0Eff - bx0 * bx0 + (b0Eff * bg) * (b0Eff * bg);
-          bz = (bz2 > 0.0) ? std::sqrt(bz2) : 0.0;
-        }
+            amrex::Real bz = b0Eff * bg;
+            if (useUniformPressure) {
+              const amrex::Real bz2 =
+                  b0Eff * b0Eff - bx0 * bx0 + (b0Eff * bg) * (b0Eff * bg);
+              bz = (bz2 > 0.0) ? std::sqrt(bz2) : 0.0;
+            }
 
-        arrB(i, j, k, ix_) = bx0 + dbx;
-        arrB(i, j, k, iy_) = dby;
-        arrB(i, j, k, iz_) = bz;
-      });
+            arrB(i, j, k, ix_) = bx0 + dbx;
+            arrB(i, j, k, iy_) = dby;
+            arrB(i, j, k, iz_) = bz;
+          });
     }
 
     // E = -u x B of the uniform flow
@@ -383,27 +383,27 @@ void GemIC::set_fields(PicICFields& fields) const {
 
     // Cell-centered B
     for (MFIter mfi(centerB); mfi.isValid(); ++mfi) {
-      FArrayBox& fab = centerB[mfi];
       const Box& box = mfi.fabbox();
-      const Array4<Real>& arrB = fab.array();
-      ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-        const amrex::Real x = prob_lo[0] + dx[0] * (i + 0.5);
-        const amrex::Real y = prob_lo[1] + dx[1] * (j + 0.5);
-        const amrex::Real bx0 = eval_Bx0(y);
-        amrex::Real dbx = 0.0, dby = 0.0;
-        eval_perturbation(x, y, dbx, dby);
+      host_fill_fab(
+          centerB, mfi, box,
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrB) {
+            const amrex::Real x = prob_lo[0] + dx[0] * (i + 0.5);
+            const amrex::Real y = prob_lo[1] + dx[1] * (j + 0.5);
+            const amrex::Real bx0 = eval_Bx0(y);
+            amrex::Real dbx = 0.0, dby = 0.0;
+            eval_perturbation(x, y, dbx, dby);
 
-        amrex::Real bz = b0Eff * bg;
-        if (useUniformPressure) {
-          const amrex::Real bz2 =
-              b0Eff * b0Eff - bx0 * bx0 + (b0Eff * bg) * (b0Eff * bg);
-          bz = (bz2 > 0.0) ? std::sqrt(bz2) : 0.0;
-        }
+            amrex::Real bz = b0Eff * bg;
+            if (useUniformPressure) {
+              const amrex::Real bz2 =
+                  b0Eff * b0Eff - bx0 * bx0 + (b0Eff * bg) * (b0Eff * bg);
+              bz = (bz2 > 0.0) ? std::sqrt(bz2) : 0.0;
+            }
 
-        arrB(i, j, k, ix_) = bx0 + dbx;
-        arrB(i, j, k, iy_) = dby;
-        arrB(i, j, k, iz_) = bz;
-      });
+            arrB(i, j, k, ix_) = bx0 + dbx;
+            arrB(i, j, k, iy_) = dby;
+            arrB(i, j, k, iz_) = bz;
+          });
     }
   }
 

@@ -52,7 +52,7 @@ void mask_body_vars(amrex::MultiFab& dst, const amrex::iMultiFab& fstatus,
     if (!is_body_moment_var(varNames[iVar]))
       continue;
 
-    for (amrex::MFIter mfi(dst); mfi.isValid(); ++mfi) {
+    for (amrex::MFIter mfi(dst, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const auto& box = mfi.fabbox();
       auto data = dst[mfi].array();
       const auto statusArr = fstatus[mfi].array();
@@ -96,7 +96,8 @@ void grad_node_to_center(const MultiFab& nodeMF, MultiFab& centerMF,
   const Real invDx_y = invDx[iy_];
   const Real invDx_z = (nDim > 2) ? invDx[iz_] : 0.0;
 
-  for (MFIter mfi(centerMF, doTiling); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerMF, stream_ordered_mfi(doTiling)); mfi.isValid();
+       ++mfi) {
     Box box = mfi.validbox();
     box.grow(std::min(1, centerMF.nGrow()));
 
@@ -197,6 +198,7 @@ void div_sym_tensor_center_to_node(const MultiFab& centerTensorMF,
                     c(i - 1, j, km1, comp) - c(i - 1, j - 1, km1, comp));
           };
           auto dz_comp = [&](int comp) noexcept -> Real {
+            amrex::ignore_unused(comp, invDx_z);
             if constexpr (nDim > 2) {
               return 0.25 * invDx_z *
                      (c(i, j, k, comp) - c(i, j, km1, comp) +
@@ -230,13 +232,14 @@ void div_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF,
   const Real invDx_y = invDx[iy_];
   const Real invDx_z = (nDim > 2) ? invDx[iz_] : 0.0;
 
-  for (MFIter mfi(nodeMF, doTiling); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodeMF, stream_ordered_mfi(doTiling)); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
 
     const Array4<Real const> center = centerMF[mfi].const_array();
     const Array4<Real> node = nodeMF[mfi].array();
 
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      amrex::ignore_unused(invDx_z);
       int km1 = nDim > 2 ? k - 1 : k;
       const Real compX =
           0.25 * invDx_x *
@@ -312,7 +315,7 @@ void div_center_to_center(const MultiFab& srcMF, MultiFab& dstMF,
   const Real invDx_y = invDx[iy_];
   const Real invDx_z = (nDim > 2) ? invDx[iz_] : 0.0;
 
-  for (MFIter mfi(dstMF, doTiling); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(dstMF, stream_ordered_mfi(doTiling)); mfi.isValid(); ++mfi) {
     Box box = mfi.validbox();
     box.grow(std::min(1, dstMF.nGrow()));
 
@@ -320,6 +323,7 @@ void div_center_to_center(const MultiFab& srcMF, MultiFab& dstMF,
     const Array4<Real> dstArr = dstMF[mfi].array();
 
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      amrex::ignore_unused(invDx_z);
       int km1 = nDim > 2 ? k - 1 : k;
       int kp1 = nDim > 2 ? k + 1 : k;
       Real compX = 0;
@@ -506,13 +510,14 @@ void curl_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF,
   const Real invDx_z = (nDim > 2) ? invDx[iz_] : 0.0;
 
   const int ng = std::min(nodeMF.nGrow(), std::max(0, centerMF.nGrow() - 1));
-  parallel_for_mf_omp(
-      nodeMF,
-      [ng](const MFIter& mfi) { return amrex::grow(mfi.validbox(), ng); },
-      [&](const MFIter& mfi) {
-        const Array4<Real> nodeArr = nodeMF[mfi].array();
-        const Array4<Real const> centerArr = centerMF[mfi].const_array();
-        return [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+  if constexpr (fleksUseGpu) {
+    auto const& nodeArrs = nodeMF.arrays();
+    auto const& centerArrs = centerMF.const_arrays();
+    amrex::ParallelFor(
+        nodeMF, IntVect(ng),
+        [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k) noexcept {
+          const auto nodeArr = nodeArrs[nb];
+          const auto centerArr = centerArrs[nb];
           int km1 = nDim > 2 ? k - 1 : k;
           const Real cZDY =
               0.25 * invDx_y *
@@ -531,7 +536,6 @@ void curl_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF,
                  centerArr(i - 1, j - 1, k, iy_) -
                  centerArr(i - 1, j - 1, km1, iy_));
           }
-          // curl - Y
           Real cXDZ = 0.0;
           if (nDim > 2) {
             cXDZ =
@@ -542,7 +546,6 @@ void curl_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF,
                  centerArr(i - 1, j - 1, k, ix_) -
                  centerArr(i - 1, j - 1, km1, ix_));
           }
-
           const Real cZDX =
               0.25 * invDx_x *
               (centerArr(i, j, k, iz_) - centerArr(i - 1, j, k, iz_) +
@@ -550,8 +553,6 @@ void curl_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF,
                centerArr(i, j - 1, k, iz_) - centerArr(i - 1, j - 1, k, iz_) +
                centerArr(i, j - 1, km1, iz_) -
                centerArr(i - 1, j - 1, km1, iz_));
-
-          // curl - Z
           const Real cYDX =
               0.25 * invDx_x *
               (centerArr(i, j, k, iy_) - centerArr(i - 1, j, k, iy_) +
@@ -559,7 +560,6 @@ void curl_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF,
                centerArr(i, j - 1, k, iy_) - centerArr(i - 1, j - 1, k, iy_) +
                centerArr(i, j - 1, km1, iy_) -
                centerArr(i - 1, j - 1, km1, iy_));
-
           const Real cXDY =
               0.25 * invDx_y *
               (centerArr(i, j, k, ix_) - centerArr(i, j - 1, k, ix_) +
@@ -571,8 +571,76 @@ void curl_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF,
           nodeArr(i, j, k, ix_) = cZDY - cYDZ;
           nodeArr(i, j, k, iy_) = cXDZ - cZDX;
           nodeArr(i, j, k, iz_) = cYDX - cXDY;
-        };
-      });
+        });
+  } else {
+    parallel_for_mf_omp(
+        nodeMF,
+        [ng](const MFIter& mfi) { return amrex::grow(mfi.validbox(), ng); },
+        [&](const MFIter& mfi) {
+          const Array4<Real> nodeArr = nodeMF[mfi].array();
+          const Array4<Real const> centerArr = centerMF[mfi].const_array();
+          return [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            int km1 = nDim > 2 ? k - 1 : k;
+            const Real cZDY =
+                0.25 * invDx_y *
+                (centerArr(i, j, k, iz_) - centerArr(i, j - 1, k, iz_) +
+                 centerArr(i, j, km1, iz_) - centerArr(i, j - 1, km1, iz_) +
+                 centerArr(i - 1, j, k, iz_) - centerArr(i - 1, j - 1, k, iz_) +
+                 centerArr(i - 1, j, km1, iz_) -
+                 centerArr(i - 1, j - 1, km1, iz_));
+            Real cYDZ = 0.0;
+            if (nDim > 2) {
+              cYDZ =
+                  0.25 * invDx_z *
+                  (centerArr(i, j, k, iy_) - centerArr(i, j, km1, iy_) +
+                   centerArr(i - 1, j, k, iy_) - centerArr(i - 1, j, km1, iy_) +
+                   centerArr(i, j - 1, k, iy_) - centerArr(i, j - 1, km1, iy_) +
+                   centerArr(i - 1, j - 1, k, iy_) -
+                   centerArr(i - 1, j - 1, km1, iy_));
+            }
+            // curl - Y
+            Real cXDZ = 0.0;
+            if (nDim > 2) {
+              cXDZ =
+                  0.25 * invDx_z *
+                  (centerArr(i, j, k, ix_) - centerArr(i, j, km1, ix_) +
+                   centerArr(i - 1, j, k, ix_) - centerArr(i - 1, j, km1, ix_) +
+                   centerArr(i, j - 1, k, ix_) - centerArr(i, j - 1, km1, ix_) +
+                   centerArr(i - 1, j - 1, k, ix_) -
+                   centerArr(i - 1, j - 1, km1, ix_));
+            }
+
+            const Real cZDX =
+                0.25 * invDx_x *
+                (centerArr(i, j, k, iz_) - centerArr(i - 1, j, k, iz_) +
+                 centerArr(i, j, km1, iz_) - centerArr(i - 1, j, km1, iz_) +
+                 centerArr(i, j - 1, k, iz_) - centerArr(i - 1, j - 1, k, iz_) +
+                 centerArr(i, j - 1, km1, iz_) -
+                 centerArr(i - 1, j - 1, km1, iz_));
+
+            // curl - Z
+            const Real cYDX =
+                0.25 * invDx_x *
+                (centerArr(i, j, k, iy_) - centerArr(i - 1, j, k, iy_) +
+                 centerArr(i, j, km1, iy_) - centerArr(i - 1, j, km1, iy_) +
+                 centerArr(i, j - 1, k, iy_) - centerArr(i - 1, j - 1, k, iy_) +
+                 centerArr(i, j - 1, km1, iy_) -
+                 centerArr(i - 1, j - 1, km1, iy_));
+
+            const Real cXDY =
+                0.25 * invDx_y *
+                (centerArr(i, j, k, ix_) - centerArr(i, j - 1, k, ix_) +
+                 centerArr(i, j, km1, ix_) - centerArr(i, j - 1, km1, ix_) +
+                 centerArr(i - 1, j, k, ix_) - centerArr(i - 1, j - 1, k, ix_) +
+                 centerArr(i - 1, j, km1, ix_) -
+                 centerArr(i - 1, j - 1, km1, ix_));
+
+            nodeArr(i, j, k, ix_) = cZDY - cYDZ;
+            nodeArr(i, j, k, iy_) = cXDZ - cZDX;
+            nodeArr(i, j, k, iz_) = cYDX - cXDY;
+          };
+        });
+  }
 }
 
 void curl_node_to_center(const MultiFab& nodeMF, MultiFab& centerMF,
@@ -582,13 +650,14 @@ void curl_node_to_center(const MultiFab& nodeMF, MultiFab& centerMF,
   const Real invDx_z = (nDim > 2) ? invDx[iz_] : 0.0;
 
   const int ng = std::min(centerMF.nGrow(), std::max(0, nodeMF.nGrow() - 1));
-  parallel_for_mf_omp(
-      centerMF,
-      [ng](const MFIter& mfi) { return amrex::grow(mfi.validbox(), ng); },
-      [&](const MFIter& mfi) {
-        const Array4<Real> centerArr = centerMF[mfi].array();
-        const Array4<Real const> nodeArr = nodeMF[mfi].const_array();
-        return [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+  if constexpr (fleksUseGpu) {
+    auto const& centerArrs = centerMF.arrays();
+    auto const& nodeArrs = nodeMF.const_arrays();
+    amrex::ParallelFor(
+        centerMF, IntVect(ng),
+        [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k) noexcept {
+          const auto centerArr = centerArrs[nb];
+          const auto nodeArr = nodeArrs[nb];
           int kp1 = nDim > 2 ? k + 1 : k;
           const Real cZDY =
               0.25 * invDx_y *
@@ -605,7 +674,6 @@ void curl_node_to_center(const MultiFab& nodeMF, MultiFab& centerMF,
                     nodeArr(i + 1, j + 1, kp1, iy_) -
                     nodeArr(i + 1, j + 1, k, iy_));
           }
-          // curl - Y
           Real cXDZ = 0.0;
           if (nDim > 2) {
             cXDZ = 0.25 * invDx_z *
@@ -615,22 +683,18 @@ void curl_node_to_center(const MultiFab& nodeMF, MultiFab& centerMF,
                     nodeArr(i + 1, j + 1, kp1, ix_) -
                     nodeArr(i + 1, j + 1, k, ix_));
           }
-
           const Real cZDX =
               0.25 * invDx_x *
               (nodeArr(i + 1, j, k, iz_) - nodeArr(i, j, k, iz_) +
                nodeArr(i + 1, j, kp1, iz_) - nodeArr(i, j, kp1, iz_) +
                nodeArr(i + 1, j + 1, k, iz_) - nodeArr(i, j + 1, k, iz_) +
                nodeArr(i + 1, j + 1, kp1, iz_) - nodeArr(i, j + 1, kp1, iz_));
-
-          // curl - Z
           const Real cYDX =
               0.25 * invDx_x *
               (nodeArr(i + 1, j, k, iy_) - nodeArr(i, j, k, iy_) +
                nodeArr(i + 1, j, kp1, iy_) - nodeArr(i, j, kp1, iy_) +
                nodeArr(i + 1, j + 1, k, iy_) - nodeArr(i, j + 1, k, iy_) +
                nodeArr(i + 1, j + 1, kp1, iy_) - nodeArr(i, j + 1, kp1, iy_));
-
           const Real cXDY =
               0.25 * invDx_y *
               (nodeArr(i, j + 1, k, ix_) - nodeArr(i, j, k, ix_) +
@@ -641,19 +705,82 @@ void curl_node_to_center(const MultiFab& nodeMF, MultiFab& centerMF,
           centerArr(i, j, k, ix_) = cZDY - cYDZ;
           centerArr(i, j, k, iy_) = cXDZ - cZDX;
           centerArr(i, j, k, iz_) = cYDX - cXDY;
-        };
-      });
+        });
+  } else {
+    parallel_for_mf_omp(
+        centerMF,
+        [ng](const MFIter& mfi) { return amrex::grow(mfi.validbox(), ng); },
+        [&](const MFIter& mfi) {
+          const Array4<Real> centerArr = centerMF[mfi].array();
+          const Array4<Real const> nodeArr = nodeMF[mfi].const_array();
+          return [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            int kp1 = nDim > 2 ? k + 1 : k;
+            const Real cZDY =
+                0.25 * invDx_y *
+                (nodeArr(i, j + 1, k, iz_) - nodeArr(i, j, k, iz_) +
+                 nodeArr(i, j + 1, kp1, iz_) - nodeArr(i, j, kp1, iz_) +
+                 nodeArr(i + 1, j + 1, k, iz_) - nodeArr(i + 1, j, k, iz_) +
+                 nodeArr(i + 1, j + 1, kp1, iz_) - nodeArr(i + 1, j, kp1, iz_));
+            Real cYDZ = 0.0;
+            if (nDim > 2) {
+              cYDZ = 0.25 * invDx_z *
+                     (nodeArr(i, j, kp1, iy_) - nodeArr(i, j, k, iy_) +
+                      nodeArr(i + 1, j, kp1, iy_) - nodeArr(i + 1, j, k, iy_) +
+                      nodeArr(i, j + 1, kp1, iy_) - nodeArr(i, j + 1, k, iy_) +
+                      nodeArr(i + 1, j + 1, kp1, iy_) -
+                      nodeArr(i + 1, j + 1, k, iy_));
+            }
+            // curl - Y
+            Real cXDZ = 0.0;
+            if (nDim > 2) {
+              cXDZ = 0.25 * invDx_z *
+                     (nodeArr(i, j, kp1, ix_) - nodeArr(i, j, k, ix_) +
+                      nodeArr(i + 1, j, kp1, ix_) - nodeArr(i + 1, j, k, ix_) +
+                      nodeArr(i, j + 1, kp1, ix_) - nodeArr(i, j + 1, k, ix_) +
+                      nodeArr(i + 1, j + 1, kp1, ix_) -
+                      nodeArr(i + 1, j + 1, k, ix_));
+            }
+
+            const Real cZDX =
+                0.25 * invDx_x *
+                (nodeArr(i + 1, j, k, iz_) - nodeArr(i, j, k, iz_) +
+                 nodeArr(i + 1, j, kp1, iz_) - nodeArr(i, j, kp1, iz_) +
+                 nodeArr(i + 1, j + 1, k, iz_) - nodeArr(i, j + 1, k, iz_) +
+                 nodeArr(i + 1, j + 1, kp1, iz_) - nodeArr(i, j + 1, kp1, iz_));
+
+            // curl - Z
+            const Real cYDX =
+                0.25 * invDx_x *
+                (nodeArr(i + 1, j, k, iy_) - nodeArr(i, j, k, iy_) +
+                 nodeArr(i + 1, j, kp1, iy_) - nodeArr(i, j, kp1, iy_) +
+                 nodeArr(i + 1, j + 1, k, iy_) - nodeArr(i, j + 1, k, iy_) +
+                 nodeArr(i + 1, j + 1, kp1, iy_) - nodeArr(i, j + 1, kp1, iy_));
+
+            const Real cXDY =
+                0.25 * invDx_y *
+                (nodeArr(i, j + 1, k, ix_) - nodeArr(i, j, k, ix_) +
+                 nodeArr(i, j + 1, kp1, ix_) - nodeArr(i, j, kp1, ix_) +
+                 nodeArr(i + 1, j + 1, k, ix_) - nodeArr(i + 1, j, k, ix_) +
+                 nodeArr(i + 1, j + 1, kp1, ix_) - nodeArr(i + 1, j, kp1, ix_));
+
+            centerArr(i, j, k, ix_) = cZDY - cYDZ;
+            centerArr(i, j, k, iy_) = cXDZ - cZDX;
+            centerArr(i, j, k, iz_) = cYDX - cXDY;
+          };
+        });
+  }
 }
 
 void average_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF) {
   const int ng = std::min(nodeMF.nGrow(), std::max(0, centerMF.nGrow() - 1));
-  parallel_for_mf_omp(
-      nodeMF, centerMF.nComp(),
-      [ng](const MFIter& mfi) { return amrex::grow(mfi.validbox(), ng); },
-      [&](const MFIter& mfi) {
-        const Array4<Real> nodeArr = nodeMF[mfi].array();
-        const Array4<Real const> centerArr = centerMF[mfi].const_array();
-        return [=] AMREX_GPU_DEVICE(int i, int j, int k, int iVar) noexcept {
+  if constexpr (fleksUseGpu) {
+    auto const& nodeArrs = nodeMF.arrays();
+    auto const& centerArrs = centerMF.const_arrays();
+    amrex::ParallelFor(
+        nodeMF, IntVect(ng), centerMF.nComp(),
+        [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k, int iVar) noexcept {
+          const auto nodeArr = nodeArrs[nb];
+          const auto centerArr = centerArrs[nb];
           int km1 = nDim > 2 ? k - 1 : k;
           nodeArr(i, j, k, iVar) =
               0.125 *
@@ -662,8 +789,26 @@ void average_center_to_node(const MultiFab& centerMF, MultiFab& nodeMF) {
                centerArr(i - 1, j, km1, iVar) + centerArr(i - 1, j, k, iVar) +
                centerArr(i, j - 1, km1, iVar) + centerArr(i, j - 1, k, iVar) +
                centerArr(i, j, km1, iVar) + centerArr(i, j, k, iVar));
-        };
-      });
+        });
+  } else {
+    parallel_for_mf_omp(
+        nodeMF, centerMF.nComp(),
+        [ng](const MFIter& mfi) { return amrex::grow(mfi.validbox(), ng); },
+        [&](const MFIter& mfi) {
+          const Array4<Real> nodeArr = nodeMF[mfi].array();
+          const Array4<Real const> centerArr = centerMF[mfi].const_array();
+          return [=] AMREX_GPU_DEVICE(int i, int j, int k, int iVar) noexcept {
+            int km1 = nDim > 2 ? k - 1 : k;
+            nodeArr(i, j, k, iVar) =
+                0.125 *
+                (centerArr(i - 1, j - 1, km1, iVar) +
+                 centerArr(i - 1, j - 1, k, iVar) +
+                 centerArr(i - 1, j, km1, iVar) + centerArr(i - 1, j, k, iVar) +
+                 centerArr(i, j - 1, km1, iVar) + centerArr(i, j - 1, k, iVar) +
+                 centerArr(i, j, km1, iVar) + centerArr(i, j, k, iVar));
+          };
+        });
+  }
 }
 
 void average_node_to_center(const MultiFab& nodeMF, MultiFab& centerMF) {
@@ -672,7 +817,8 @@ void average_node_to_center(const MultiFab& nodeMF, MultiFab& centerMF) {
   // z extent is a dummy (k is constant), so the average reduces to the 4 corner
   // nodes. The factor is 1/(2^nDim).
   const Real inv2d = (nDim > 2) ? 0.125 : 0.25;
-  for (MFIter mfi(centerMF, doTiling); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerMF, stream_ordered_mfi(doTiling)); mfi.isValid();
+       ++mfi) {
     Box box = mfi.validbox();
 
     const Array4<Real> centerArr = centerMF[mfi].array();
@@ -705,7 +851,8 @@ void lap_center_to_center(const MultiFab& centerMF, MultiFab& centerMFout,
   const Real iy2 = invDx[iy_] * invDx[iy_];
   const Real iz2 = (nDim > 2) ? invDx[iz_] * invDx[iz_] : 0.0;
 
-  for (MFIter mfi(centerMFout, doTiling); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerMFout, stream_ordered_mfi(doTiling)); mfi.isValid();
+       ++mfi) {
     const int ng =
         std::min(centerMFout.nGrow(), std::max(0, centerMF.nGrow() - 1));
     Box box = mfi.validbox();

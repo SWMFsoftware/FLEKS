@@ -80,7 +80,7 @@ public:
   void update_param(const MomentFluidParam& paramIn);
 
   // Sample the same initial state as the macroparticles would.
-  void init_state(const FluidInterface& fi, const InitialCondition* ic,
+  void init_state(FluidInterface& fi, const InitialCondition* ic,
                   const amrex::MultiFab& centerB);
 
   int n_species() const { return static_cast<int>(species.size()); }

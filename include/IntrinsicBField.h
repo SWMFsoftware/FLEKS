@@ -31,8 +31,9 @@ struct B0Params {
   bool useDipole = false;
   bool isLine2D = false;
 
-  // Crustal coefficients, flat layout coef[n * nMax + m], already rescaled to
-  // code units. Null when the crustal field is off.
+  // Crustal coefficients, flat layout coef[n * nMax + m], scaled to code B
+  // units (radial ratio rRef / r is applied per point in eval_crustal() to
+  // avoid power-of-rRef overflow). Null when the crustal field is off.
   const amrex::Real *coefC = nullptr;
   const amrex::Real *coefD = nullptr;
 
@@ -169,6 +170,10 @@ public:
   void read_dipole(amrex::Real bEqNT, amrex::Real thetaDeg, amrex::Real phiDeg,
                    amrex::Real rRefSI, bool isLine2D = false);
   void read_crustal(const std::string &fileName, int nMax);
+  void set_crustal_orientation(amrex::Real meridianGeoDeg,
+                               amrex::Real rotAxisThetaDeg,
+                               amrex::Real rotAxisPhiDeg,
+                               amrex::Real rRefSI = -1.0);
 
   // True when #DIPOLE asked for its own reference radius.
   bool has_reference_radius_si() const { return rRefSI_ > 0.0; }
@@ -227,6 +232,18 @@ private:
   // degree is nMax_ - 1. 0 disables the crustal field.
   int nMax_ = 0;
   std::string fileName_;
+  // BATSRUS-consistent orientation (#MERIDIAN and #ROTATIONAXIS via CON_axes).
+  amrex::Real meridianGeoDeg_ = 0.0;
+  amrex::Real rotAxisThetaDeg_ = 0.0;
+  amrex::Real rotAxisPhiDeg_ = 0.0;
+  // Negative means "not given": fall back to #PLANETRADIUS.
+  amrex::Real crustalRRefSI_ = -1.0;
+  amrex::Real crustalRRefCode_ = 1.0;
+  bool hasCrustalRotation_ = false;
+  // Rotation matrix mapping simulation/MSO coordinates into planet-fixed GEO.
+  amrex::Real geoFromSim_[3][3] = { { 1.0, 0.0, 0.0 },
+                                    { 0.0, 1.0, 0.0 },
+                                    { 0.0, 0.0, 1.0 } };
 
   amrex::Real rRefCode_ = 0.0;
   amrex::Real rPlanetCode_ = 1.0;

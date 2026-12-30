@@ -217,7 +217,7 @@ def _check_restart_out(restart_out_dir, test_name):
 
     mf_prefixes = ["FLEKS1_nodeE", "FLEKS1_nodeB", "FLEKS1_centerB"]
     if test_name and "hybrid" in test_name.lower():
-        mf_prefixes.extend(["FLEKS1_nodePlasmaPrev", "FLEKS1_centerPeState"])
+        mf_prefixes.extend(["FLEKS1_nodeHybridMomentsPrev", "FLEKS1_centerPeState"])
 
     for prefix in mf_prefixes:
         matches = glob.glob(os.path.join(restart_out_dir, f"{prefix}*_H"))
@@ -247,6 +247,15 @@ def _check_restart_out(restart_out_dir, test_name):
     part_hdr = os.path.join(restart_out_dir, "FLEKS1_particles0", "Header")
     if not os.path.isfile(part_hdr):
         return f"Missing particle checkpoint header {part_hdr}"
+
+    tallies_file = os.path.join(restart_out_dir, "FLEKS1_tallies.dat")
+    if not os.path.isfile(tallies_file):
+        return f"Missing restart tally file {tallies_file}"
+
+    if test_name and "body" in test_name.lower():
+        bnc_matches = glob.glob(os.path.join(restart_out_dir, "FLEKS1_bodyNetCharge*_H"))
+        if not bnc_matches:
+            return f"Missing MultiFab header matching FLEKS1_bodyNetCharge*_H in {restart_out_dir}"
 
     return None
 
@@ -494,7 +503,43 @@ def validate_log(pic_diags=None, test_name=None):
             if err is not None:
                 return False, err
 
+        def _read_tallies_file(path):
+            with open(path, "r") as tf:
+                tokens = tf.read().split()
+            if len(tokens) < 3 or tokens[0] != "FLEKS_TALLIES_V1":
+                raise ValueError(f"Invalid header in tally file {path}")
+            f_spec, f_num = int(tokens[1]), int(tokens[2])
+            vals = [float(t) for t in tokens[3:]]
+            if len(vals) != f_spec * f_num or not all(math.isfinite(v) for v in vals):
+                raise ValueError(
+                    f"Unexpected tally count or non-finite value in {path}: "
+                    f"expected {f_spec * f_num}, got {len(vals)}"
+                )
+            return f_spec, f_num, [vals[i * f_num : (i + 1) * f_num] for i in range(f_spec)]
+
+        is_body = bool(test_name and "body" in test_name.lower())
+        required_body_tallies = (
+            "nBodyAbsorb",
+            "qBodyAbsorb",
+            "mBodyAbsorb",
+            "qBodyS0",
+            "qBodyS1",
+        )
+
+        def _is_tally_col(name):
+            return (
+                name in (
+                    "nBodyAbsorb",
+                    "qBodyAbsorb",
+                    "mBodyAbsorb",
+                    "nBodyInject",
+                    "mBodyInject",
+                )
+                or name.startswith(("mIn_", "mOut_", "qBodyS"))
+            )
+
         max_log_err = 0.0
+        checked_tallies = 0
         for rrow in rst_rows:
             cyc = rrow["cycle"]
             if cyc not in ref_by_cycle:
@@ -515,6 +560,70 @@ def validate_log(pic_diags=None, test_name=None):
                         f"restart={rrow[key]:.15e}, uninterrupted={urow[key]:.15e} "
                         f"(rel_err={err_val:.2e})",
                     )
+            if is_body:
+                for key in required_body_tallies:
+                    if key not in rrow or key not in urow:
+                        return (
+                            False,
+                            f"Missing required body/face tally column '{key}' at cycle {cyc}",
+                        )
+            tally_union = sorted({k for k in rrow if _is_tally_col(k)} | {k for k in urow if _is_tally_col(k)})
+            for key in tally_union:
+                if key not in rrow or key not in urow:
+                    return (
+                        False,
+                        f"Tally column '{key}' missing from "
+                        f"{'restarted' if key not in rrow else 'uninterrupted'} "
+                        f"log at cycle {cyc}",
+                    )
+                err_val = _max_rel_err(rrow[key], urow[key])
+                max_log_err = max(max_log_err, err_val)
+                checked_tallies += 1
+                if not _rel_close(rrow[key], urow[key]):
+                    return (
+                        False,
+                        f"Tally mismatch at cycle {cyc} {key}: "
+                        f"restart={rrow[key]:.15e}, uninterrupted={urow[key]:.15e} "
+                        f"(rel_err={err_val:.2e})",
+                    )
+        if is_body:
+            last_r = rst_rows[-1]
+            if not (last_r["nBodyAbsorb"] > 0.0):
+                return (
+                    False,
+                    f"Expected positive nBodyAbsorb at cycle 10 in body restart test, "
+                    f"got {last_r['nBodyAbsorb']}",
+                )
+            # Verify cycle-5 checkpoint tallies recorded nonzero x- face absorption
+            # for both species (absorb BCs do not emit mOut_* log columns).
+            c5_path = os.path.join(restart_in, "FLEKS1_tallies.dat")
+            c5_spec, c5_num, c5_vals = _read_tallies_file(c5_path)
+            if c5_spec != 2 or c5_num != 35:
+                return (
+                    False,
+                    f"Unexpected tally table shape in {c5_path}: {c5_spec}x{c5_num}",
+                )
+            for s in range(c5_spec):
+                qom_sign = -1.0 if s == 0 else 1.0
+                if not (
+                    c5_vals[s][11] > 0.0
+                    and c5_vals[s][17] > 0.0
+                    and c5_vals[s][29] > 0.0
+                    and qom_sign * c5_vals[s][23] > 0.0
+                ):
+                    return (
+                        False,
+                        f"Unexpected x- tally sign for species {s} at cycle 5: "
+                        f"faceOutMass={c5_vals[s][11]}, count={c5_vals[s][17]}, "
+                        f"charge={c5_vals[s][23]}, mass={c5_vals[s][29]}",
+                    )
+                if not _rel_close(c5_vals[s][29], c5_vals[s][11], rtol=1e-12, atol=1e-12):
+                    return (
+                        False,
+                        f"Cycle-5 x- absorbTallyMass (slot 29) mismatch vs "
+                        f"faceOutMass (slot 11) for species {s}: "
+                        f"{c5_vals[s][29]:.15e} vs {c5_vals[s][11]:.15e}",
+                    )
 
         try:
             _, rst_plot = _find_cycle10_out(plots_dir)
@@ -529,10 +638,21 @@ def validate_log(pic_diags=None, test_name=None):
                     f"Cycle-10 variable count mismatch: {len(rst_plot['fields'])} vs {len(ref_plot['fields'])}",
                 )
             else:
+                # For body_implicit, depleted wake cells behind the sphere with
+                # light electrons (m_e=0.04) and EFieldTol=1e-12 can amplify
+                # sub-1e-12 GMRES/round-off to ~1e-10..1e-9 pointwise; scale
+                # the floor by the field peak while keeping logs/tallies at 1e-10.
                 max_field_err = 0.0
                 worst_var = ""
                 for idx, (ra, ua) in enumerate(zip(rst_plot["fields"], ref_plot["fields"])):
-                    verr = _max_rel_err(ra, ua)
+                    field_rtol = 1e-9 if is_body else RTOL
+                    field_peak = float(np.max(np.abs(ua))) if np.size(ua) else 0.0
+                    field_atol = max(ATOL, 1e-9 * field_peak) if is_body else ATOL
+                    denom = np.maximum(np.maximum(np.abs(ra), np.abs(ua)), field_atol)
+                    if not (np.all(np.isfinite(ra)) and np.all(np.isfinite(ua))):
+                        verr = float("inf")
+                    else:
+                        verr = float(np.max(np.abs(ra - ua) / denom))
                     if verr > max_field_err:
                         max_field_err = verr
                         n_dim = rst_plot["coords"].shape[0]
@@ -541,11 +661,11 @@ def validate_log(pic_diags=None, test_name=None):
                             if n_dim + idx < len(rst_plot["names"])
                             else f"var{idx}"
                         )
-                    if not _rel_close(ra, ua):
+                    if not _rel_close(ra, ua, rtol=field_rtol, atol=field_atol):
                         _PLOT_RESULT = (
                             False,
                             f"Cycle-10 field mismatch in {worst_var}: "
-                            f"max_rel_err={verr:.2e} > {RTOL:.1e}",
+                            f"max_rel_err={verr:.2e} > {field_rtol:.1e}",
                         )
                         break
                 if _PLOT_RESULT is None:
@@ -555,10 +675,217 @@ def validate_log(pic_diags=None, test_name=None):
                         f"max rel diff {max_field_err:.2e} in {worst_var})",
                     )
 
+        # Deterministically verify all 35x2 restart tally slots round-trip
+        # across load -> 1-step advance -> save -> load, and confirm a present
+        # but corrupt/truncated tally checkpoint is rejected.
+        if is_body:
+            tally_in_path = os.path.join(restart_in, "FLEKS1_tallies.dat")
+            seeded = [
+                [1000.0 + 100.0 * s + 1.5 * j for j in range(c5_num)]
+                for s in range(c5_spec)
+            ]
+            with open(tally_in_path, "w") as tf:
+                tf.write(f"FLEKS_TALLIES_V1 {c5_spec} {c5_num}\n")
+                for s in range(c5_spec):
+                    tf.write(" ".join(f"{v:.17e}" for v in seeded[s]) + "\n")
+
+            seed_param = re.sub(
+                r"#SAVERESTART\s*\n.*?\n(?=#STOP)",
+                "#SAVERESTART\nT                       doSaveRestart\n"
+                "1                       dnSaveRestart\n"
+                "-1.0                    dtSaveRestart\n\n",
+                restart_param,
+                flags=re.DOTALL,
+            )
+            seed_param = re.sub(
+                r"#STOP\s*\n\s*10\s+",
+                "#STOP\n6                       ",
+                seed_param,
+            )
+            with open(param_path, "w") as f:
+                f.write(seed_param)
+
+            for old_log in glob.glob(os.path.join(plots_dir, "log_*.log")):
+                os.remove(old_log)
+            tally_out_path = os.path.join(restart_out, "FLEKS1_tallies.dat")
+            if os.path.exists(tally_out_path):
+                os.remove(tally_out_path)
+
+            seed_res = subprocess.run(
+                cmd,
+                cwd=RUN_DIR,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if seed_res.returncode != 0:
+                tail = (seed_res.stdout + "\n" + seed_res.stderr)[-1200:]
+                return False, f"Seeded tally round-trip restart failed (rc={seed_res.returncode}):\n{tail}"
+
+            seed_logs = sorted(glob.glob(os.path.join(plots_dir, "log_*.log")))
+            if not seed_logs:
+                return False, "No diagnostic log_*.log written by seeded tally round-trip run"
+            seed_rows = _read_pic_log_file(seed_logs[-1])
+            if [r["cycle"] for r in seed_rows] != [5, 6]:
+                return (
+                    False,
+                    f"Expected seeded round-trip log cycles [5, 6], got {[r['cycle'] for r in seed_rows]}",
+                )
+
+            seed_c5 = seed_rows[0]
+            expected_c5 = {
+                "nBodyAbsorb": sum(seeded[s][0] for s in range(c5_spec)),
+                "qBodyAbsorb": sum(seeded[s][1] for s in range(c5_spec)),
+                "mBodyAbsorb": sum(seeded[s][2] for s in range(c5_spec)),
+                "qBodyS0": seeded[0][1],
+                "qBodyS1": seeded[1][1],
+            }
+            for key, exp_val in expected_c5.items():
+                if not _rel_close(seed_c5[key], exp_val, rtol=1e-12, atol=1e-12):
+                    return (
+                        False,
+                        f"Seeded cycle-5 log {key} mismatch: got {seed_c5[key]:.15e}, "
+                        f"expected {exp_val:.15e}",
+                    )
+
+            if not os.path.isfile(tally_out_path):
+                return False, f"Seeded round-trip run did not write {tally_out_path}"
+            o_spec, o_num, o_vals = _read_tallies_file(tally_out_path)
+            if o_spec != c5_spec or o_num != c5_num:
+                return (
+                    False,
+                    f"Seeded output tally table shape mismatch: {o_spec}x{o_num} vs {c5_spec}x{c5_num}",
+                )
+
+            # Untouched slots: bodyInject (3..4), faceInMass (5..10), y/z faces
+            # for faceOutMass (13..16), absorbTallyCount (19..22),
+            # absorbTallyCharge (25..28), absorbTallyMass (31..34).
+            untouched_slots = (
+                (3, 4)
+                + tuple(range(5, 11))
+                + tuple(range(13, 17))
+                + tuple(range(19, 23))
+                + tuple(range(25, 29))
+                + tuple(range(31, 35))
+            )
+            for s in range(c5_spec):
+                for j in untouched_slots:
+                    if not _rel_close(o_vals[s][j], seeded[s][j], rtol=1e-12, atol=1e-12):
+                        return (
+                            False,
+                            f"Tally slot ({s}, {j}) changed unexpectedly during round-trip: "
+                            f"got {o_vals[s][j]:.15e}, expected {seeded[s][j]:.15e}",
+                        )
+                # Body-absorb slots accumulate monotonically (charge may be +/-).
+                if not (o_vals[s][0] >= seeded[s][0] and o_vals[s][2] >= seeded[s][2]):
+                    return (
+                        False,
+                        f"Body absorb count/mass decreased for species {s}: "
+                        f"({o_vals[s][0]}, {o_vals[s][2]}) < ({seeded[s][0]}, {seeded[s][2]})",
+                    )
+                # x- absorbing face must accumulate strictly on cycle 6 for both
+                # species, with negative electron charge and positive mass matching
+                # faceOutMass.
+                qom_sign = -1.0 if s == 0 else 1.0
+                for j in (11, 17, 29):
+                    if not (o_vals[s][j] > seeded[s][j]):
+                        return (
+                            False,
+                            f"Expected x- tally slot ({s}, {j}) to increase above seeded "
+                            f"{seeded[s][j]:.15e}, got {o_vals[s][j]:.15e}",
+                        )
+                if not (qom_sign * (o_vals[s][23] - seeded[s][23]) > 0.0):
+                    return (
+                        False,
+                        f"Expected x- absorbTallyCharge slot ({s}, 23) to move by sign "
+                        f"{qom_sign:+.0f} from seeded {seeded[s][23]:.15e}, "
+                        f"got {o_vals[s][23]:.15e}",
+                    )
+                if not _rel_close(
+                    o_vals[s][29] - seeded[s][29],
+                    o_vals[s][11] - seeded[s][11],
+                    rtol=1e-12,
+                    atol=1e-12,
+                ):
+                    return (
+                        False,
+                        f"x- absorbTallyMass delta (slot 29) mismatch vs "
+                        f"faceOutMass delta (slot 11) for species {s}: "
+                        f"{o_vals[s][29] - seeded[s][29]:.15e} vs "
+                        f"{o_vals[s][11] - seeded[s][11]:.15e}",
+                    )
+                # x+ absorbing face must remain monotonic relative to seeded, with
+                # charge signed by qomSign and mass delta matching faceOutMass.
+                for j in (12, 18, 30):
+                    if not (o_vals[s][j] >= seeded[s][j]):
+                        return (
+                            False,
+                            f"Expected x+ tally slot ({s}, {j}) >= seeded "
+                            f"{seeded[s][j]:.15e}, got {o_vals[s][j]:.15e}",
+                        )
+                if not (qom_sign * (o_vals[s][24] - seeded[s][24]) >= 0.0):
+                    return (
+                        False,
+                        f"Expected x+ absorbTallyCharge slot ({s}, 24) to move monotonically "
+                        f"by sign {qom_sign:+.0f} from seeded {seeded[s][24]:.15e}, "
+                        f"got {o_vals[s][24]:.15e}",
+                    )
+                if not _rel_close(
+                    o_vals[s][30] - seeded[s][30],
+                    o_vals[s][12] - seeded[s][12],
+                    rtol=1e-12,
+                    atol=1e-12,
+                ):
+                    return (
+                        False,
+                        f"x+ absorbTallyMass delta (slot 30) mismatch vs "
+                        f"faceOutMass delta (slot 12) for species {s}: "
+                        f"{o_vals[s][30] - seeded[s][30]:.15e} vs "
+                        f"{o_vals[s][12] - seeded[s][12]:.15e}",
+                    )
+
+            # Summed body-absorb deltas over step 5->6 must match uninterrupted log deltas.
+            ref_c5, ref_c6 = ref_by_cycle[5], ref_by_cycle[6]
+            for slot_idx, col in ((0, "nBodyAbsorb"), (1, "qBodyAbsorb"), (2, "mBodyAbsorb")):
+                exp_total = sum(seeded[s][slot_idx] for s in range(c5_spec)) + (ref_c6[col] - ref_c5[col])
+                got_total = sum(o_vals[s][slot_idx] for s in range(c5_spec))
+                if not _rel_close(got_total, exp_total, rtol=1e-10, atol=1e-12):
+                    return (
+                        False,
+                        f"Seeded round-trip summed {col} mismatch at cycle 6: "
+                        f"got {got_total:.15e}, expected {exp_total:.15e}",
+                    )
+            for s, qcol in ((0, "qBodyS0"), (1, "qBodyS1")):
+                exp_q = seeded[s][1] + (ref_c6[qcol] - ref_c5[qcol])
+                if not _rel_close(o_vals[s][1], exp_q, rtol=1e-10, atol=1e-12):
+                    return (
+                        False,
+                        f"Seeded round-trip {qcol} mismatch at cycle 6: "
+                        f"got {o_vals[s][1]:.15e}, expected {exp_q:.15e}",
+                    )
+
+            with open(param_path, "w") as f:
+                f.write(restart_param)
+            with open(tally_in_path, "w") as tf:
+                tf.write("FLEKS_TALLIES_V1 2 35\n1.0 2.0\n")
+            bad_res = subprocess.run(
+                cmd,
+                cwd=RUN_DIR,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if bad_res.returncode == 0:
+                return (
+                    False,
+                    "Restart silently accepted a truncated FLEKS1_tallies.dat",
+                )
+
         return (
             True,
-            f"Passed (cycles {overlap_cycles[0]}..{overlap_cycles[-1]} log energies match "
-            f"uninterrupted run, nprocs={nprocs}, max rel diff={max_log_err:.2e})",
+            f"Passed (cycles {overlap_cycles[0]}..{overlap_cycles[-1]} log energies "
+            f"and {checked_tallies} tally checks match uninterrupted run, "
+            f"nprocs={nprocs}, max rel diff={max_log_err:.2e})",
         )
     finally:
         with open(param_path, "w") as f:

@@ -147,7 +147,8 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void random_vector(
   vec[iz_] = costheta;
 }
 
-inline amrex::Real l2_norm(amrex::Real* vec, int n) {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real l2_norm(amrex::Real* vec,
+                                                             int n) {
   amrex::Real sum = 0.0;
   for (int i = 0; i < n; ++i)
     sum += vec[i] * vec[i];

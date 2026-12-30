@@ -35,6 +35,13 @@ and `#COMOVING` are active together:
    intrinsic `nodeB0` in `eBg = -uBg x (B1 + B0)` consistently with the
    particle mass matrix, and syncs coarse-fine ghosts without overwriting
    fine-interface midpoint `eBg`.
+5. **`#PRESPLITTING` CoM-preserving symmetric dyadic subcell spread (`src/ParticlesResample.cpp`)**:
+   In `amr_dive_inflow.full`, saves a final-step restart (`#SAVERESTART`) and
+   bins `Level_1` particle positions from `PC/restartOUT/FLEKS1_particles{0,1}`
+   onto the true 3D L1 grid (`x in [0.25, 1.0)`, `y, z in [-0.875, 0.875)`,
+   `dx = 0.125`, 1,176 cells) to guard against cell starvation (`min >= 2`,
+   `empty <= 2%`, `mean >= 6.0`) and clumping (`cv < 0.55`). Keeps a separate
+   nodal `z=0` check on interpolated `ppcS0/S1` and density (`std < 0.45`).
 
 ## Variants
 

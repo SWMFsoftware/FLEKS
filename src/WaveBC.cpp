@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <random>
 
 #include <AMReX_ParallelDescriptor.H>
@@ -606,6 +607,12 @@ void WaveBoundaryManager::ensure_turbulence_initialized(
 
   const amrex::Box domNode =
       amrex::convert(geom.Domain(), amrex::IntVect::TheNodeVector());
+
+  std::optional<HostStaging<amrex::FArrayBox> > nodeFluidHost;
+  if (fi->is_node_fluid_ready() && fi->has_node_fluid(0)) {
+    nodeFluidHost.emplace(const_cast<amrex::MultiFab&>(fi->get_node_fluid(0)),
+                          false);
+  }
 
   if (fi->is_node_fluid_ready() && !fi->get_node_fluid(0).empty()) {
     const amrex::MultiFab& nodeFluid = fi->get_node_fluid(0);

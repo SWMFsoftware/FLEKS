@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <optional>
 #include <type_traits>
 
 #include <AMReX_ParallelDescriptor.H>
@@ -177,10 +178,12 @@ void MomentFluid::define(const BoxArray& ba, const DistributionMapping& dm,
 }
 
 //==========================================================
-void MomentFluid::init_state(const FluidInterface& fi,
-                             const InitialCondition* ic,
+void MomentFluid::init_state(FluidInterface& fi, const InitialCondition* ic,
                              const MultiFab& centerB) {
   // The hooks and the interface run on the host.
+  std::optional<HostStaging<FArrayBox> > hostFluid;
+  if (fi.has_node_fluid(0))
+    hostFluid.emplace(fi.get_node_fluid(0), false);
   HostFabCache hostB;
   Long nBad = 0;
   for (int s = 0; s < n_species(); ++s) {

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <vector>
 
 #include <AMReX_BCRec.H>
@@ -100,6 +101,26 @@ Box wall_node_box(const Box& bxFab, const Geometry& geom,
   return bx;
 }
 
+enum class DevFieldKind { None = 0, Zero, NodeB, CenterB, NodeE, CenterE };
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE amrex::Real eval_dev_field(
+    DevFieldKind kind, const FluidFieldView& fv, int i, int j, int k,
+    int iVar) {
+  switch (kind) {
+    case DevFieldKind::Zero:
+      return amrex::Real(0.0);
+    case DevFieldKind::NodeB:
+      return fv.get_node_B(i, j, k, iVar);
+    case DevFieldKind::CenterB:
+      return fv.get_center_B(i, j, k, iVar);
+    case DevFieldKind::NodeE:
+    case DevFieldKind::CenterE:
+      return fv.get_node_E(i, j, k, iVar);
+    default:
+      return amrex::Real(0.0);
+  }
+}
+
 } // namespace
 
 //==========================================================
@@ -184,7 +205,7 @@ void Pic::apply_field_bc_homogeneous(const iMultiFab& status, MultiFab& mf,
       return type == FieldBC::outflow || type == FieldBC::vacuum;
     };
 
-    for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& bxFab = mfi.fabbox();
       if (ba.contains(bxFab))
         continue;
@@ -244,10 +265,22 @@ void Pic::fill_ext_dir(const iMultiFab& status, MultiFab& mf, const int iStart,
   const Real* dx = geom.CellSize();
   const Real tEval =
       (timeOverride >= 0.0) ? timeOverride : (tc ? tc->get_time() : 0.0);
+  const GETVALUE fnZero = &Pic::get_zero;
   const GETVALUE fnNodeB = &Pic::get_node_B;
   const GETVALUE fnCenterB = &Pic::get_center_B;
   const GETVALUE fnNodeE = &Pic::get_node_E;
   const GETVALUE fnCenterE = &Pic::get_center_E;
+  DevFieldKind devKind = DevFieldKind::None;
+  if (func == fnZero)
+    devKind = DevFieldKind::Zero;
+  else if (func == fnNodeB)
+    devKind = DevFieldKind::NodeB;
+  else if (func == fnCenterB)
+    devKind = DevFieldKind::CenterB;
+  else if (func == fnNodeE)
+    devKind = DevFieldKind::NodeE;
+  else if (func == fnCenterE)
+    devKind = DevFieldKind::CenterE;
   const bool isBField = (nComp == 3 && (func == fnNodeB || func == fnCenterB));
   const bool isDiscontinuityB =
       discontinuityBC.active && bc != nullptr && isBField;
@@ -262,17 +295,127 @@ void Pic::fill_ext_dir(const iMultiFab& status, MultiFab& mf, const int iStart,
   // so B_total = B_sw exactly at the upstream boundary.
   const bool subtractB0OnInflow = isBField && bc != nullptr &&
                                   !fi->is_init_from_swmf() && use_intrinsic_B();
+  const bool canEvalB0Dev =
+      !subtractB0OnInflow || (intrinsicB_ && !intrinsicB_->use_crustal());
+  const bool needNodeFluidDev =
+      (devKind == DevFieldKind::NodeB || devKind == DevFieldKind::NodeE ||
+       devKind == DevFieldKind::CenterE);
+  const bool needCenterBDev = (devKind == DevFieldKind::CenterB);
+  const bool canUseDevicePath =
+      (devKind != DevFieldKind::None) && !isDiscontinuityB &&
+      !isDiscontinuityE && canEvalB0Dev &&
+      (devKind == DevFieldKind::Zero ||
+       (fi && fi->can_make_field_view() &&
+        (!needNodeFluidDev || fi->has_node_fluid(iLev)) &&
+        (!needCenterBDev || fi->has_center_B_mf(iLev))));
   const bool hasBC = (bc != nullptr);
   int periodic[3] = { 0, 0, 0 }, domainLen[3] = { 0, 0, 0 };
   for (int d = 0; d < AMREX_SPACEDIM; ++d) {
     periodic[d] = geom.isPeriodic(d);
     domainLen[d] = geom.Domain().length(d);
   }
+  Real probLoArr[3] = { 0.0, 0.0, 0.0 };
+  Real dxArr[3] = { 0.0, 0.0, 0.0 };
+  for (int d = 0; d < nDim; ++d) {
+    probLoArr[d] = probLo[d];
+    dxArr[d] = dx[d];
+  }
   std::unique_ptr<BoxListStorage> activeBoxes;
   if (skipCoarseFineGhosts)
     activeBoxes = std::make_unique<BoxListStorage>(ba);
   const BoxListView activeView =
       skipCoarseFineGhosts ? activeBoxes->view() : BoxListView();
+
+  if (canUseDevicePath) {
+    const B0Params b0Params =
+        subtractB0OnInflow ? intrinsicB_->get_params() : B0Params{};
+    const int nDimLoc = nDim;
+    for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+      const Box& bxFab = mfi.fabbox();
+      if (ba.contains(bxFab))
+        continue;
+
+      const Array4<Real> arr = mf[mfi].array();
+      const Array4<const int> statusArr = status[mfi].const_array();
+      const FluidFieldView fv = (devKind != DevFieldKind::Zero)
+                                    ? fi->field_view(iLev, mfi)
+                                    : FluidFieldView{};
+
+      parallel_for_omp(bxFab, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+        if (!bit::is_lev_boundary(statusArr(i, j, k, 0)))
+          return;
+
+        if (skipCoarseFineGhosts &&
+            !is_outside_active(activeView, periodic, domainLen, bnd, nDimLoc,
+                               IntVect(AMREX_D_DECL(i, j, k))))
+          return;
+
+        if (hasBC) {
+          const int ijk[3] = { i, j, k };
+          bool skipForPhysWall = false;
+          bool onInflowGhost = false;
+          bool onWaveGhost = false;
+          for (int d = 0; d < nDimLoc; ++d) {
+            const auto isNonDirichletWall = [](int t) {
+              return t == FieldBC::outflow || t == FieldBC::vacuum ||
+                     t == FieldBC::conducting || t == FieldBC::absorb;
+            };
+            if ((ijk[d] < bnd.loBnd[d] && isNonDirichletWall(bnd.bcLo[d])) ||
+                (ijk[d] > bnd.hiBnd[d] && isNonDirichletWall(bnd.bcHi[d]))) {
+              skipForPhysWall = true;
+              break;
+            }
+            const bool atLo = bnd.isNode[d] ? (ijk[d] <= bnd.loBnd[d])
+                                            : (ijk[d] < bnd.loBnd[d]);
+            const bool atHi = bnd.isNode[d] ? (ijk[d] >= bnd.hiBnd[d])
+                                            : (ijk[d] > bnd.hiBnd[d]);
+            if ((atLo && bnd.bcLo[d] == FieldBC::inflow) ||
+                (atHi && bnd.bcHi[d] == FieldBC::inflow)) {
+              onInflowGhost = true;
+            }
+            if ((atLo && bnd.bcLo[d] == FieldBC::wave) ||
+                (atHi && bnd.bcHi[d] == FieldBC::wave)) {
+              onWaveGhost = true;
+            }
+          }
+          if (skipForPhysWall)
+            return;
+
+          if (subtractB0OnInflow && (onInflowGhost || onWaveGhost)) {
+            Real b0Sub[3] = { 0.0, 0.0, 0.0 };
+            Real posB0[3] = { 0.0, 0.0, 0.0 };
+            for (int d = 0; d < nDimLoc; ++d) {
+              posB0[d] = probLoArr[d] + (static_cast<Real>(ijk[d]) +
+                                         (bnd.isNode[d] ? 0.0 : 0.5)) *
+                                            dxArr[d];
+            }
+            eval_intrinsic_b_dev(b0Params, posB0[0], posB0[1], posB0[2],
+                                 nDimLoc, b0Sub);
+            for (int iVar = 0; iVar < nComp; ++iVar) {
+              arr(i, j, k, iStart + iVar) =
+                  eval_dev_field(devKind, fv, i, j, k, iVar) - b0Sub[iVar];
+            }
+            return;
+          }
+        }
+
+        for (int iVar = 0; iVar < nComp; ++iVar) {
+          arr(i, j, k, iStart + iVar) =
+              eval_dev_field(devKind, fv, i, j, k, iVar);
+        }
+      });
+    }
+    return;
+  }
+
+  std::optional<HostStaging<FArrayBox> > nodeFluidHost;
+  std::optional<HostStaging<FArrayBox> > centerBHost;
+  if (fi) {
+    if (fi->has_node_fluid(iLev))
+      nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
+    if (fi->has_center_B_mf(iLev))
+      centerBHost.emplace(fi->get_center_B_mf(iLev), false);
+  }
 
   HostFabCache statusCache;
   for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
@@ -437,7 +580,7 @@ void Pic::apply_BC(const iMultiFab& status, MultiFab& mf, const int iStart,
         skipCoarseFineGhosts ? activeBoxes->view() : BoxListView();
     const int nDimLoc = nDim;
 
-    for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& bxFab = mfi.fabbox();
       const Box& bxValid = mfi.validbox();
       if (skipCoarseFineGhosts && ba.contains(bxFab))
@@ -493,7 +636,7 @@ void Pic::apply_conducting_wall(const iMultiFab& status, MultiFab& mf,
       get_boundary_active_ba(active_region_ref(), mf, Geom(iLev), nDim, iz_);
   const BoundaryBounds bnd(Geom(iLev), mf.boxArray().ixType(), &bc);
 
-  for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& bxFab = mfi.fabbox();
     if (ba.contains(bxFab))
       continue;
@@ -625,7 +768,7 @@ void Pic::apply_absorbing_wall(const iMultiFab& status, MultiFab& mf,
   const Real* dx = Geom(iLev).CellSize();
 
   if (zeroGradInit) {
-    for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& bxFab = mfi.fabbox();
       if (ba.contains(bxFab))
         continue;
@@ -702,7 +845,7 @@ void Pic::apply_absorbing_wall(const iMultiFab& status, MultiFab& mf,
                           (nDim > 2) ? (1.0 / dx[2]) : 0.0 };
   const int rhoComp = iRho_;
 
-  for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& bxFab = mfi.fabbox();
     if (ba.contains(bxFab))
       continue;
@@ -817,10 +960,22 @@ void Pic::apply_inflow_wall(const iMultiFab& status, MultiFab& mf,
   const Real* dx = geom.CellSize();
   const Real tEval =
       (timeOverride >= 0.0) ? timeOverride : (tc ? tc->get_time() : 0.0);
+  const GETVALUE fnZero = &Pic::get_zero;
   const GETVALUE fnNodeB = &Pic::get_node_B;
   const GETVALUE fnCenterB = &Pic::get_center_B;
   const GETVALUE fnNodeE = &Pic::get_node_E;
   const GETVALUE fnCenterE = &Pic::get_center_E;
+  DevFieldKind devKind = DevFieldKind::None;
+  if (func == fnZero)
+    devKind = DevFieldKind::Zero;
+  else if (func == fnNodeB)
+    devKind = DevFieldKind::NodeB;
+  else if (func == fnCenterB)
+    devKind = DevFieldKind::CenterB;
+  else if (func == fnNodeE)
+    devKind = DevFieldKind::NodeE;
+  else if (func == fnCenterE)
+    devKind = DevFieldKind::CenterE;
   const bool isBFieldWall =
       nComp == 3 && func != nullptr && (func == fnNodeB || func == fnCenterB);
   const bool subtractB0OnWall =
@@ -829,11 +984,41 @@ void Pic::apply_inflow_wall(const iMultiFab& status, MultiFab& mf,
                              func != nullptr &&
                              (func == fnNodeB || func == fnCenterB ||
                               func == fnNodeE || func == fnCenterE);
+  const bool canEvalB0WallDev =
+      !subtractB0OnWall || (intrinsicB_ && !intrinsicB_->use_crustal());
+  const bool needNodeFluidWallDev =
+      (devKind == DevFieldKind::NodeB || devKind == DevFieldKind::NodeE ||
+       devKind == DevFieldKind::CenterE);
+  const bool needCenterBWallDev = (devKind == DevFieldKind::CenterB);
+  const bool canUseWallDevicePath =
+      (devKind != DevFieldKind::None) && !useDiscOnWall && canEvalB0WallDev &&
+      (devKind == DevFieldKind::Zero ||
+       (fi && fi->can_make_field_view() &&
+        (!needNodeFluidWallDev || fi->has_node_fluid(iLev)) &&
+        (!needCenterBWallDev || fi->has_center_B_mf(iLev))));
 
   const bool hasFunc = (func != nullptr);
   const int nDimLoc = nDim;
+  Real probLoArr[3] = { 0.0, 0.0, 0.0 };
+  Real dxArr[3] = { 0.0, 0.0, 0.0 };
+  for (int d = 0; d < nDim; ++d) {
+    probLoArr[d] = probLo[d];
+    dxArr[d] = dx[d];
+  }
+  const B0Params b0Params = (subtractB0OnWall && canEvalB0WallDev)
+                                ? intrinsicB_->get_params()
+                                : B0Params{};
 
-  for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  std::optional<HostStaging<FArrayBox> > nodeFluidHost;
+  std::optional<HostStaging<FArrayBox> > centerBHost;
+  if ((hasFunc || useDiscOnWall) && !canUseWallDevicePath && fi) {
+    if (fi->has_node_fluid(iLev))
+      nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
+    if (fi->has_center_B_mf(iLev))
+      centerBHost.emplace(fi->get_center_B_mf(iLev), false);
+  }
+
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& bxFab = mfi.fabbox();
     if (ba.contains(bxFab))
       continue;
@@ -847,7 +1032,56 @@ void Pic::apply_inflow_wall(const iMultiFab& status, MultiFab& mf,
     const int vHiArr[3] = { vHi.x, vHi.y, vHi.z };
 
     // 1. Boundary nodes on physical inflow wall (node-centered only).
-    if (hasFunc || useDiscOnWall) {
+    if (canUseWallDevicePath) {
+      Array4<Real> const arr = mf[mfi].array();
+      const FluidFieldView fv = (devKind != DevFieldKind::Zero)
+                                    ? fi->field_view(iLev, mfi)
+                                    : FluidFieldView{};
+      parallel_for_omp(bxFab, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+        const int ijk[3] = { i, j, k };
+        for (int d = 0; d < nDimLoc; ++d) {
+          if (!bnd.isNode[d])
+            continue;
+
+          const bool onLoWall =
+              (FieldBC::is_dirichlet(bnd.bcLo[d]) && (ijk[d] == bnd.loBnd[d]));
+          const bool onHiWall =
+              (FieldBC::is_dirichlet(bnd.bcHi[d]) && (ijk[d] == bnd.hiBnd[d]));
+          if (onLoWall || onHiWall) {
+            bool inValid = true;
+            for (int od = 0; od < nDimLoc; ++od) {
+              if (od != d && (ijk[od] < vLoArr[od] || ijk[od] > vHiArr[od])) {
+                inValid = false;
+                break;
+              }
+            }
+            if (inValid) {
+              const bool isInflowFace =
+                  (onLoWall && bnd.bcLo[d] == FieldBC::inflow) ||
+                  (onHiWall && bnd.bcHi[d] == FieldBC::inflow);
+              const bool isWaveFace =
+                  (onLoWall && bnd.bcLo[d] == FieldBC::wave) ||
+                  (onHiWall && bnd.bcHi[d] == FieldBC::wave);
+              Real b0Sub[3] = { 0.0, 0.0, 0.0 };
+              if (subtractB0OnWall && (isInflowFace || isWaveFace)) {
+                Real posB0[3] = { 0.0, 0.0, 0.0 };
+                for (int od = 0; od < nDimLoc; ++od) {
+                  posB0[od] = probLoArr[od] + (static_cast<Real>(ijk[od]) +
+                                               (bnd.isNode[od] ? 0.0 : 0.5)) *
+                                                  dxArr[od];
+                }
+                eval_intrinsic_b_dev(b0Params, posB0[0], posB0[1], posB0[2],
+                                     nDimLoc, b0Sub);
+              }
+              for (int iVar = 0; iVar < nComp; ++iVar) {
+                arr(i, j, k, iStart + iVar) =
+                    eval_dev_field(devKind, fv, i, j, k, iVar) - b0Sub[iVar];
+              }
+            }
+          }
+        }
+      });
+    } else if (hasFunc || useDiscOnWall) {
       parallel_host_fill_fab(
           mf, mfi, bxFab, [&](int i, int j, int k, const Array4<Real>& arr) {
             const int ijk[3] = { i, j, k };
@@ -1101,7 +1335,28 @@ void Pic::apply_wave_field(const iMultiFab& status, MultiFab& mf,
   const Real offset[3] = { bnd.isNode[0] ? 0.0 : 0.5, bnd.isNode[1] ? 0.0 : 0.5,
                            bnd.isNode[2] ? 0.0 : 0.5 };
 
-  HostFabCache statusCache;
+  std::optional<HostStaging<FArrayBox> > nodeFluidHost;
+  std::optional<HostStaging<FArrayBox> > centerBHost;
+  bool anyWaveFaceIsNode = false;
+  for (int d = 0; d < nDim; ++d) {
+    if (bnd.isNode[d] && (isWaveFace[2 * d + 0] || isWaveFace[2 * d + 1])) {
+      anyWaveFaceIsNode = true;
+      break;
+    }
+  }
+  const GETVALUE fnZero = &Pic::get_zero;
+  const GETVALUE fnNodeB = &Pic::get_node_B;
+  const GETVALUE fnCenterB = &Pic::get_center_B;
+  const GETVALUE fnNodeE = &Pic::get_node_E;
+  if (anyWaveFaceIsNode && func != nullptr && func != fnZero && fi != nullptr) {
+    const bool needsNodeFluid = (func != fnCenterB);
+    const bool needsCenterB = (func != fnNodeB && func != fnNodeE);
+    if (needsNodeFluid && fi->has_node_fluid(iLev))
+      nodeFluidHost.emplace(fi->get_node_fluid(iLev), false);
+    if (needsCenterB && fi->has_center_B_mf(iLev))
+      centerBHost.emplace(fi->get_center_B_mf(iLev), false);
+  }
+
   for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
     const Box& bxFab = mfi.fabbox();
     if (ba.contains(bxFab))
@@ -1146,6 +1401,7 @@ void Pic::apply_wave_field(const iMultiFab& status, MultiFab& mf,
     if (!boxTouchesWaveFace)
       continue;
 
+    HostFabCache statusCache;
     const Array4<const int> statusArr = statusCache.array(status, mfi);
     // Wall nodes are also set in the ghost layers along the wall, so no
     // message passing is needed afterwards to make the copies consistent.
@@ -1408,7 +1664,7 @@ void Pic::project_body_E(amrex::MultiFab& mf, const int iLev) {
   const auto& status = node_status(iLev);
   const auto& normMF = node_body_normal(iLev);
 
-  for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.fabbox();
     auto arr = mf[mfi].array();
     const auto statusArr = status[mfi].array();
@@ -1459,7 +1715,7 @@ void Pic::project_body_B(amrex::MultiFab& mf, const int iLev) {
   }
   const bool hasB0 = (b0 != nullptr);
 
-  for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.fabbox();
     auto arr = mf[mfi].array();
     const auto statusArr = status[mfi].array();
@@ -1521,7 +1777,7 @@ void Pic::fill_body_E_insulating(amrex::MultiFab& mf, const int iLev) {
     MultiFab::Copy(mfOld, mf, 0, 0, mf.nComp(), mf.nGrow());
     mfOld.FillBoundary(Geom(iLev).periodicity());
 
-    for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       auto arr = mf[mfi].array();
       const auto arrOld = mfOld[mfi].array();

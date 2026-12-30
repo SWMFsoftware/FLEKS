@@ -177,6 +177,11 @@ box                     shape
 #GRIDEFFICIENCY
 1.0                     gridEfficiency
 
+#SAVERESTART
+T                       DoSaveRestart
+80                      DnSaveRestart
+-1.0                    DtSaveRestart
+
 #STOP
 -1                      MaxIter
 8.0                     TimeMax

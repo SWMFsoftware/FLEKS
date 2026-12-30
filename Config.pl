@@ -554,6 +554,7 @@ sub set_c_compiler_conf{
     my $targetConf = &target_makefile_conf();
     return unless -f $targetConf and -f $cMake;
     my $mpicxxShow = `mpicxx -show 2>/dev/null`;
+    my $hasNvc = ($comp eq "nvcc") ? (system("command -v nvc >/dev/null 2>&1") == 0) : 1;
     my ($cudaArch, @genCode);
     if ($comp eq "nvcc" and (not defined $cudaArchArg or $cudaArchArg eq "")) {
         $cudaArchArg = &detect_cuda_arch();
@@ -580,6 +581,7 @@ sub set_c_compiler_conf{
                     $line =~ s/ -lmpi_cxx// if $mpicxxShow !~ /-lmpi_cxx/;
                     $line =~ s/ -lmpi\+\+// if $mpicxxShow !~ /-lmpi\+\+/;
                 }
+                $line =~ s/^COMPILE\.c\s*=\s*nvc\b/COMPILE.c     = gcc/ if $comp eq "nvcc" and !$hasNvc;
                 $line =~ s/^LINK\.cpp\s*=\s*\$\{COMPILE\.c\}.*/LINK.cpp = \${COMPILE.mpicxx}/;
                 $line =~ s/^#(DEBUGC\s*=)/$1/ if $isDebug;
                 $line =~ s/^CUDA_ARCH\s*:=.*/CUDA_ARCH := $cudaArch/ if defined $cudaArch;

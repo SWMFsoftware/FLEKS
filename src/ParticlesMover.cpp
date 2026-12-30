@@ -196,6 +196,58 @@ void Particles<NStructReal, NStructInt>::update_position_to_half_stage(
   const bool hasBodyQNet = grid && grid->has_body_net_charge(iLev);
   const bool hasBodyQNetInc = grid && grid->has_body_net_charge_inc(iLev);
 
+  if constexpr (fleksUseGpu) {
+    const ParticleBoundaryView bv = make_boundary_view();
+    if (bv.useBody && !bv.isBodySphere &&
+        (bv.bodyParticleBC == ParticleBC::reflect ||
+         bv.bodyParticleBC == ParticleBC::ambipolar)) {
+      Abort("GPU builds currently support spherical reflecting/ambipolar "
+            "inner bodies only.");
+    }
+    amrex::Gpu::DeviceVector<Real> tallyDev(kDeviceTallySize, Real(0.0));
+    Real* const tallyPtr = tallyDev.data();
+    const int iup = iup_;
+    const int iqp = iqp_;
+
+    for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
+      const int np = static_cast<int>(pti.numParticles());
+      if (np == 0)
+        continue;
+      ParticleType* const pData = pti.GetArrayOfStructs()().data();
+      const Box& bx = cell_status(iLev)[pti.index()].box();
+      const ActiveRegionBox ab =
+          make_active_region_box(lb, ba[pti.index()], bx);
+      const Array4<int const> status =
+          cell_status(iLev)[pti.index()].const_array();
+      const Array4<Real const> bodyQNet =
+          hasBodyQNet ? grid->body_net_charge(iLev)[pti.index()].const_array()
+                      : Array4<Real const>();
+      const Array4<Real> bodyQNetInc =
+          hasBodyQNetInc ? grid->body_net_charge_inc(iLev)[pti.index()].array()
+                         : Array4<Real>();
+
+      amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(int ip) noexcept {
+        ParticleType& p = pData[ip];
+        if (p.id() < 0)
+          return;
+        for (int iDim = 0; iDim < nDim; iDim++) {
+          p.pos(iDim) += p.rdata(iup + iDim) * dtLoc;
+        }
+        if (reflect_or_delete_particle_device(
+                p, status, ab, bv, bodyQNet, bodyQNetInc, tallyPtr, iup, iqp)) {
+          p.id() = -1;
+        }
+      });
+    }
+
+    Real tallyHost[kDeviceTallySize] = {};
+    amrex::Gpu::copy(amrex::Gpu::deviceToHost, tallyDev.begin(), tallyDev.end(),
+                     tallyHost);
+    apply_device_tally(tallyHost);
+    redistribute_particles();
+    return;
+  }
+
   struct DriftFabCtx {
     ActiveRegionBox ab;
     Array4<int const> status;
@@ -291,6 +343,168 @@ void Particles<NStructReal, NStructInt>::charged_particle_mover(
   // Current of the step (Esirkepov), deposited as the particles move.
   const Real qFactor = charge * qomSign;
   const Real invDt = 1.0 / dt;
+
+  if constexpr (fleksUseGpu) {
+    if (currentMF != nullptr) {
+      Abort("GPU charged_particle_mover does not support Esirkepov current "
+            "deposition yet.");
+    }
+    const ParticleBoundaryView bv = make_boundary_view();
+    if (bv.useBody && !bv.isBodySphere &&
+        (bv.bodyParticleBC == ParticleBC::reflect ||
+         bv.bodyParticleBC == ParticleBC::ambipolar)) {
+      Abort("GPU builds currently support spherical reflecting/ambipolar "
+            "inner bodies only.");
+    }
+    amrex::Gpu::DeviceVector<Real> tallyDev(kDeviceTallySize, Real(0.0));
+    Real* const tallyPtr = tallyDev.data();
+    const int iup = iup_;
+    const int ivp = ivp_;
+    const int iwp = iwp_;
+    const int iqp = iqp_;
+    const int imu = imu_;
+    const bool saveMu = (pMode == PartMode::PIC && imu < NStructReal);
+    const PusherType pusherTypeLoc = pusherType;
+    const bool isRelativisticLoc = isRelativistic;
+    const int stageLoc = pushStage;
+    const Real qdto2mcLoc = qdto2mc;
+    const Real dtTile = dt;
+    const Real dtLocTile = dtLoc;
+    const bool useB0Loc = useB0;
+    const Dim3 lo = init_dim3(0);
+    const Dim3 hi = init_dim3(1);
+
+    for (int iLev = 0; iLev < n_lev(); iLev++) {
+      const LevelGeomBox lb = make_level_geom_box(iLev);
+      const BoxArray& ba = this->ParticleBoxArray(iLev);
+      const bool hasBodyQNet = grid && grid->has_body_net_charge(iLev);
+      const bool hasBodyQNetInc = grid && grid->has_body_net_charge_inc(iLev);
+      const Real ploTile[3] = { lb.plo[0], lb.plo[1], lb.plo[2] };
+      const Real invDxTile[3] = { lb.invDx[0], lb.invDx[1], lb.invDx[2] };
+
+      for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
+        const int np = static_cast<int>(pti.numParticles());
+        if (np == 0)
+          continue;
+        ParticleType* const pData = pti.GetArrayOfStructs()().data();
+        const int gridIdx = pti.index();
+        const Box& bx = cell_status(iLev)[gridIdx].box();
+        const ActiveRegionBox ab = make_active_region_box(lb, ba[gridIdx], bx);
+        const Array4<Real const> EArr = nodeE[iLev][gridIdx].const_array();
+        const Array4<Real const> BArr = nodeB[iLev][gridIdx].const_array();
+        const Array4<Real const> B0Arr =
+            useB0Loc ? nodeB0[iLev][gridIdx].const_array()
+                     : Array4<Real const>();
+        const Array4<int const> statusArr =
+            cell_status(iLev)[gridIdx].const_array();
+        const Array4<Real const> bodyQNet =
+            hasBodyQNet ? grid->body_net_charge(iLev)[gridIdx].const_array()
+                        : Array4<Real const>();
+        const Array4<Real> bodyQNetInc =
+            hasBodyQNetInc ? grid->body_net_charge_inc(iLev)[gridIdx].array()
+                           : Array4<Real>();
+
+        amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(int ip) noexcept {
+          ParticleType& p = pData[ip];
+          if (p.id() < 0)
+            return;
+
+          const Real u_start = p.rdata(iup);
+          const Real v_start = p.rdata(ivp);
+          const Real w_start = p.rdata(iwp);
+          const Real xp = p.pos(ix_);
+          const Real yp = p.pos(iy_);
+          const Real zp = nDim > 2 ? p.pos(iz_) : Real(0.0);
+
+          IntVect loIdx;
+          RealVect dShift;
+          Real coef[2][2][2];
+          RealVect posEval = p.pos();
+          if (stageLoc == 2) {
+            posEval[ix_] += Real(0.5) * u_start * dtTile;
+            posEval[iy_] += Real(0.5) * v_start * dtTile;
+            if (nDim > 2)
+              posEval[iz_] += Real(0.5) * w_start * dtTile;
+          }
+          find_node_interpolation(posEval, ploTile, invDxTile, loIdx, dShift,
+                                  coef);
+
+          Real bp[3] = { 0, 0, 0 };
+          Real ep[3] = { 0, 0, 0 };
+          if (useB0Loc) {
+            Real b0p[3] = { 0, 0, 0 };
+            const Array4<Real const> fields3[3] = { BArr, EArr, B0Arr };
+            Real* values[3] = { bp, ep, b0p };
+            interpolate_vector_fields(fields3, loIdx, coef, lo, hi, values);
+            bp[ix_] += b0p[ix_];
+            bp[iy_] += b0p[iy_];
+            bp[iz_] += b0p[iz_];
+          } else {
+            const Array4<Real const> fields2[2] = { BArr, EArr };
+            Real* values[2] = { bp, ep };
+            interpolate_vector_fields(fields2, loIdx, coef, lo, hi, values);
+          }
+
+          const Real velocity[3] = { u_start, v_start, w_start };
+          Real updatedVelocity[3];
+          if (!isRelativisticLoc && pusherTypeLoc == PusherType::Boris) {
+            const Real omega[3] = { qdto2mcLoc * bp[ix_], qdto2mcLoc * bp[iy_],
+                                    qdto2mcLoc * bp[iz_] };
+            const Real electricVelocity[3] = { u_start + qdto2mcLoc * ep[ix_],
+                                               v_start + qdto2mcLoc * ep[iy_],
+                                               w_start + qdto2mcLoc * ep[iz_] };
+            boris_push_nonrelativistic(velocity, electricVelocity, omega,
+                                       updatedVelocity);
+          } else if (!push_lorentz_velocity(pusherTypeLoc, isRelativisticLoc,
+                                            velocity, ep, bp, qdto2mcLoc,
+                                            updatedVelocity)) {
+            deposit_add(&tallyPtr[27], Real(1.0));
+            updatedVelocity[ix_] = velocity[ix_];
+            updatedVelocity[iy_] = velocity[iy_];
+            updatedVelocity[iz_] = velocity[iz_];
+          }
+
+          const Real unp1 = updatedVelocity[ix_];
+          const Real vnp1 = updatedVelocity[iy_];
+          const Real wnp1 = updatedVelocity[iz_];
+          const Real uDrift =
+              stageLoc > 0 ? Real(0.5) * (u_start + unp1) : unp1;
+          const Real vDrift =
+              stageLoc > 0 ? Real(0.5) * (v_start + vnp1) : vnp1;
+          const Real wDrift =
+              stageLoc > 0 ? Real(0.5) * (w_start + wnp1) : wnp1;
+
+          if (trialOnly)
+            return;
+
+          p.rdata(iup) = unp1;
+          p.rdata(ivp) = vnp1;
+          p.rdata(iwp) = wnp1;
+          if (saveMu) {
+            p.rdata(imu) = calc_particle_mu_dev(unp1, vnp1, wnp1, bp);
+          }
+          p.pos(ix_) = xp + uDrift * dtLocTile;
+          p.pos(iy_) = yp + vDrift * dtLocTile;
+          if (nDim > 2)
+            p.pos(iz_) = zp + wDrift * dtLocTile;
+
+          if (reflect_or_delete_particle_device(p, statusArr, ab, bv, bodyQNet,
+                                                bodyQNetInc, tallyPtr, iup,
+                                                iqp)) {
+            p.id() = -1;
+          }
+        });
+      }
+    }
+
+    Real tallyHost[kDeviceTallySize] = {};
+    amrex::Gpu::copy(amrex::Gpu::deviceToHost, tallyDev.begin(), tallyDev.end(),
+                     tallyHost);
+    apply_device_tally(tallyHost);
+    if (tallyHost[27] > Real(0.0))
+      Abort("charged_particle_mover: particle speed >= speed of light!");
+    return;
+  }
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     const LevelGeomBox lb = make_level_geom_box(iLev);
@@ -557,6 +771,67 @@ void Particles<NStructReal, NStructInt>::charged_particle_mover(
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::neutral_mover(Real dt) {
   timing_func("Pts::neutral_mover");
+
+  if constexpr (fleksUseGpu) {
+    const ParticleBoundaryView bv = make_boundary_view();
+    if (bv.useBody && !bv.isBodySphere &&
+        (bv.bodyParticleBC == ParticleBC::reflect ||
+         bv.bodyParticleBC == ParticleBC::ambipolar)) {
+      Abort("GPU builds currently support spherical reflecting/ambipolar "
+            "inner bodies only.");
+    }
+    amrex::Gpu::DeviceVector<Real> tallyDev(kDeviceTallySize, Real(0.0));
+    Real* const tallyPtr = tallyDev.data();
+    const int iup = iup_;
+    const int ivp = ivp_;
+    const int iwp = iwp_;
+    const int iqp = iqp_;
+
+    for (int iLev = 0; iLev < n_lev(); iLev++) {
+      const LevelGeomBox lb = make_level_geom_box(iLev);
+      const BoxArray& ba = this->ParticleBoxArray(iLev);
+      const bool hasBodyQNet = grid && grid->has_body_net_charge(iLev);
+      const bool hasBodyQNetInc = grid && grid->has_body_net_charge_inc(iLev);
+      for (PIter pti(*this, iLev, stream_ordered_pti()); pti.isValid(); ++pti) {
+        const int np = static_cast<int>(pti.numParticles());
+        if (np == 0)
+          continue;
+        ParticleType* const pData = pti.GetArrayOfStructs()().data();
+        const int gridIdx = pti.index();
+        const Box& bx = cell_status(iLev)[gridIdx].box();
+        const ActiveRegionBox ab = make_active_region_box(lb, ba[gridIdx], bx);
+        const Array4<int const> status =
+            cell_status(iLev)[gridIdx].const_array();
+        const Array4<Real const> bodyQNet =
+            hasBodyQNet ? grid->body_net_charge(iLev)[gridIdx].const_array()
+                        : Array4<Real const>();
+        const Array4<Real> bodyQNetInc =
+            hasBodyQNetInc ? grid->body_net_charge_inc(iLev)[gridIdx].array()
+                           : Array4<Real>();
+
+        amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(int ip) noexcept {
+          ParticleType& p = pData[ip];
+          if (p.id() < 0)
+            return;
+          p.pos(ix_) += p.rdata(iup) * dt;
+          p.pos(iy_) += p.rdata(ivp) * dt;
+          if (nDim > 2)
+            p.pos(iz_) += p.rdata(iwp) * dt;
+          if (reflect_or_delete_particle_device(p, status, ab, bv, bodyQNet,
+                                                bodyQNetInc, tallyPtr, iup,
+                                                iqp)) {
+            p.id() = -1;
+          }
+        });
+      }
+    }
+
+    Real tallyHost[kDeviceTallySize] = {};
+    amrex::Gpu::copy(amrex::Gpu::deviceToHost, tallyDev.begin(), tallyDev.end(),
+                     tallyHost);
+    apply_device_tally(tallyHost);
+    return;
+  }
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     const LevelGeomBox lb = make_level_geom_box(iLev);

@@ -21,7 +21,7 @@ bool Domain::find_parameter_owner(const std::string &command,
     // Handled by Pic::read_param().
     "#ABSORB", "#ADAPTIVESOURCEPPC", "#AUTOSUBCYCLE", "#BFIELDBOXBOUNDARY",
     "#BODY", "#BODYBOUNDARY", "#BODYRESERVOIR", "#INNERBOUNDARY", "#BSUBCYCLE", "#CMAXE", "#COIL", "#COILWAVEFORM", "#COMOVING",
-    "#CONSTANTPPV", "#CRUSTALFIELD", "#DIPOLE", "#DISCONTINUITY", "#DISCRETIZATION",
+    "#CONSTANTPPV", "#CRUSTALFIELD", "#CRUSTALORIENTATION", "#DIPOLE", "#DISCONTINUITY", "#DISCRETIZATION",
     "#DISCRETIZE", "#DIVB", "#DIVE", "#DYNAMICREGION", "#EFIELDSOLVER", "#ELECTRON",
     "#ELECTRONADVECTION", "#ELECTRONANISO", "#ELECTRONCOLLISION",
     "#ELECTRONCONDUCTION", "#ELECTRONHEATING", "#ELECTRONPRESSURE",
@@ -116,6 +116,11 @@ void Domain::init(Real time, const int iDomain, const std::string &paramString,
   // read_param() can read the rest once they exist.
   read_construction_parameters();
   readParam.roll_back();
+
+  if (fleksUseGpu && initFromSWMF) {
+    Abort("GPU builds currently support standalone Hybrid PIC runs only "
+          "(#INITFROMSWMF F).");
+  }
 
   Geometry geometry;
   AmrInfo amrInfo;
@@ -223,6 +228,7 @@ void Domain::init(Real time, const int iDomain, const std::string &paramString,
 void Domain::update(Real timeLimit) {
   std::string funcName = "Domain::update";
   timing_func(funcName);
+  StreamOrderedRegion singleStream;
 
   bool doReport = tc->monitor.is_time_to();
 

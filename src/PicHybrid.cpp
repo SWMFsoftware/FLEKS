@@ -185,40 +185,47 @@ min_positive_stage_rho(const Real rCur, const Real rPrev, const bool hasPrev,
 void Pic::assemble_ohm_E(const MultiFab& centerBin,
                          const MultiFab& centerBtimeAvg, MultiFab& Eout,
                          int iLev, Real hstep, bool includeAmbi,
-                         Real timeOverride) {
+                         Real timeOverride, bool populateNodeJ) {
   BL_PROFILE("Pic::assemble_ohm_E");
 
   // Nodal total current J = curl(B)/(4*pi) from trial B (compact 1*dx stencil
   // from cell centers to nodes). Only needed for physical resistivity and Hall.
   const bool needJ =
       (etaResistivity > 0 || useHallTerm || hasRegionalResistivity_);
-  if (needJ) {
+  const bool inlineJ = fleksUseGpu && !populateNodeJ;
+  const bool inlineB = fleksUseGpu && (iLev > 0 || Geom(0).isAllPeriodic()) &&
+                       !is_body_conducting();
+  if (needJ && !inlineJ) {
     curl_center_to_node(centerBin, nodeJ[iLev], Geom(iLev).InvCellSize());
     nodeJ[iLev].FillBoundary(Geom(iLev).periodicity());
   }
 
   // Magnetic field interpolated from cell centers to nodes for vector cross
   // products.
-  average_center_to_node(centerBtimeAvg, nodeBstage[iLev]);
-  nodeBstage[iLev].FillBoundary(Geom(iLev).periodicity());
-  if (iLev == 0) {
-    apply_field_bc(node_status(iLev), nodeBstage[iLev], 0, 3, &Pic::get_node_B,
-                   iLev, true, 0.0, timeOverride);
-  }
-  if (is_body_conducting()) {
-    project_body_B(nodeBstage[iLev], iLev);
+  if (!inlineB) {
+    average_center_to_node(centerBtimeAvg, nodeBstage[iLev]);
     nodeBstage[iLev].FillBoundary(Geom(iLev).periodicity());
+    if (iLev == 0) {
+      apply_field_bc(node_status(iLev), nodeBstage[iLev], 0, 3,
+                     &Pic::get_node_B, iLev, true, 0.0, timeOverride);
+    }
+    if (is_body_conducting()) {
+      project_body_B(nodeBstage[iLev], iLev);
+      nodeBstage[iLev].FillBoundary(Geom(iLev).periodicity());
+    }
   }
 
   // Moment time-interpolation weights:
   // - Charge density rho_q is deposited from particle positions x^{n+1} at
-  //   integer time t^{n+1} (in nodePlasma) and x^n at t^n (in nodePlasmaPrev),
-  //   so rho_q(hstep) = (1 - hstep)*rho_q^n + hstep*rho_q^{n+1} for both
-  //   single-pass and predictor-corrector modes (strictly convex for hstep in
-  //   [0, 1], preventing negative density extrapolation).
-  // - In single-pass mode (!usePredictorCorrector), ion momentum m = rho_q u_i
+  //   integer time t^{n+1} (in nodeHybridMoments) and x^n at t^n (in
+  //   nodeHybridMomentsPrev), so rho_q(hstep) = (1 - hstep)*rho_q^n +
+  //   hstep*rho_q^{n+1} for both single-pass and predictor-corrector modes
+  //   (strictly convex for hstep in [0, 1], preventing negative density
+  //   extrapolation).
+  // - In single-pass mode (!usePredictorCorrector), ion current J_i = rho_q u_i
   //   is deposited from velocities v^{n+1/2} at t^{n+1/2} (hstep = 0.5) in
-  //   nodePlasma and v^{n-1/2} at t^n - 0.5*dtPrev in nodePlasmaPrev (or v^0
+  //   nodeHybridMoments and v^{n-1/2} at t^n - 0.5*dtPrev in
+  //   nodeHybridMomentsPrev (or v^0
   //   at t^0 on the first step). The normalized step separation is dhM =
   //   dtVel / dt, giving m(hstep) = ((0.5 - hstep)/dhM)*m^{prev} +
   //   (1 - (0.5 - hstep)/dhM)*m^{n+1/2}. Faraday sub-steps pass hstep = 0.5
@@ -257,7 +264,351 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       (teUp > 0) ? ((electronGamma > 0) ? electronGamma : 1.0) * teUp : 0.0;
   const bool useHall = useHallTerm;
 
-  {
+  if constexpr (fleksUseGpu) {
+    const auto arrEOut = Eout.arrays();
+    const auto arrBinAll = centerBin.const_arrays();
+    const auto arrBavgAll = centerBtimeAvg.const_arrays();
+    const auto arrBAll =
+        inlineB ? Eout.const_arrays() : nodeBstage[iLev].const_arrays();
+    const auto momentsAll = hybrid_moments(iLev).const_arrays();
+    const auto momentsPrevAll = usePrevMoments
+                                    ? nodeHybridMomentsPrev[iLev].const_arrays()
+                                    : momentsAll;
+    const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
+    const auto arrJAll =
+        (needJ && !inlineJ) ? nodeJ[iLev].const_arrays() : Eout.const_arrays();
+    const bool useAmbi =
+        includeAmbi && electronTemperature > 0 && !nodeEambi[iLev].empty();
+    const auto arrEambiAll =
+        useAmbi ? nodeEambi[iLev].const_arrays() : Eout.const_arrays();
+    const bool hasRegEta =
+        hasRegionalResistivity_ && !nodeEtaRegional[iLev].empty();
+    const auto arrEtaRegAll =
+        hasRegEta ? nodeEtaRegional[iLev].const_arrays() : Eout.const_arrays();
+
+    const Real invDx_x = Geom(iLev).InvCellSize(ix_);
+    const Real invDx_y = Geom(iLev).InvCellSize(iy_);
+    const Real invDx_z = (nDim > 2) ? Geom(iLev).InvCellSize(iz_) : Real(0.0);
+    const Real rhoMinOhmLocal = rhoMinOhm;
+    const bool usePCLocal = usePredictorCorrector;
+    const Real etaResistivityLocal = etaResistivity;
+    const bool useHallTermLocal = useHallTerm;
+    const bool inlineJLocal = inlineJ;
+    const bool inlineBLocal = inlineB;
+    const UpwindJumpReal sensorFloorUpT =
+        static_cast<UpwindJumpReal>(sensorFloorUp);
+
+    // Persistent multi-box face-jump scratch + 2 fused kernels (safe inside
+    // PersistentNoSyncRegion because buffers live on Pic across calls).
+    if (doUpwind) {
+      if (static_cast<int>(nodeUpwindFaceJump.size()) <= iLev)
+        nodeUpwindFaceJump.resize(n_lev_max());
+      auto& fjMF = nodeUpwindFaceJump[iLev];
+      const int nFJComp = (nDim > 2) ? 6 : 4;
+      if (fjMF.empty() || fjMF.boxArray() != Eout.boxArray() ||
+          fjMF.DistributionMap() != Eout.DistributionMap()) {
+        fjMF.define(Eout.boxArray(), Eout.DistributionMap(), nFJComp,
+                    IntVect(AMREX_D_DECL(1, 1, 1)));
+      }
+      const auto arrFJOut = fjMF.arrays();
+      amrex::ParallelFor(
+          fjMF, IntVect(AMREX_D_DECL(1, 1, 1)),
+          [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k) noexcept {
+            const auto arrFJ = arrFJOut[nb];
+            const auto arrBin = arrBinAll[nb];
+            const amrex::Dim3 fjLo = amrex::lbound(arrFJ);
+            const amrex::Dim3 fjHi = amrex::ubound(arrFJ);
+            const int iLo = fjLo.x + 1, iHi = fjHi.x - 1;
+            const int jLo = fjLo.y + 1, jHi = fjHi.y - 1;
+            const int kLo = (nDim > 2) ? (fjLo.z + 1) : fjLo.z;
+            const int kHi = (nDim > 2) ? (fjHi.z - 1) : fjHi.z;
+            if (i > iHi || j > jHi || (nDim > 2 && k > kHi))
+              return;
+            if (upwindDir[ix_] && i >= iLo) {
+              arrFJ(i, j, k, 0) = upwind_face_jump_typed<ix_, UpwindJumpReal>(
+                  arrBin, i, j, k, iy_, limTypeUp, sensorFloorUpT);
+              arrFJ(i, j, k, 1) = upwind_face_jump_typed<ix_, UpwindJumpReal>(
+                  arrBin, i, j, k, iz_, limTypeUp, sensorFloorUpT);
+            }
+            if (upwindDir[iy_] && j >= jLo) {
+              arrFJ(i, j, k, 2) = upwind_face_jump_typed<iy_, UpwindJumpReal>(
+                  arrBin, i, j, k, ix_, limTypeUp, sensorFloorUpT);
+              arrFJ(i, j, k, 3) = upwind_face_jump_typed<iy_, UpwindJumpReal>(
+                  arrBin, i, j, k, iz_, limTypeUp, sensorFloorUpT);
+            }
+            if (nDim > 2 && upwindDir[iz_] && k >= kLo) {
+              arrFJ(i, j, k, 4) = upwind_face_jump_typed<iz_, UpwindJumpReal>(
+                  arrBin, i, j, k, ix_, limTypeUp, sensorFloorUpT);
+              arrFJ(i, j, k, 5) = upwind_face_jump_typed<iz_, UpwindJumpReal>(
+                  arrBin, i, j, k, iy_, limTypeUp, sensorFloorUpT);
+            }
+          });
+    }
+    const auto arrFJAll = doUpwind ? nodeUpwindFaceJump[iLev].const_arrays()
+                                   : amrex::MultiArray4<UpwindJumpReal const>{};
+
+    amrex::ParallelFor(Eout, [=] AMREX_GPU_DEVICE(int nb, int i, int j,
+                                                  int k) noexcept {
+      const auto arrE = arrEOut[nb];
+      const auto moments = momentsAll[nb];
+      const auto momentsPrev = momentsPrevAll[nb];
+      const auto arrBin = arrBinAll[nb];
+      const auto arrBavg = arrBavgAll[nb];
+      const auto arrB = arrBAll[nb];
+      const auto arrJ = arrJAll[nb];
+      const auto arrEambi = arrEambiAll[nb];
+      const auto arrEtaReg = arrEtaRegAll[nb];
+
+      const Real rhoCur = moments(i, j, k, iRhoQ_);
+      const Real rhoPrev = usePrevMoments ? momentsPrev(i, j, k, iRhoQ_) : 0.0;
+      Real rho = wCurRho * rhoCur;
+      if (usePrevMoments) {
+        rho += wPrevRho * rhoPrev;
+      }
+      Real ui = 0.0, vi = 0.0, wi = 0.0;
+      const Real invRhoEff =
+          (rho > 0.0) ? (1.0 / amrex::max(rho, rhoMinOhmLocal)) : 0.0;
+
+      if (usePCLocal) {
+        Real mx = wCurM * moments(i, j, k, iJix_);
+        Real my = wCurM * moments(i, j, k, iJiy_);
+        Real mz = wCurM * moments(i, j, k, iJiz_);
+        if (usePrevMoments) {
+          mx += wPrevM * momentsPrev(i, j, k, iJix_);
+          my += wPrevM * momentsPrev(i, j, k, iJiy_);
+          mz += wPrevM * momentsPrev(i, j, k, iJiz_);
+        }
+        if (rho > 0.0) {
+          ui = mx * invRhoEff;
+          vi = my * invRhoEff;
+          wi = mz * invRhoEff;
+        }
+      } else {
+        Real uiCur = 0.0, viCur = 0.0, wiCur = 0.0;
+        if (rhoCur > 0.0) {
+          const Real invRhoCur = 1.0 / amrex::max(rhoCur, rhoMinOhmLocal);
+          uiCur = moments(i, j, k, iJix_) * invRhoCur;
+          viCur = moments(i, j, k, iJiy_) * invRhoCur;
+          wiCur = moments(i, j, k, iJiz_) * invRhoCur;
+        }
+        ui = uiCur;
+        vi = viCur;
+        wi = wiCur;
+        if (usePrevMoments && wPrevM != 0.0) {
+          Real uiPrev = 0.0, viPrev = 0.0, wiPrev = 0.0;
+          if (rhoPrev > 0.0) {
+            const Real invRhoPrev = 1.0 / amrex::max(rhoPrev, rhoMinOhmLocal);
+            uiPrev = momentsPrev(i, j, k, iJix_) * invRhoPrev;
+            viPrev = momentsPrev(i, j, k, iJiy_) * invRhoPrev;
+            wiPrev = momentsPrev(i, j, k, iJiz_) * invRhoPrev;
+          }
+          ui = wCurM * uiCur + wPrevM * uiPrev;
+          vi = wCurM * viCur + wPrevM * viPrev;
+          wi = wCurM * wiCur + wPrevM * wiPrev;
+        }
+      }
+
+      const int km1 = nDim > 2 ? k - 1 : k;
+      Real bx, by, bz;
+      if (inlineBLocal) {
+        bx = 0.125 *
+             (arrBavg(i - 1, j - 1, km1, ix_) + arrBavg(i - 1, j - 1, k, ix_) +
+              arrBavg(i - 1, j, km1, ix_) + arrBavg(i - 1, j, k, ix_) +
+              arrBavg(i, j - 1, km1, ix_) + arrBavg(i, j - 1, k, ix_) +
+              arrBavg(i, j, km1, ix_) + arrBavg(i, j, k, ix_));
+        by = 0.125 *
+             (arrBavg(i - 1, j - 1, km1, iy_) + arrBavg(i - 1, j - 1, k, iy_) +
+              arrBavg(i - 1, j, km1, iy_) + arrBavg(i - 1, j, k, iy_) +
+              arrBavg(i, j - 1, km1, iy_) + arrBavg(i, j - 1, k, iy_) +
+              arrBavg(i, j, km1, iy_) + arrBavg(i, j, k, iy_));
+        bz = 0.125 *
+             (arrBavg(i - 1, j - 1, km1, iz_) + arrBavg(i - 1, j - 1, k, iz_) +
+              arrBavg(i - 1, j, km1, iz_) + arrBavg(i - 1, j, k, iz_) +
+              arrBavg(i, j - 1, km1, iz_) + arrBavg(i, j - 1, k, iz_) +
+              arrBavg(i, j, km1, iz_) + arrBavg(i, j, k, iz_));
+      } else {
+        bx = arrB(i, j, k, ix_);
+        by = arrB(i, j, k, iy_);
+        bz = arrB(i, j, k, iz_);
+      }
+
+      Real ex = -(vi * bz - wi * by);
+      Real ey = -(wi * bx - ui * bz);
+      Real ez = -(ui * by - vi * bx);
+
+      Real jx = 0.0, jy = 0.0, jz = 0.0;
+      if (needJ) {
+        if (inlineJLocal) {
+          const Real cZDY =
+              0.25 * invDx_y *
+              (arrBin(i, j, k, iz_) - arrBin(i, j - 1, k, iz_) +
+               arrBin(i, j, km1, iz_) - arrBin(i, j - 1, km1, iz_) +
+               arrBin(i - 1, j, k, iz_) - arrBin(i - 1, j - 1, k, iz_) +
+               arrBin(i - 1, j, km1, iz_) - arrBin(i - 1, j - 1, km1, iz_));
+          Real cYDZ = 0.0;
+          Real cXDZ = 0.0;
+          if (nDim > 2) {
+            cYDZ =
+                0.25 * invDx_z *
+                (arrBin(i, j, k, iy_) - arrBin(i, j, km1, iy_) +
+                 arrBin(i - 1, j, k, iy_) - arrBin(i - 1, j, km1, iy_) +
+                 arrBin(i, j - 1, k, iy_) - arrBin(i, j - 1, km1, iy_) +
+                 arrBin(i - 1, j - 1, k, iy_) - arrBin(i - 1, j - 1, km1, iy_));
+            cXDZ =
+                0.25 * invDx_z *
+                (arrBin(i, j, k, ix_) - arrBin(i, j, km1, ix_) +
+                 arrBin(i - 1, j, k, ix_) - arrBin(i - 1, j, km1, ix_) +
+                 arrBin(i, j - 1, k, ix_) - arrBin(i, j - 1, km1, ix_) +
+                 arrBin(i - 1, j - 1, k, ix_) - arrBin(i - 1, j - 1, km1, ix_));
+          }
+          const Real cZDX =
+              0.25 * invDx_x *
+              (arrBin(i, j, k, iz_) - arrBin(i - 1, j, k, iz_) +
+               arrBin(i, j, km1, iz_) - arrBin(i - 1, j, km1, iz_) +
+               arrBin(i, j - 1, k, iz_) - arrBin(i - 1, j - 1, k, iz_) +
+               arrBin(i, j - 1, km1, iz_) - arrBin(i - 1, j - 1, km1, iz_));
+          const Real cYDX =
+              0.25 * invDx_x *
+              (arrBin(i, j, k, iy_) - arrBin(i - 1, j, k, iy_) +
+               arrBin(i, j, km1, iy_) - arrBin(i - 1, j, km1, iy_) +
+               arrBin(i, j - 1, k, iy_) - arrBin(i - 1, j - 1, k, iy_) +
+               arrBin(i, j - 1, km1, iy_) - arrBin(i - 1, j - 1, km1, iy_));
+          const Real cXDY =
+              0.25 * invDx_y *
+              (arrBin(i, j, k, ix_) - arrBin(i, j - 1, k, ix_) +
+               arrBin(i, j, km1, ix_) - arrBin(i, j - 1, km1, ix_) +
+               arrBin(i - 1, j, k, ix_) - arrBin(i - 1, j - 1, k, ix_) +
+               arrBin(i - 1, j, km1, ix_) - arrBin(i - 1, j - 1, km1, ix_));
+          jx = (cZDY - cYDZ) * invFourPI;
+          jy = (cXDZ - cZDX) * invFourPI;
+          jz = (cYDX - cXDY) * invFourPI;
+        } else {
+          jx = arrJ(i, j, k, ix_) * invFourPI;
+          jy = arrJ(i, j, k, iy_) * invFourPI;
+          jz = arrJ(i, j, k, iz_) * invFourPI;
+        }
+      }
+
+      Real etaTotal = etaResistivityLocal;
+      if (hasRegEta) {
+        etaTotal += arrEtaReg(i, j, k);
+      }
+      if (etaTotal > 0.0) {
+        ex += etaTotal * jx;
+        ey += etaTotal * jy;
+        ez += etaTotal * jz;
+      }
+
+      if (useAmbi) {
+        ex += arrEambi(i, j, k, ix_);
+        ey += arrEambi(i, j, k, iy_);
+        ez += arrEambi(i, j, k, iz_);
+      }
+
+      if (rho > 0 && useHallTermLocal) {
+        ex += (jy * bz - jz * by) * invRhoEff;
+        ey += (jz * bx - jx * bz) * invRhoEff;
+        ez += (jx * by - jy * bx) * invRhoEff;
+      }
+
+      if (doUpwind && (rho > 0 || fixedSpeedUp > 0)) {
+        const auto arrFJ = arrFJAll[nb];
+        Real cFast = 0.0, bAbs = 0.0;
+        Real ue[nDim3] = { ui, vi, wi };
+        if (fixedSpeedUp <= 0) {
+          const Real b2 = bx * bx + by * by + bz * bz;
+          bAbs = std::sqrt(b2);
+          Real rhoM = wCurRho * moments(i, j, k, iRhoMComp);
+          if (usePrevMoments) {
+            rhoM += wPrevRho * momentsPrev(i, j, k, iRhoMComp);
+          }
+          const Real invRhoMEff = (rhoM > 0.0)
+                                      ? (1.0 / amrex::max(rhoM, rhoMinOhmLocal))
+                                      : invRhoEff;
+          const Real rhoQOverRhoM =
+              (rhoM > 0.0 && rhoM != rho) ? (rho / rhoM) : Real(1.0);
+          cFast = std::sqrt(b2 * invRhoMEff * invFourPI + cs2Up * rhoQOverRhoM);
+          if (useHall) {
+            ue[ix_] -= jx * invRhoEff;
+            ue[iy_] -= jy * invRhoEff;
+            ue[iz_] -= jz * invRhoEff;
+          }
+        }
+
+        if (upwindDir[ix_]) {
+          const Real halfA =
+              0.5 * ((fixedSpeedUp > 0) ? fixedSpeedUp
+                                        : std::abs(ue[ix_]) + cFast +
+                                              coefWhistlerUp * 0.25 * bAbs *
+                                                  invRhoEff * invDxUp[ix_]);
+          const Real jY =
+              (nDim > 2)
+                  ? 0.25 * (static_cast<Real>(arrFJ(i, j - 1, k - 1, 0)) +
+                            static_cast<Real>(arrFJ(i, j, k - 1, 0)) +
+                            static_cast<Real>(arrFJ(i, j - 1, k, 0)) +
+                            static_cast<Real>(arrFJ(i, j, k, 0)))
+                  : 0.5 * (static_cast<Real>(arrFJ(i, j - 1, k, 0)) +
+                           static_cast<Real>(arrFJ(i, j, k, 0)));
+          const Real jZ =
+              (nDim > 2)
+                  ? 0.25 * (static_cast<Real>(arrFJ(i, j - 1, k - 1, 1)) +
+                            static_cast<Real>(arrFJ(i, j, k - 1, 1)) +
+                            static_cast<Real>(arrFJ(i, j - 1, k, 1)) +
+                            static_cast<Real>(arrFJ(i, j, k, 1)))
+                  : 0.5 * (static_cast<Real>(arrFJ(i, j - 1, k, 1)) +
+                           static_cast<Real>(arrFJ(i, j, k, 1)));
+          ey -= halfA * jZ;
+          ez += halfA * jY;
+        }
+        if (upwindDir[iy_]) {
+          const Real halfA =
+              0.5 * ((fixedSpeedUp > 0) ? fixedSpeedUp
+                                        : std::abs(ue[iy_]) + cFast +
+                                              coefWhistlerUp * 0.25 * bAbs *
+                                                  invRhoEff * invDxUp[iy_]);
+          const Real jX =
+              (nDim > 2)
+                  ? 0.25 * (static_cast<Real>(arrFJ(i - 1, j, k - 1, 2)) +
+                            static_cast<Real>(arrFJ(i, j, k - 1, 2)) +
+                            static_cast<Real>(arrFJ(i - 1, j, k, 2)) +
+                            static_cast<Real>(arrFJ(i, j, k, 2)))
+                  : 0.5 * (static_cast<Real>(arrFJ(i - 1, j, k, 2)) +
+                           static_cast<Real>(arrFJ(i, j, k, 2)));
+          const Real jZ =
+              (nDim > 2)
+                  ? 0.25 * (static_cast<Real>(arrFJ(i - 1, j, k - 1, 3)) +
+                            static_cast<Real>(arrFJ(i, j, k - 1, 3)) +
+                            static_cast<Real>(arrFJ(i - 1, j, k, 3)) +
+                            static_cast<Real>(arrFJ(i, j, k, 3)))
+                  : 0.5 * (static_cast<Real>(arrFJ(i - 1, j, k, 3)) +
+                           static_cast<Real>(arrFJ(i, j, k, 3)));
+          ex += halfA * jZ;
+          ez -= halfA * jX;
+        }
+        if (nDim > 2 && upwindDir[iz_]) {
+          const Real halfA =
+              0.5 * ((fixedSpeedUp > 0) ? fixedSpeedUp
+                                        : std::abs(ue[iz_]) + cFast +
+                                              coefWhistlerUp * 0.25 * bAbs *
+                                                  invRhoEff * invDxUp[iz_]);
+          const Real jX = 0.25 * (static_cast<Real>(arrFJ(i - 1, j - 1, k, 4)) +
+                                  static_cast<Real>(arrFJ(i, j - 1, k, 4)) +
+                                  static_cast<Real>(arrFJ(i - 1, j, k, 4)) +
+                                  static_cast<Real>(arrFJ(i, j, k, 4)));
+          const Real jY = 0.25 * (static_cast<Real>(arrFJ(i - 1, j - 1, k, 5)) +
+                                  static_cast<Real>(arrFJ(i, j - 1, k, 5)) +
+                                  static_cast<Real>(arrFJ(i - 1, j, k, 5)) +
+                                  static_cast<Real>(arrFJ(i, j, k, 5)));
+          ex -= halfA * jY;
+          ey += halfA * jX;
+        }
+      }
+
+      arrE(i, j, k, ix_) = ex;
+      arrE(i, j, k, iy_) = ey;
+      arrE(i, j, k, iz_) = ez;
+    });
+  } else {
     struct UpwindScratch {
       FArrayBox faceJump[nDim3];
       FArrayBox slopeFab;
@@ -270,10 +621,11 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       const Array4<Real>& arrE = Eout[mfi].array();
       const Array4<Real const>& arrB = nodeBstage[iLev][mfi].array();
       const Array4<Real const>& moments =
-          nodePlasma[nSpecies][iLev][mfi].array();
+          hybrid_moments(iLev)[mfi].const_array();
       const Array4<Real const> momentsPrev =
-          usePrevMoments ? nodePlasmaPrev[nSpecies][iLev][mfi].array()
+          usePrevMoments ? nodeHybridMomentsPrev[iLev][mfi].const_array()
                          : Array4<Real const>();
+      const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
       const Array4<Real const> arrJ =
           needJ ? nodeJ[iLev][mfi].array() : Array4<Real const>();
       const Array4<Real const> arrEambi = (electronTemperature > 0)
@@ -355,25 +707,32 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       const Array4<Real const> arrFaceY = arrFace[iy_];
       const Array4<Real const> arrFaceZ = arrFace[iz_];
 
+      const Real rhoMinOhmLocal = rhoMinOhm;
+      const bool usePCLocal = usePredictorCorrector;
+      const Real etaResistivityLocal = etaResistivity;
+      const bool hasRegionalEtaLocal = hasRegionalResistivity_;
+      const Real electronTempLocal = electronTemperature;
+      const bool useHallTermLocal = useHallTerm;
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-        const Real rhoCur = moments(i, j, k, iRho_);
-        const Real rhoPrev = usePrevMoments ? momentsPrev(i, j, k, iRho_) : 0.0;
+        const Real rhoCur = moments(i, j, k, iRhoQ_);
+        const Real rhoPrev =
+            usePrevMoments ? momentsPrev(i, j, k, iRhoQ_) : 0.0;
         Real rho = wCurRho * rhoCur;
         if (usePrevMoments) {
           rho += wPrevRho * rhoPrev;
         }
         Real ui = 0.0, vi = 0.0, wi = 0.0;
         const Real invRhoEff =
-            (rho > 0.0) ? (1.0 / amrex::max(rho, rhoMinOhm)) : 0.0;
+            (rho > 0.0) ? (1.0 / amrex::max(rho, rhoMinOhmLocal)) : 0.0;
 
-        if (usePredictorCorrector) {
-          Real mx = wCurM * moments(i, j, k, iMx_);
-          Real my = wCurM * moments(i, j, k, iMy_);
-          Real mz = wCurM * moments(i, j, k, iMz_);
+        if (usePCLocal) {
+          Real mx = wCurM * moments(i, j, k, iJix_);
+          Real my = wCurM * moments(i, j, k, iJiy_);
+          Real mz = wCurM * moments(i, j, k, iJiz_);
           if (usePrevMoments) {
-            mx += wPrevM * momentsPrev(i, j, k, iMx_);
-            my += wPrevM * momentsPrev(i, j, k, iMy_);
-            mz += wPrevM * momentsPrev(i, j, k, iMz_);
+            mx += wPrevM * momentsPrev(i, j, k, iJix_);
+            my += wPrevM * momentsPrev(i, j, k, iJiy_);
+            mz += wPrevM * momentsPrev(i, j, k, iJiz_);
           }
           if (rho > 0.0) {
             ui = mx * invRhoEff;
@@ -382,20 +741,21 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           }
         } else {
           // Single-pass hybrid leapfrog:
-          // moments(iMx_) carries momentum deposited at post-drift positions
-          // x^{n+1} with half-step velocities v^{n+1/2}, i.e. rho_cur *
-          // u^{n+1/2}. momentsPrev(iMx_) carries rho_prev * u^{n-1/2} at
-          // positions x^n. Directly interpolating raw momentum and dividing by
-          // time-interpolated density gives u_i = U * rho_next / ((rho_prev +
-          // rho_next)/2) != U for nonuniform density advecting at uniform U,
-          // introducing an O(dt) error. Instead, reconstruct ion fluid velocity
-          // u_i at target time hstep:
+          // moments(iJix_) carries ion current deposited at post-drift
+          // positions x^{n+1} with half-step velocities v^{n+1/2}, i.e.
+          // rho_q_cur * u^{n+1/2}. momentsPrev(iJix_) carries rho_q_prev *
+          // u^{n-1/2} at positions x^n. Directly interpolating raw current and
+          // dividing by time-interpolated charge density gives u_i = U *
+          // rho_next / ((rho_prev + rho_next)/2) != U for nonuniform density
+          // advecting at uniform U, introducing an O(dt) error. Instead,
+          // reconstruct charge-averaged ion fluid velocity u_i at target time
+          // hstep:
           Real uiCur = 0.0, viCur = 0.0, wiCur = 0.0;
           if (rhoCur > 0.0) {
-            const Real invRhoCur = 1.0 / amrex::max(rhoCur, rhoMinOhm);
-            uiCur = moments(i, j, k, iMx_) * invRhoCur;
-            viCur = moments(i, j, k, iMy_) * invRhoCur;
-            wiCur = moments(i, j, k, iMz_) * invRhoCur;
+            const Real invRhoCur = 1.0 / amrex::max(rhoCur, rhoMinOhmLocal);
+            uiCur = moments(i, j, k, iJix_) * invRhoCur;
+            viCur = moments(i, j, k, iJiy_) * invRhoCur;
+            wiCur = moments(i, j, k, iJiz_) * invRhoCur;
           }
           ui = uiCur;
           vi = viCur;
@@ -403,10 +763,10 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           if (usePrevMoments && wPrevM != 0.0) {
             Real uiPrev = 0.0, viPrev = 0.0, wiPrev = 0.0;
             if (rhoPrev > 0.0) {
-              const Real invRhoPrev = 1.0 / amrex::max(rhoPrev, rhoMinOhm);
-              uiPrev = momentsPrev(i, j, k, iMx_) * invRhoPrev;
-              viPrev = momentsPrev(i, j, k, iMy_) * invRhoPrev;
-              wiPrev = momentsPrev(i, j, k, iMz_) * invRhoPrev;
+              const Real invRhoPrev = 1.0 / amrex::max(rhoPrev, rhoMinOhmLocal);
+              uiPrev = momentsPrev(i, j, k, iJix_) * invRhoPrev;
+              viPrev = momentsPrev(i, j, k, iJiy_) * invRhoPrev;
+              wiPrev = momentsPrev(i, j, k, iJiz_) * invRhoPrev;
             }
             ui = wCurM * uiCur + wPrevM * uiPrev;
             vi = wCurM * viCur + wPrevM * viPrev;
@@ -432,8 +792,8 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
         }
 
         // eta * J (global + regional resistivity)
-        Real etaTotal = etaResistivity;
-        if (hasRegionalResistivity_) {
+        Real etaTotal = etaResistivityLocal;
+        if (hasRegionalEtaLocal) {
           etaTotal += arrEtaReg(i, j, k);
         }
         if (etaTotal > 0.0) {
@@ -444,14 +804,14 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
 
         // Ambipolar electric field: E_ambi = -grad(p_e)/(e*n_e)
         // Analytically curl(E_ambi) == 0 for isothermal/polytropic electrons.
-        if (includeAmbi && electronTemperature > 0) {
+        if (includeAmbi && electronTempLocal > 0) {
           ex += arrEambi(i, j, k, ix_);
           ey += arrEambi(i, j, k, iy_);
           ez += arrEambi(i, j, k, iz_);
         }
 
         // Hall term: (J x B) / rho_q
-        if (rho > 0 && useHallTerm) {
+        if (rho > 0 && useHallTermLocal) {
           Real hall_x = (jy * bz - jz * by) * invRhoEff;
           Real hall_y = (jz * bx - jx * bz) * invRhoEff;
           Real hall_z = (jx * by - jy * bx) * invRhoEff;
@@ -470,7 +830,17 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           if (fixedSpeedUp <= 0) {
             const Real b2 = bx * bx + by * by + bz * bz;
             bAbs = std::sqrt(b2);
-            cFast = std::sqrt(b2 * invRhoEff * invFourPI + cs2Up);
+            Real rhoM = wCurRho * moments(i, j, k, iRhoMComp);
+            if (usePrevMoments) {
+              rhoM += wPrevRho * momentsPrev(i, j, k, iRhoMComp);
+            }
+            const Real invRhoMEff =
+                (rhoM > 0.0) ? (1.0 / amrex::max(rhoM, rhoMinOhmLocal))
+                             : invRhoEff;
+            const Real rhoQOverRhoM =
+                (rhoM > 0.0 && rhoM != rho) ? (rho / rhoM) : Real(1.0);
+            cFast =
+                std::sqrt(b2 * invRhoMEff * invFourPI + cs2Up * rhoQOverRhoM);
             if (useHall) {
               ue[ix_] -= jx * invRhoEff;
               ue[iy_] -= jy * invRhoEff;
@@ -563,7 +933,7 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
     if (!hasRegionalHyper_) {
       MultiFab::Saxpy(Eout, -fGlobal, nodeHyperE[iLev], 0, 0, nDim3, 0);
     } else {
-      for (MFIter mfi(Eout); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(Eout, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real>& arrE = Eout[mfi].array();
         const Array4<Real const>& arrHyp = nodeHyperE[iLev][mfi].array();
@@ -648,7 +1018,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
     const Real fhCoef = peFirehoseCoef;
     const bool isLe = useLe2009Pe;
 
-    for (MFIter mfi(centerPeTensor[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeTensor[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrT = centerPeTensor[iLev][mfi].array();
       const Array4<Real const>& arrB = bTot[mfi].const_array();
@@ -730,7 +1101,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
       const Real gamma = electronGamma;
       const Real Te = electronTemperature;
 
-      for (MFIter mfi(centerPe[iLev]); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(centerPe[iLev], stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real>& arrPe = centerPe[iLev][mfi].array();
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
@@ -766,16 +1138,18 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
                         Geom(iLev).InvCellSize());
   }
 
-  // Scale in-place: E_ambi = -grad(Pe) / max(rho, rhoMinOhm)
-  for (MFIter mfi(nodeEambi[iLev]); mfi.isValid(); ++mfi) {
+  // Scale in-place: E_ambi = -grad(Pe) / max(rho_q, rhoMinOhm)
+  for (MFIter mfi(nodeEambi[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrEambi = nodeEambi[iLev][mfi].array();
-    const Array4<Real const>& moments = nodePlasma[nSpecies][iLev][mfi].array();
+    const Array4<Real const>& moments = hybrid_moments(iLev)[mfi].const_array();
 
+    const Real rhoMinOhmLocal = rhoMinOhm;
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-      const Real rho = moments(i, j, k, iRho_);
+      const Real rho = moments(i, j, k, iRhoQ_);
       if (rho > 0) {
-        const Real invRhoEff = -1.0 / amrex::max(rho, rhoMinOhm);
+        const Real invRhoEff = -1.0 / amrex::max(rho, rhoMinOhmLocal);
         arrEambi(i, j, k, ix_) *= invRhoEff;
         arrEambi(i, j, k, iy_) *= invRhoEff;
         arrEambi(i, j, k, iz_) *= invRhoEff;
@@ -792,7 +1166,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
   if (!Geom(iLev).isAllPeriodic()) {
     const BoundaryBounds bnd(Geom(iLev), nodeEambi[iLev].boxArray().ixType(),
                              &bcField);
-    for (MFIter mfi(nodeEambi[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(nodeEambi[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& bxValid = mfi.validbox();
       Array4<Real> const& arr = nodeEambi[iLev][mfi].array();
       const Dim3 vLo = bxValid.smallEnd().dim3();
@@ -826,7 +1201,8 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
   }
 
   if (is_fake_2d()) {
-    for (amrex::MFIter mfi(nodeEambi[iLev]); mfi.isValid(); ++mfi) {
+    for (amrex::MFIter mfi(nodeEambi[iLev], stream_ordered_mfi());
+         mfi.isValid(); ++mfi) {
       const auto& vbox = mfi.validbox();
       const auto& fbox = mfi.fabbox();
       auto arr = nodeEambi[iLev][mfi].array();
@@ -868,93 +1244,109 @@ void Pic::smooth_moments() {
   const Real coefSmooth =
       (useExplicitPIC && doSmoothJ) ? coefSmoothJ : coefSmoothMoments;
 
-  // Smooth the total plasma moments on the node grid.
-  for (int iLev = 0; iLev < n_lev(); ++iLev) {
-    MultiFab& moments = nodePlasma[nSpecies][iLev];
-    moments.FillBoundary(Geom(iLev).periodicity());
-    if (iLev > 0) {
-      fill_fine_lev_bny_from_coarse(
-          nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-          nodePlasma[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-          Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
-    }
-    for (int icount = 0; icount < nSmooth; ++icount) {
-      smooth_multifab(moments, iLev, 1, coefSmooth);
-      if (iLev > 0) {
-        fill_fine_lev_bny_from_coarse(
-            nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-            nodePlasma[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-            Geom(iLev - 1), Geom(iLev), node_status(iLev),
-            node_bilinear_interp);
-      }
-    }
-    moments.FillBoundary(Geom(iLev).periodicity());
+  const int nActive = (useHybridPIC && !hasFullMoments_) ? 5 : nMoments;
 
-    if (!Geom(iLev).isAllPeriodic()) {
-      const BoundaryBounds bnd(Geom(iLev), moments.boxArray().ixType(),
-                               &bcField);
-      for (MFIter mfi(moments); mfi.isValid(); ++mfi) {
-        const Box& bxValid = mfi.validbox();
-        Array4<Real> const& arr = moments[mfi].array();
-        const Dim3 vLo = bxValid.smallEnd().dim3();
-        const Dim3 vHi = bxValid.bigEnd().dim3();
-        parallel_for_omp(bxValid, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-          const int ijk[3] = { i, j, k };
-          const int vLoArr[3] = { vLo.x, vLo.y, vLo.z };
-          const int vHiArr[3] = { vHi.x, vHi.y, vHi.z };
-          for (int d = 0; d < nDim; ++d) {
-            if (!bnd.isNode[d])
-              continue;
-            const bool onLoWall = (bnd.bcLo[d] == FieldBC::conducting) &&
-                                  (ijk[d] == bnd.loBnd[d]);
-            const bool onHiWall = (bnd.bcHi[d] == FieldBC::conducting) &&
-                                  (ijk[d] == bnd.hiBnd[d]);
-            if (onLoWall || onHiWall) {
-              bool inValid = true;
-              for (int od = 0; od < nDim; ++od) {
-                if (od != d && (ijk[od] < vLoArr[od] || ijk[od] > vHiArr[od])) {
-                  inValid = false;
-                  break;
+  // Smooth the total mass moments and (in hybrid mode) the charge/current
+  // moments on the node grid.
+  auto smooth_moment_mf = [&](Vector<MultiFab>& mfVec, int nComp) {
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      MultiFab moments(mfVec[iLev], make_alias, 0, nComp);
+      moments.FillBoundary(Geom(iLev).periodicity());
+      if (iLev > 0) {
+        fill_fine_lev_bny_from_coarse(mfVec[iLev - 1], mfVec[iLev], 0, nComp,
+                                      refRatio(iLev - 1), Geom(iLev - 1),
+                                      Geom(iLev), node_status(iLev),
+                                      node_bilinear_interp);
+      }
+      for (int icount = 0; icount < nSmooth; ++icount) {
+        smooth_multifab(moments, iLev, 1, coefSmooth);
+        if (iLev > 0) {
+          fill_fine_lev_bny_from_coarse(mfVec[iLev - 1], mfVec[iLev], 0, nComp,
+                                        refRatio(iLev - 1), Geom(iLev - 1),
+                                        Geom(iLev), node_status(iLev),
+                                        node_bilinear_interp);
+        }
+      }
+      moments.FillBoundary(Geom(iLev).periodicity());
+
+      if (!Geom(iLev).isAllPeriodic()) {
+        const BoundaryBounds bnd(Geom(iLev), moments.boxArray().ixType(),
+                                 &bcField);
+        for (MFIter mfi(moments, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+          const Box& bxValid = mfi.validbox();
+          Array4<Real> const& arr = moments[mfi].array();
+          const Dim3 vLo = bxValid.smallEnd().dim3();
+          const Dim3 vHi = bxValid.bigEnd().dim3();
+          parallel_for_omp(bxValid, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+            const int ijk[3] = { i, j, k };
+            const int vLoArr[3] = { vLo.x, vLo.y, vLo.z };
+            const int vHiArr[3] = { vHi.x, vHi.y, vHi.z };
+            for (int d = 0; d < nDim; ++d) {
+              if (!bnd.isNode[d])
+                continue;
+              const bool onLoWall = (bnd.bcLo[d] == FieldBC::conducting) &&
+                                    (ijk[d] == bnd.loBnd[d]);
+              const bool onHiWall = (bnd.bcHi[d] == FieldBC::conducting) &&
+                                    (ijk[d] == bnd.hiBnd[d]);
+              if (onLoWall || onHiWall) {
+                bool inValid = true;
+                for (int od = 0; od < nDim; ++od) {
+                  if (od != d &&
+                      (ijk[od] < vLoArr[od] || ijk[od] > vHiArr[od])) {
+                    inValid = false;
+                    break;
+                  }
                 }
-              }
-              if (inValid) {
-                if (d == 0) {
-                  arr(i, j, k, iMx_) = 0.0;
-                  arr(i, j, k, iPxy_) = 0.0;
-                  arr(i, j, k, iPxz_) = 0.0;
-                } else if (d == 1) {
-                  arr(i, j, k, iMy_) = 0.0;
-                  arr(i, j, k, iPxy_) = 0.0;
-                  arr(i, j, k, iPyz_) = 0.0;
-                } else if (d == 2) {
-                  arr(i, j, k, iMz_) = 0.0;
-                  arr(i, j, k, iPxz_) = 0.0;
-                  arr(i, j, k, iPyz_) = 0.0;
+                if (inValid) {
+                  if (d == 0) {
+                    arr(i, j, k, iMx_) = 0.0;
+                    if (nComp > iPxz_) {
+                      arr(i, j, k, iPxy_) = 0.0;
+                      arr(i, j, k, iPxz_) = 0.0;
+                    }
+                  } else if (d == 1) {
+                    arr(i, j, k, iMy_) = 0.0;
+                    if (nComp > iPyz_) {
+                      arr(i, j, k, iPxy_) = 0.0;
+                      arr(i, j, k, iPyz_) = 0.0;
+                    }
+                  } else if (d == 2) {
+                    arr(i, j, k, iMz_) = 0.0;
+                    if (nComp > iPyz_) {
+                      arr(i, j, k, iPxz_) = 0.0;
+                      arr(i, j, k, iPyz_) = 0.0;
+                    }
+                  }
                 }
               }
             }
-          }
-        });
+          });
+        }
+      }
+
+      if (use_body()) {
+        mask_body(moments, node_status(iLev));
       }
     }
 
-    if (use_body()) {
-      mask_body(moments, node_status(iLev));
+    if (finestLevel() > 0) {
+      for (int iLev = 1; iLev < n_lev(); ++iLev) {
+        fill_fine_lev_bny_from_coarse(mfVec[iLev - 1], mfVec[iLev], 0, nComp,
+                                      refRatio(iLev - 1), Geom(iLev - 1),
+                                      Geom(iLev), node_status(iLev),
+                                      node_bilinear_interp);
+      }
     }
-  }
+  };
 
-  if (finestLevel() > 0) {
-    for (int iLev = 1; iLev < n_lev(); ++iLev) {
-      fill_fine_lev_bny_from_coarse(
-          nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-          nodePlasma[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-          Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
-    }
+  smooth_moment_mf(nodePlasma[nSpecies], nActive);
+  if (useHybridPIC && useSeparateHybridMoments_) {
+    smooth_moment_mf(nodeHybridMoments, nHybridMomentsComps);
   }
 }
 
 //==========================================================
-// Copy the current summed moment deposit into nodePlasmaPrev (J^{n-1/2})
+// Copy the current hybrid moment deposit into nodeHybridMomentsPrev (J^{n-1/2})
 // before a fresh deposit (J^{n+1/2}), so assemble_ohm_E can time-interpolate
 // the two at the magnetic sub-step fraction hstep.
 void Pic::save_current_moments_to_prev() {
@@ -962,23 +1354,24 @@ void Pic::save_current_moments_to_prev() {
   timing_func(nameFunc);
 
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
-    MultiFab::Copy(nodePlasmaPrev[nSpecies][iLev], nodePlasma[nSpecies][iLev],
-                   0, 0, nHybridMomentsComps,
-                   nodePlasma[nSpecies][iLev].nGrow());
-    nodePlasmaPrev[nSpecies][iLev].FillBoundary(Geom(iLev).periodicity());
+    const int nHybComp = nodeHybridMomentsPrev[iLev].nComp();
+    const MultiFab& src = hybrid_moments(iLev);
+    MultiFab::Copy(nodeHybridMomentsPrev[iLev], src, 0, 0, nHybComp,
+                   src.nGrow());
+    nodeHybridMomentsPrev[iLev].FillBoundary(Geom(iLev).periodicity());
   }
   for (int iLev = 1; iLev < n_lev(); ++iLev) {
     fill_fine_lev_bny_from_coarse(
-        nodePlasmaPrev[nSpecies][iLev - 1], nodePlasmaPrev[nSpecies][iLev], 0,
-        nodePlasmaPrev[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-        Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+        nodeHybridMomentsPrev[iLev - 1], nodeHybridMomentsPrev[iLev], 0,
+        nodeHybridMomentsPrev[iLev].nComp(), refRatio(iLev - 1), Geom(iLev - 1),
+        Geom(iLev), node_status(iLev), node_bilinear_interp);
   }
 }
 
 //==========================================================
-// Seed nodePlasmaPrev on the first hybrid step, where there is no previous
-// deposit: initialise it from the current deposit so the time interpolation
-// degrades to a plain average for that single step.
+// Seed nodeHybridMomentsPrev on the first hybrid step, where there is no
+// previous deposit: initialise it from the current deposit so the time
+// interpolation degrades to a plain average for that single step.
 void Pic::seed_first_hybrid_step() {
   std::string nameFunc = "Pic::seed_first_hybrid_step";
   timing_func(nameFunc);
@@ -1022,7 +1415,7 @@ void Pic::apply_fake2d_k_clamp(MultiFab& mf) {
     return;
 
   const int nComp = mf.nComp();
-  for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const auto& vbox = mfi.validbox();
     const auto& fbox = mfi.fabbox();
     auto arr = mf[mfi].array();
@@ -1059,7 +1452,7 @@ void Pic::apply_centerPe_BC(int iLev) {
     if (nPeComps_ > 1) {
       // Coupled MHD boundary supplies scalar Pe; seed PePar = Pe on those
       // Dirichlet ghosts.
-      for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(mf, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& fbox = mfi.fabbox();
         const Box& vbox = mfi.validbox();
         const Array4<Real>& arr = mf[mfi].array();
@@ -1122,7 +1515,7 @@ void Pic::compute_node_electron_pressure(int iLev, const MultiFab& nodeNe,
   const Real invRho0 = (electronDensity0 > 0) ? (1.0 / electronDensity0) : 0.0;
   const Real gamma = electronGamma;
   const Real Te = electronTemperature;
-  for (MFIter mfi(nodePe); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodePe, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = nodePe[mfi].array();
     const Array4<Real const>& arrNe = nodeNe[mfi].const_array();
@@ -1166,7 +1559,8 @@ void Pic::init_electron_pressure(int iLev) {
   const bool isAniso = useAnisoPe;
   const Real anisoRatio0 = peAnisoRatio0;
 
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].array();
@@ -1237,7 +1631,8 @@ void Pic::init_le2009_b0() {
 //==========================================================
 void Pic::eval_le2009_cell_pressures(int iLev, const MFIter& mfi, IntVect ijk,
                                      Real& peOut, Real& peParOut,
-                                     Real& pePerpOut, Real* neOut) const {
+                                     Real& pePerpOut, Real* neOut,
+                                     HostFabCache* cache) const {
   peOut = 0.0;
   peParOut = 0.0;
   pePerpOut = 0.0;
@@ -1257,16 +1652,17 @@ void Pic::eval_le2009_cell_pressures(int iLev, const MFIter& mfi, IntVect ijk,
   const int k = (nDim > 2) ? ijk[iz_] : 0;
   const int kMax = (nDim > 2 && !is_fake_2d()) ? 1 : 0;
   const Real invN = (kMax > 0) ? 0.125 : 0.25;
-  for (int s = 0; s < nSpecies; ++s) {
+  for (int s : kineticSpecies_) {
     if (s >= static_cast<int>(nodePlasma.size()) ||
         iLev >= static_cast<int>(nodePlasma[s].size()) ||
         nodePlasma[s][iLev].empty()) {
       continue;
     }
-    const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
-                               ? (fi->get_QoQi(s) / fi->get_MoMi(s))
-                               : 1.0;
-    const auto& mom = nodePlasma[s][iLev][mfi].const_array();
+    const Real qomFactor = species_charge_to_mass(s);
+    if (qomFactor == 0.0)
+      continue;
+    const auto mom = cache ? cache->array(nodePlasma[s][iLev], mfi)
+                           : nodePlasma[s][iLev][mfi].const_array();
     Real rhoSum = 0.0;
     for (int dk = 0; dk <= kMax; ++dk)
       for (int dj = 0; dj <= 1; ++dj)
@@ -1278,13 +1674,15 @@ void Pic::eval_le2009_cell_pressures(int iLev, const MFIter& mfi, IntVect ijk,
     *neOut = ne;
   }
 
-  const auto& b1 = centerB[iLev][mfi].const_array();
+  const auto b1 = cache ? cache->array(centerB[iLev], mfi)
+                        : centerB[iLev][mfi].const_array();
   Real bx = b1(i, j, k, ix_);
   Real by = b1(i, j, k, iy_);
   Real bz = b1(i, j, k, iz_);
   if (use_intrinsic_B() && iLev < static_cast<int>(centerB0.size()) &&
       !centerB0[iLev].empty()) {
-    const auto& b0 = centerB0[iLev][mfi].const_array();
+    const auto b0 = cache ? cache->array(centerB0[iLev], mfi)
+                          : centerB0[iLev][mfi].const_array();
     bx += b0(i, j, k, ix_);
     by += b0(i, j, k, iy_);
     bz += b0(i, j, k, iz_);
@@ -1347,7 +1745,8 @@ void Pic::refresh_new_electron_pressure() {
     average_node_to_center(nodeMhdPe, centerPe[0]);
   }
 
-  for (MFIter mfi(centerPeState[0]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[0], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[0][mfi].array();
     const Array4<Real const>& arrRho = centerPeRho[0][mfi].const_array();
@@ -1382,17 +1781,64 @@ void Pic::refresh_new_electron_pressure() {
 }
 
 //==========================================================
+Real Pic::species_charge_to_mass(int s) const {
+  if (fi && s >= 0 && s < fi->get_nS() && fi->get_MoMi(s) > 0.0) {
+    return fi->get_QoQi(s) / fi->get_MoMi(s);
+  }
+  if (s >= 0 && s < static_cast<int>(parts.size()) && parts[s] &&
+      parts[s]->get_mass() > 0.0) {
+    return parts[s]->get_charge() / parts[s]->get_mass();
+  }
+  return 1.0;
+}
+
+//==========================================================
+Real Pic::max_ion_charge_to_mass() const {
+  Real maxQom = 0.0;
+  for (int s : kineticSpecies_) {
+    const Real qom = species_charge_to_mass(s);
+    if (qom > maxQom) {
+      maxQom = qom;
+    }
+  }
+  return (maxQom > 0.0) ? maxQom : 1.0;
+}
+
+//==========================================================
+bool Pic::needs_separate_hybrid_moments() const {
+  if (!useHybridPIC)
+    return false;
+  for (int s : kineticSpecies_) {
+    if (std::abs(species_charge_to_mass(s) - Real(1.0)) > Real(1e-12))
+      return true;
+  }
+  return false;
+}
+
+//==========================================================
+MultiFab& Pic::hybrid_moments(int iLev) {
+  return useSeparateHybridMoments_ ? nodeHybridMoments[iLev]
+                                   : nodePlasma[nSpecies][iLev];
+}
+
+//==========================================================
+const MultiFab& Pic::hybrid_moments(int iLev) const {
+  return useSeparateHybridMoments_ ? nodeHybridMoments[iLev]
+                                   : nodePlasma[nSpecies][iLev];
+}
+
+//==========================================================
 // Nodal ion density -> cell-centered n_e, into (nodalRho, cellRho).
 // useGrownTile also covers the coarse-fine interface nodes, which
 // compute_ambipolar_E() needs; the evolved-Pe path only reads valid nodes back.
 void Pic::compute_electron_density(int iLev, MultiFab& nodalRho,
                                    MultiFab& cellRho, const bool useGrownTile) {
   nodalRho.setVal(0.0);
-  for (int s = 0; s < nSpecies; ++s) {
-    const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
-                               ? (fi->get_QoQi(s) / fi->get_MoMi(s))
-                               : 1.0;
-    for (MFIter mfi(nodalRho); mfi.isValid(); ++mfi) {
+  for (int s : kineticSpecies_) {
+    const Real qomFactor = species_charge_to_mass(s);
+    if (qomFactor == 0.0)
+      continue;
+    for (MFIter mfi(nodalRho, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = useGrownTile ? mfi.growntilebox() : mfi.validbox();
       const Array4<Real>& arrRho = nodalRho[mfi].array();
       const Array4<Real const>& moments = nodePlasma[s][iLev][mfi].array();
@@ -1413,7 +1859,8 @@ void Pic::compute_electron_temperature(int iLev) {
   const Real peMinLocal = peMin;
   const Real rhoFloor = rhoMinOhm;
 
-  for (MFIter mfi(centerPeTe[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeTe[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrTe = centerPeTe[iLev][mfi].array();
     const Array4<Real const>& arrPe = centerPeState[iLev][mfi].array();
@@ -1490,7 +1937,8 @@ void Pic::add_ohmic_heating(int iLev, Real dt) {
   const Real etaGlobal = etaResistivity;
   const bool hasReg = hasRegionalResistivity_;
 
-  for (MFIter mfi(nodePeRho[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodePeRho[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrQ = nodePeRho[iLev][mfi].array();
     const Array4<Real const>& arrJ = nodeJ[iLev][mfi].const_array();
@@ -1516,7 +1964,8 @@ void Pic::add_ohmic_heating(int iLev, Real dt) {
   const Real gammaM1 = electronGamma - 1.0;
   const Real peMinLocal = peMin;
   const int nComps = nPeComps_;
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrQ = centerPe[iLev][mfi].const_array();
@@ -1541,7 +1990,8 @@ void Pic::add_electron_ion_heating(int iLev, Real dt) {
     return;
 
   // 1) Compute scalar ion pressure Pi = Tr(P_i)/3 at nodes in nodePeRho
-  for (MFIter mfi(nodePeRho[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodePeRho[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPiN = nodePeRho[iLev][mfi].array();
     const Array4<Real const>& moments = nodePlasma[nSpecies][iLev][mfi].array();
@@ -1565,7 +2015,8 @@ void Pic::add_electron_ion_heating(int iLev, Real dt) {
   const Real rhoFloor = rhoMinOhm;
   const int nComps = nPeComps_;
 
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrPi = centerPe[iLev][mfi].const_array();
@@ -1657,10 +2108,11 @@ void Pic::electron_velocity_at_nodes(int iLev) {
   nodePeRho[iLev].setVal(0.0);
   nodePeVec[iLev].setVal(0.0);
   for (int s : kineticSpecies_) {
-    const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
-                               ? (fi->get_QoQi(s) / fi->get_MoMi(s))
-                               : 1.0;
-    for (MFIter mfi(nodePeRho[iLev]); mfi.isValid(); ++mfi) {
+    const Real qomFactor = species_charge_to_mass(s);
+    if (qomFactor == 0.0)
+      continue;
+    for (MFIter mfi(nodePeRho[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrNe = nodePeRho[iLev][mfi].array();
       const Array4<Real>& arrJi = nodePeVec[iLev][mfi].array();
@@ -1677,7 +2129,8 @@ void Pic::electron_velocity_at_nodes(int iLev) {
   const Real invFourPILocal = 1.0 / fourPI;
   const Real rhoFloor = rhoMinOhm;
 
-  for (MFIter mfi(nodePeVec[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(nodePeVec[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrUe = nodePeVec[iLev][mfi].array();
     const Array4<Real const>& arrNe = nodePeRho[iLev][mfi].const_array();
@@ -1729,6 +2182,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       IntVect(0),
       [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                            int k) noexcept -> GpuTuple<Real> {
+        amrex::ignore_unused(invDxZ);
         Real rate = 0.0;
         if (invDxX > 0.0) {
           const Real u0 = ue_face<ix_>(ueArrays[nb], i, j, k, 0, isFake2D);
@@ -1776,7 +2230,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         MultiFab coarseParPerp(centerPeState[iLev - 1].boxArray(),
                                centerPeState[iLev - 1].DistributionMap(), 2,
                                centerPeState[iLev - 1].nGrow());
-        for (MFIter mfi(coarseParPerp); mfi.isValid(); ++mfi) {
+        for (MFIter mfi(coarseParPerp, stream_ordered_mfi()); mfi.isValid();
+             ++mfi) {
           const Box& fbox = mfi.fabbox();
           const Array4<Real>& arrC = coarseParPerp[mfi].array();
           const Array4<Real const>& arrS =
@@ -1798,7 +2253,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
     };
 
     apply_centerPe_BC(iLev);
-    for (MFIter mfi(peAnisoWork); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(peAnisoWork, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrW = peAnisoWork[mfi].array();
       const Array4<Real const>& arrS = centerPeState[iLev][mfi].const_array();
@@ -1815,12 +2270,14 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       MultiFab::Copy(peAniso0, peAnisoWork, 0, 0, 2, 0);
 
       // Stage 1: advect both PePar and PePerp.
-      for (MFIter mfi(peAnisoWork); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(peAnisoWork, stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real const>& arrW = peAnisoWork[mfi].const_array();
         const Array4<Real>& arr1 = peAniso1[mfi].array();
         const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          amrex::ignore_unused(invDxZ);
           for (int c = 0; c < 2; ++c) {
             Real divFlux = 0.0;
             Real divUe = 0.0;
@@ -1844,7 +2301,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       fill_aniso_ghosts(peAnisoWork);
 
       // Stage 2: SSP-RK2 advection + CGL exponential compression.
-      for (MFIter mfi(peAnisoWork); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(peAnisoWork, stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real const>& arr0 = peAniso0[mfi].const_array();
         const Array4<Real const>& arr1 = peAnisoWork[mfi].const_array();
@@ -1853,6 +2311,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         const Array4<Real const>& arrB = bTot[mfi].const_array();
 
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          amrex::ignore_unused(invDxZ);
           Real pAdv[2] = { 0.0, 0.0 };
           Real divUeUnused = 0.0;
           for (int c = 0; c < 2; ++c) {
@@ -1931,7 +2390,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       MultiFab::Copy(peAnisoWork, peAniso1, 0, 0, 2, 0);
     }
 
-    for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrS = centerPeState[iLev][mfi].array();
       const Array4<Real const>& arrW = peAnisoWork[mfi].const_array();
@@ -1953,13 +2413,15 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
     MultiFab::Copy(centerPe0, centerPeState[iLev], 0, 0, 1, 0);
 
     // Stage 1: P1 = max(P0 - dtSub * div(u_e P0), peMin)
-    for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real const>& arrPe = centerPeState[iLev][mfi].const_array();
       const Array4<Real>& arrPe1 = centerPe[iLev][mfi].array();
       const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
 
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+        amrex::ignore_unused(invDxZ);
         Real divFlux = 0.0;
         Real divUe = 0.0;
         if (invDxX > 0.0) {
@@ -1984,7 +2446,8 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
     apply_centerPe_BC(iLev);
 
     // Stage 2: P_adv = 0.5*P0 + 0.5*(P1 - dtSub*div(u_e P1)), then compress
-    for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real const>& arrP0 = centerPe0[mfi].const_array();
       const Array4<Real const>& arrP1 = centerPeState[iLev][mfi].const_array();
@@ -1992,6 +2455,7 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
 
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+        amrex::ignore_unused(invDxZ);
         Real divFlux1 = 0.0;
         Real divUe = 0.0;
         if (invDxX > 0.0) {
@@ -2123,7 +2587,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
   // Helper to convert cell-centered P -> T with 2 fresh ghost layers for
   // face-transverse slopes.
   auto fill_T_from_P = [&](const MultiFab& peMF, MultiFab& teMF) {
-    for (MFIter mfi(teMF); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(teMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& fbox = mfi.fabbox();
       const Box gbox = amrex::grow(mfi.validbox(), 1);
       const Box box = fbox & gbox;
@@ -2200,7 +2664,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
     const int fDomLo = domLo[d];
     const int fDomHi = domHi[d] + 1;
 
-    for (MFIter mfi(faceCond[d]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(faceCond[d], stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& fbox = mfi.validbox();
       const Array4<Real>& arrK = faceCond[d][mfi].array();
       const Array4<Real const>& arrT = teWork[mfi].const_array();
@@ -2358,7 +2822,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
       const int t2j = (t2 == iy_) ? 1 : 0;
       const int t2k = (t2 == iz_) ? 1 : 0;
 
-      for (MFIter mfi(fluxTmp[d]); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(fluxTmp[d], stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& fbox = mfi.validbox();
         const Array4<Real>& arrQ = fluxTmp[d][mfi].array();
         const Array4<Real const>& arrK = faceCond[d][mfi].const_array();
@@ -2409,7 +2873,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
     const Real invY = invDxArr[iy_];
     const Real invZ = invDxArr[iz_];
 
-    for (MFIter mfi(rhsMF); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(rhsMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrRhs = rhsMF[mfi].array();
       const Array4<Real const> qX =
@@ -2479,7 +2943,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
         const Real mujTilde = muj * omega1;
         const Real gammajTilde = -ajm1 * mujTilde;
 
-        for (MFIter mfi(peWork); mfi.isValid(); ++mfi) {
+        for (MFIter mfi(peWork, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
           const Box& box = mfi.validbox();
           const Array4<Real>& arrY = peWork[mfi].array();
           const Array4<Real const>& arrY0 = Y0[mfi].const_array();
@@ -2503,7 +2967,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
         }
       }
 
-      for (MFIter mfi(peWork); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(peWork, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real>& arrP = peWork[mfi].array();
         parallel_for_omp(
@@ -2522,7 +2986,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
       ++pass;
       const Real subDt = amrex::min(dtRem, dtCFL);
       eval_rhs(peWork, rhs);
-      for (MFIter mfi(peWork); mfi.isValid(); ++mfi) {
+      for (MFIter mfi(peWork, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
         const Box& box = mfi.validbox();
         const Array4<Real>& arrP = peWork[mfi].array();
         const Array4<Real const>& arrRhs = rhs[mfi].const_array();
@@ -2580,7 +3044,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
   const Real peMinLocal = peMin;
 
   MultiFab pePerpMF(ba, dm, 1, get_n_ghost());
-  for (MFIter mfi(pePerpMF); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(pePerpMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPerp = pePerpMF[mfi].array();
     const Array4<Real const>& arrS = centerPeState[iLev][mfi].const_array();
@@ -2596,7 +3060,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     pePerpCoarse.define(centerPeState[iLev - 1].boxArray(),
                         centerPeState[iLev - 1].DistributionMap(), 1,
                         centerPeState[iLev - 1].nGrow());
-    for (MFIter mfi(pePerpCoarse); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(pePerpCoarse, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& fbox = mfi.fabbox();
       const Array4<Real>& arrC = pePerpCoarse[mfi].array();
       const Array4<Real const>& arrS =
@@ -2634,7 +3098,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
 
     MultiFab bHatMF(ba, dm, nDim3, 1);
     MultiFab tePerpMF(ba, dm, 1, 1);
-    for (MFIter mfi(bHatMF); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(bHatMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& fbox = mfi.fabbox();
       const Box gbox = amrex::grow(mfi.validbox(), 1);
       const Box box = fbox & gbox;
@@ -2662,7 +3126,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     apply_pe_zero_gradient_bc(iLev, bHatMF);
     apply_fake2d_k_clamp(bHatMF);
 
-    for (MFIter mfi(tePerpMF); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(tePerpMF, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrT = tePerpMF[mfi].array();
       const Array4<Real const>& arrP = pePerpMF[mfi].const_array();
@@ -2676,7 +3140,8 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     apply_pe_zero_gradient_bc(iLev, tePerpMF);
     apply_fake2d_k_clamp(tePerpMF);
 
-    for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
       const Box& box = mfi.validbox();
       const Array4<Real>& arrS = centerPeState[iLev][mfi].array();
       const Array4<Real>& arrPerp = pePerpMF[mfi].array();
@@ -2727,7 +3192,8 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     }
   }
 
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrS = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrPerp = pePerpMF[mfi].const_array();
@@ -2759,7 +3225,8 @@ void Pic::apply_electron_isotropization(int iLev, Real dt) {
   const Real tauInst = peAnisoRelaxTime;
   const Real baseRate = peAnisoBaseRate;
 
-  for (MFIter mfi(centerPeState[iLev]); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrS = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrB = bTot[mfi].const_array();
@@ -2906,22 +3373,42 @@ void Pic::apply_centerB_BC(int iLev, amrex::MultiFab& mfB, Real timeOverride,
   }
 
   if (is_fake_2d()) {
+    if (iLev == 0 && Geom(0).isAllPeriodic() && !is_body_conducting())
+      return;
     const int nComp = mfB.nComp();
-    for (amrex::MFIter mfi(mfB); mfi.isValid(); ++mfi) {
-      const auto& vbox = mfi.validbox();
-      const auto& fbox = mfi.fabbox();
-      auto arr = mfB[mfi].array();
-      const int klo = vbox.smallEnd(2);
-      const int khi = vbox.bigEnd(2);
-      parallel_for_omp(fbox,
-                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                         const int k_src = std::clamp(k, klo, khi);
-                         if (k != k_src) {
-                           for (int n = 0; n < nComp; ++n) {
-                             arr(i, j, k, n) = arr(i, j, k_src, n);
+    if constexpr (fleksUseGpu) {
+      const Box& dom = Geom(iLev).Domain();
+      const int klo = dom.smallEnd(2);
+      const int khi = dom.bigEnd(2);
+      auto const& arrs = mfB.arrays();
+      amrex::ParallelFor(mfB, mfB.nGrowVect(),
+                         [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+                             noexcept {
+                               const int k_src = std::clamp(k, klo, khi);
+                               if (k != k_src) {
+                                 const auto arr = arrs[nb];
+                                 for (int n = 0; n < nComp; ++n) {
+                                   arr(i, j, k, n) = arr(i, j, k_src, n);
+                                 }
+                               }
+                             });
+    } else {
+      for (amrex::MFIter mfi(mfB, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+        const auto& vbox = mfi.validbox();
+        const auto& fbox = mfi.fabbox();
+        auto arr = mfB[mfi].array();
+        const int klo = vbox.smallEnd(2);
+        const int khi = vbox.bigEnd(2);
+        parallel_for_omp(fbox,
+                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           const int k_src = std::clamp(k, klo, khi);
+                           if (k != k_src) {
+                             for (int n = 0; n < nComp; ++n) {
+                               arr(i, j, k, n) = arr(i, j, k_src, n);
+                             }
                            }
-                         }
-                       });
+                         });
+      }
     }
   }
 }
@@ -2982,7 +3469,7 @@ void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
     fromFine.setVal(0.0);
     fromFine.ParallelCopy(crseOfFine, 0, 0, nDim3, IntVect(0), IntVect(0),
                           Geom(iLev - 1).periodicity());
-    for (MFIter mfi(crse); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(crse, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const auto& e = crse[mfi].array();
       const auto& ef = fromFine[mfi].const_array();
@@ -3089,7 +3576,8 @@ void Pic::faraday_stage_rhs(Vector<MultiFab>& Bin, int iK, Real hstep,
 
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
     assemble_ohm_E(Bin[iLev], total_center_B(Bin[iLev], iLev), nodeEstage[iLev],
-                   iLev, hstep, includeAmbi, timeOverride);
+                   iLev, hstep, includeAmbi, timeOverride,
+                   /*populateNodeJ=*/false);
   }
 
   if (finestLevel() > 0) {
@@ -3141,18 +3629,19 @@ void Pic::measure_covered_B_drift(int iLev) {
   average_down(centerB[iLev + 1], target, 0, nDim3, refRatio(iLev));
   MultiFab::Subtract(target, centerB[iLev], 0, 0, nDim3, 0);
 
-  Real drift = 0;
-  for (MFIter mfi(target); mfi.isValid(); ++mfi) {
-    const Box& box = mfi.validbox();
-    const auto& d = target[mfi].const_array();
-    const auto& st = cell_status(iLev)[mfi].const_array();
-    amrex::Loop(box, [&](int i, int j, int k) {
-      if (!bit::is_refined(st(i, j, k)))
-        return;
-      for (int iVar = 0; iVar < nDim3; ++iVar)
-        drift = amrex::max(drift, std::abs(d(i, j, k, iVar)));
-    });
-  }
+  const auto dArrays = target.const_arrays();
+  const auto stArrays = cell_status(iLev).const_arrays();
+  Real drift =
+      ParReduce(TypeList<ReduceOpMax>{}, TypeList<Real>{}, target, IntVect(0),
+                [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+                    noexcept -> GpuTuple<Real> {
+                      if (!bit::is_refined(stArrays[nb](i, j, k)))
+                        return { 0.0 };
+                      Real m = 0.0;
+                      for (int iVar = 0; iVar < nDim3; ++iVar)
+                        m = amrex::max(m, std::abs(dArrays[nb](i, j, k, iVar)));
+                      return { m };
+                    });
   ParallelDescriptor::ReduceRealMax(drift);
   coveredBDrift[iLev] = drift;
 }
@@ -3234,7 +3723,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
   // Precompute inner-node mask once before CGLS: nodes surrounded by covered
   // cells are inner (1), others are boundary/outer (0).
   iMultiFab innerMask(s.boxArray(), s.DistributionMap(), 1, 0);
-  for (MFIter mfi(innerMask); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(innerMask, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const auto& mask = innerMask[mfi].array();
     const auto& st = cell_status(iLev)[mfi].const_array();
@@ -3253,7 +3742,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
   // This is the exact adjoint of apply_curl below.
   auto apply_curlT = [&]() {
     r.FillBoundary(period);
-    for (MFIter mfi(s); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(s, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const auto& sa = s[mfi].array();
       const auto& d = r[mfi].const_array();
@@ -3318,7 +3807,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
       curl_node_to_center(p, q, Geom(iLev).InvCellSize());
       return;
     }
-    for (MFIter mfi(q); mfi.isValid(); ++mfi) {
+    for (MFIter mfi(q, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
       const auto& qa = q[mfi].array();
       const auto& pa = p[mfi].const_array();
@@ -3345,7 +3834,7 @@ void Pic::relax_covered_B_to_fine(int iLev, Real relaxWeight,
   constexpr int kOffMM = 1;
 #endif
   r.setVal(0.0);
-  for (MFIter mfi(B); mfi.isValid(); ++mfi) {
+  for (MFIter mfi(B, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
     const auto& d = r[mfi].array();
     const auto& bMut = B[mfi].array();
@@ -3427,11 +3916,12 @@ void Pic::report_divB_amr() {
       continue;
     Real maxIface = 0, maxCovered = 0, maxInterior = 0, maxDomain = 0;
     const bool hasFiner = iLev < finestLevel();
+    HostFabCache diagCache;
     for (MFIter mfi(divB[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
-      const auto& arr = divB[iLev][mfi].array();
-      const auto& status = cell_status(iLev)[mfi].array();
-      amrex::Loop(box, [&](int i, int j, int k) {
+      const auto arr = diagCache.array(divB[iLev], mfi);
+      const auto status = diagCache.array(cell_status(iLev), mfi);
+      amrex::LoopOnCpu(box, [&](int i, int j, int k) {
         const int st = status(i, j, k);
         const Real raw = arr(i, j, k, 0);
         const Real v = std::isfinite(raw) ? std::abs(raw)
@@ -3472,12 +3962,13 @@ void Pic::report_divB_amr() {
       fill_fine_lev_bny_from_coarse(
           centerB[iLev - 1], tmp, 0, nDim3, refRatio(iLev - 1), Geom(iLev - 1),
           Geom(iLev), cell_status(iLev), *get_cell_interp());
+      HostFabCache driftCache;
       for (MFIter mfi(tmp); mfi.isValid(); ++mfi) {
         const Box box = amrex::grow(mfi.validbox(), 1);
-        const auto& a = tmp[mfi].array();
-        const auto& b = centerB[iLev][mfi].array();
-        const auto& status = cell_status(iLev)[mfi].array();
-        amrex::Loop(box, [&](int i, int j, int k) {
+        const auto a = driftCache.array(tmp, mfi);
+        const auto b = driftCache.array(centerB[iLev], mfi);
+        const auto status = driftCache.array(cell_status(iLev), mfi);
+        amrex::LoopOnCpu(box, [&](int i, int j, int k) {
           const int st = status(i, j, k);
           if (!bit::is_lev_boundary(st) || bit::is_domain_boundary(st))
             return;
@@ -3689,7 +4180,8 @@ void Pic::update_B_hybrid() {
       // rho <= 0 (vacuum, particle-free tests, or inside #BODY), interpolates
       // cell-centered B to nodeBstage using the full 8-cell stencil (plus BC
       // and conducting-body projection), and evaluates Hall/upwind speeds from
-      // stage-interpolated densities between nodePlasmaPrev and nodePlasma.
+      // stage-interpolated densities between nodeHybridMomentsPrev and
+      // nodeHybridMoments.
       average_center_to_node(bForCfl, nodeBstage[iLev]);
       nodeBstage[iLev].FillBoundary(Geom(iLev).periodicity());
       if (iLev == 0) {
@@ -3703,41 +4195,51 @@ void Pic::update_B_hybrid() {
 
       const Real rhoFloor = amrex::max(rhoMinOhm, static_cast<Real>(1e-10));
       auto const& nbArrays = nodeBstage[iLev].const_arrays();
-      auto const& rhoArrays = nodePlasma[nSpecies][iLev].const_arrays();
-      const bool hasPrevMoments =
-          !nodePlasmaPrev.empty() && !nodePlasmaPrev[nSpecies][iLev].empty();
+      const MultiFab& hybMom = hybrid_moments(iLev);
+      auto const& rhoArrays = hybMom.const_arrays();
+      const bool hasPrevMoments = !nodeHybridMomentsPrev.empty() &&
+                                  !nodeHybridMomentsPrev[iLev].empty();
       auto const& rhoPrevArrays =
-          hasPrevMoments ? nodePlasmaPrev[nSpecies][iLev].const_arrays()
+          hasPrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
                          : rhoArrays;
+      const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
       const bool isPC = usePredictorCorrector;
       const int nSubBound =
           amrex::max(nBSubcycleMax, amrex::max(nBSubcycle, 1));
       const Real minSubW = 0.5 / static_cast<Real>(nSubBound);
       auto const& nStatArrays = node_status(iLev).const_arrays();
-      const int iRhoComp = iRho_;
       auto redTuple = ParReduce(
           TypeList<ReduceOpMin, ReduceOpMax, ReduceOpMax>{},
-          TypeList<Real, Real, Real>{}, nodePlasma[nSpecies][iLev], IntVect(0),
-          [=] AMREX_GPU_DEVICE(int nb, int i, int j,
-                               int k) noexcept -> GpuTuple<Real, Real, Real> {
-            if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j, k,
-                                    hasBody, hasFiner))
-              return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rCur = rhoArrays[nb](i, j, k, iRhoComp);
-            const Real rPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoComp) : rCur;
-            const Real r = min_positive_stage_rho(rCur, rPrev, hasPrevMoments,
-                                                  isPC, minSubW);
-            if (r >= std::numeric_limits<Real>::max())
-              return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            Array4<Real const> const& nbArr = nbArrays[nb];
-            const Real bNode =
-                std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
-                          nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
-                          nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
-            const Real rEff = amrex::max(r, rhoFloor);
-            return { r, bNode / rEff, bNode / std::sqrt(rEff) };
-          });
+          TypeList<Real, Real, Real>{}, hybMom, IntVect(0),
+          [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+              noexcept -> GpuTuple<Real, Real, Real> {
+                if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
+                                        k, hasBody, hasFiner))
+                  return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+                const Real rQCur = rhoArrays[nb](i, j, k, iRhoQ_);
+                const Real rQPrev =
+                    hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoQ_) : rQCur;
+                const Real rQ = min_positive_stage_rho(
+                    rQCur, rQPrev, hasPrevMoments, isPC, minSubW);
+                if (rQ >= std::numeric_limits<Real>::max())
+                  return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+                const Real rMCur = rhoArrays[nb](i, j, k, iRhoMComp);
+                const Real rMPrev = hasPrevMoments
+                                        ? rhoPrevArrays[nb](i, j, k, iRhoMComp)
+                                        : rMCur;
+                const Real rM = min_positive_stage_rho(
+                    rMCur, rMPrev, hasPrevMoments, isPC, minSubW);
+                Array4<Real const> const& nbArr = nbArrays[nb];
+                const Real bNode =
+                    std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
+                              nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
+                              nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
+                const Real rQEff = amrex::max(rQ, rhoFloor);
+                const Real rMEff = (rM < std::numeric_limits<Real>::max())
+                                       ? amrex::max(rM, rhoFloor)
+                                       : rQEff;
+                return { rQ, bNode / rQEff, bNode / std::sqrt(rMEff) };
+              });
       Real rhoPosMin = amrex::get<0>(redTuple);
       bOverRhoMax = amrex::get<1>(redTuple);
       bOverSqrtRhoMax = amrex::get<2>(redTuple);
@@ -3751,9 +4253,11 @@ void Pic::update_B_hybrid() {
       rhoMinLev = hasPlasma ? rhoPosMin : 0.0;
       rhoEff = hasPlasma ? amrex::max(rhoMinLev, rhoFloor) : 0.0;
 
-      // Bound stage electron velocity (bulk velocity when Hall is disabled) for
-      // the upwind dissipation rate estimate across active solver stages.
+      // Bound stage electron velocity (charge-averaged ion velocity when Hall
+      // is disabled) for the upwind dissipation rate estimate across active
+      // solver stages.
       if (useHybridUpwind && upwindFixedSpeed <= 0.0 && hasPlasma) {
+        const Real rhoMinOhmLocal = rhoMinOhm;
         if (useHallTerm) {
           curl_center_to_node(centerB[iLev], nodeJ[iLev],
                               Geom(iLev).InvCellSize());
@@ -3761,8 +4265,7 @@ void Pic::update_B_hybrid() {
           auto const& jArrays = nodeJ[iLev].const_arrays();
           const Real invFourPI = 1.0 / fourPI;
           uMaxLev = ParReduce(
-              TypeList<ReduceOpMax>{}, TypeList<Real>{},
-              nodePlasma[nSpecies][iLev], IntVect(0),
+              TypeList<ReduceOpMax>{}, TypeList<Real>{}, hybMom, IntVect(0),
               [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                    int k) noexcept -> GpuTuple<Real> {
                 if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
@@ -3772,23 +4275,23 @@ void Pic::update_B_hybrid() {
                                     noexcept -> Real {
                   if (rStage <= 0.0)
                     return 0.0;
-                  const Real invRho = 1.0 / amrex::max(rStage, rhoMinOhm);
+                  const Real invRho = 1.0 / amrex::max(rStage, rhoMinOhmLocal);
                   const Real wCurM = 1.0 - wPrevM;
                   Real u2 = 0.0;
                   for (int d = 0; d < 3; ++d) {
                     const Real mStage =
-                        wCurM * rhoArrays[nb](i, j, k, iMx_ + d) +
-                        wPrevM * rhoPrevArrays[nb](i, j, k, iMx_ + d);
+                        wCurM * rhoArrays[nb](i, j, k, iJix_ + d) +
+                        wPrevM * rhoPrevArrays[nb](i, j, k, iJix_ + d);
                     const Real ue_d =
                         (mStage - jArrays[nb](i, j, k, d) * invFourPI) * invRho;
                     u2 += ue_d * ue_d;
                   }
                   return u2;
                 };
-                const Real rCur = rhoArrays[nb](i, j, k, iRhoComp);
+                const Real rCur = rhoArrays[nb](i, j, k, iRhoQ_);
                 Real u2Max = eval_ue2(rCur, 0.0);
                 if (hasPrevMoments) {
-                  const Real rPrev = rhoPrevArrays[nb](i, j, k, iRhoComp);
+                  const Real rPrev = rhoPrevArrays[nb](i, j, k, iRhoQ_);
                   const Real rMid = 0.5 * (rPrev + rCur);
                   u2Max = amrex::max(u2Max, eval_ue2(rMid, isPC ? 0.5 : 0.0));
                   if (isPC) {
@@ -3799,8 +4302,7 @@ void Pic::update_B_hybrid() {
               });
         } else {
           uMaxLev = ParReduce(
-              TypeList<ReduceOpMax>{}, TypeList<Real>{},
-              nodePlasma[nSpecies][iLev], IntVect(0),
+              TypeList<ReduceOpMax>{}, TypeList<Real>{}, hybMom, IntVect(0),
               [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                    int k) noexcept -> GpuTuple<Real> {
                 if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
@@ -3810,22 +4312,22 @@ void Pic::update_B_hybrid() {
                                     noexcept -> Real {
                   if (rStage <= 0.0)
                     return 0.0;
-                  const Real invRho = 1.0 / amrex::max(rStage, rhoMinOhm);
+                  const Real invRho = 1.0 / amrex::max(rStage, rhoMinOhmLocal);
                   const Real wCurM = 1.0 - wPrevM;
                   Real u2 = 0.0;
                   for (int d = 0; d < 3; ++d) {
                     const Real mStage =
-                        wCurM * rhoArrays[nb](i, j, k, iMx_ + d) +
-                        wPrevM * rhoPrevArrays[nb](i, j, k, iMx_ + d);
+                        wCurM * rhoArrays[nb](i, j, k, iJix_ + d) +
+                        wPrevM * rhoPrevArrays[nb](i, j, k, iJix_ + d);
                     const Real ui_d = mStage * invRho;
                     u2 += ui_d * ui_d;
                   }
                   return u2;
                 };
-                const Real rCur = rhoArrays[nb](i, j, k, iRhoComp);
+                const Real rCur = rhoArrays[nb](i, j, k, iRhoQ_);
                 Real u2Max = eval_ui2(rCur, 0.0);
                 if (hasPrevMoments) {
-                  const Real rPrev = rhoPrevArrays[nb](i, j, k, iRhoComp);
+                  const Real rPrev = rhoPrevArrays[nb](i, j, k, iRhoQ_);
                   const Real rMid = 0.5 * (rPrev + rCur);
                   u2Max = amrex::max(u2Max, eval_ui2(rMid, isPC ? 0.5 : 0.0));
                   if (isPC) {
@@ -3931,122 +4433,129 @@ void Pic::update_B_hybrid() {
   // level, then refreshes the ghost cells. nG = faraday_ngrow(iLev) is 1 on
   // refined levels: the first ghost layer is advanced with the same curl(E)
   // as the valid cells.
-  for (int subStep = 0; subStep < nBSubcycle; ++subStep) {
-    // Moment time-interpolation weights hstep for RK stages within the
-    // sub-step. In standard leapfrog (!usePredictorCorrector), the freshly
-    // deposited moments J^{n+1/2} are already centered at the midpoint h = 0.5
-    // of [t^n, t^{n+1}]; holding hstep = 0.5 across the Faraday sub-steps
-    // preserves 2nd-order midpoint accuracy while eliminating the secant-ramp
-    // whistler instability at omega_w * dt ~ pi.
-    const Real g = static_cast<Real>(subStep) * invSubcycle;
-    const Real hstepStart = usePredictorCorrector ? g : 0.5;
-    const Real hstepHalf =
-        usePredictorCorrector ? (g + 0.5 * invSubcycle) : 0.5;
-    const Real hstepEnd = usePredictorCorrector ? (g + invSubcycle) : 0.5;
-    const Real tSubStart = tStepStart + static_cast<Real>(subStep) * subDt;
-    const Real tSubHalf = tSubStart + 0.5 * subDt;
-    const Real tSubEnd = tSubStart + subDt;
+  {
+    const bool allowNoSyncSubcycle =
+        (finestLevel() == 0) && !(ambiInStages && electronTemperature > 0 &&
+                                  (useAnisoPe || useLe2009Pe));
+    PersistentNoSyncRegion noSyncSubcycle(allowNoSyncSubcycle);
+    for (int subStep = 0; subStep < nBSubcycle; ++subStep) {
+      // Moment time-interpolation weights hstep for RK stages within the
+      // sub-step. In standard leapfrog (!usePredictorCorrector), the freshly
+      // deposited moments J^{n+1/2} are already centered at the midpoint h =
+      // 0.5 of [t^n, t^{n+1}]; holding hstep = 0.5 across the Faraday sub-steps
+      // preserves 2nd-order midpoint accuracy while eliminating the secant-ramp
+      // whistler instability at omega_w * dt ~ pi.
+      const Real g = static_cast<Real>(subStep) * invSubcycle;
+      const Real hstepStart = usePredictorCorrector ? g : 0.5;
+      const Real hstepHalf =
+          usePredictorCorrector ? (g + 0.5 * invSubcycle) : 0.5;
+      const Real hstepEnd = usePredictorCorrector ? (g + invSubcycle) : 0.5;
+      const Real tSubStart = tStepStart + static_cast<Real>(subStep) * subDt;
+      const Real tSubHalf = tSubStart + 0.5 * subDt;
+      const Real tSubEnd = tSubStart + subDt;
 
-    if (useRK4) {
-      // Classical RK4 on dB/dt = -curl(E_Ohm(B)) across all levels.
-      const Real dtSixth = -subDt / 6.0;
-      const Real dtThird = -subDt / 3.0;
+      if (useRK4) {
+        // Classical RK4 on dB/dt = -curl(E_Ohm(B)) across all levels.
+        const Real dtSixth = -subDt / 6.0;
+        const Real dtThird = -subDt / 3.0;
 
-      // Stages 1-3: trial state B_s = B_n - c_s * subDt * k_{s-1}.
-      const Real cStage[3] = { 0.5, 0.5, 1.0 };
-      const Real hStage[4] = { hstepStart, hstepHalf, hstepHalf, hstepEnd };
-      const Real tStageRhs[4] = { tSubStart, tSubHalf, tSubHalf, tSubEnd };
-      const Real tStageOut[3] = { tSubHalf, tSubHalf, tSubEnd };
-      for (int s = 0; s < 3; ++s) {
-        faraday_stage_rhs(s == 0 ? centerB : centerBstage, s, hStage[s],
-                          ambiInStages, tStageRhs[s]);
+        // Stages 1-3: trial state B_s = B_n - c_s * subDt * k_{s-1}.
+        const Real cStage[3] = { 0.5, 0.5, 1.0 };
+        const Real hStage[4] = { hstepStart, hstepHalf, hstepHalf, hstepEnd };
+        const Real tStageRhs[4] = { tSubStart, tSubHalf, tSubHalf, tSubEnd };
+        const Real tStageOut[3] = { tSubHalf, tSubHalf, tSubEnd };
+        for (int s = 0; s < 3; ++s) {
+          faraday_stage_rhs(s == 0 ? centerB : centerBstage, s, hStage[s],
+                            ambiInStages, tStageRhs[s]);
+          for (int iLev = 0; iLev < n_lev(); ++iLev) {
+            const int nG = faraday_ngrow(iLev);
+            MultiFab::Copy(centerBstage[iLev], centerB[iLev], 0, 0, nDim3,
+                           centerBstage[iLev].nGrow());
+            MultiFab::LinComb(centerBstage[iLev], 1.0, centerB[iLev], 0,
+                              -cStage[s] * subDt, kStage[iLev][s], 0, 0, nDim3,
+                              nG);
+          }
+          for (int iLev = 0; iLev < n_lev(); ++iLev) {
+            apply_centerB_BC(iLev, centerBstage[iLev], tStageOut[s],
+                             cStage[s] * subDt);
+          }
+        }
+
+        // Stage 4 and the final RK4 combination.
+        faraday_stage_rhs(centerBstage, 3, hStage[3], ambiInStages,
+                          tStageRhs[3]);
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          const int nG = faraday_ngrow(iLev);
+          MultiFab::Saxpy(centerB[iLev], dtSixth, kStage[iLev][0], 0, 0, nDim3,
+                          nG);
+          MultiFab::Saxpy(centerB[iLev], dtThird, kStage[iLev][1], 0, 0, nDim3,
+                          nG);
+          MultiFab::Saxpy(centerB[iLev], dtThird, kStage[iLev][2], 0, 0, nDim3,
+                          nG);
+          MultiFab::Saxpy(centerB[iLev], dtSixth, kStage[iLev][3], 0, 0, nDim3,
+                          nG);
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, tSubEnd, subDt);
+        }
+        continue;
+      }
+
+      if (!useRK4) {
+        // Strong-stability-preserving RK3 (Shu-Osher) across all levels.
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          MultiFab::Copy(centerBstart[iLev], centerB[iLev], 0, 0, nDim3,
+                         centerBstart[iLev].nGrow());
+        }
+
+        // Stage 1: B1 = B_n - subDt * curl(E(B_n))
+        faraday_stage_rhs(centerB, 0, hstepStart, ambiInStages, tSubStart);
         for (int iLev = 0; iLev < n_lev(); ++iLev) {
           const int nG = faraday_ngrow(iLev);
           MultiFab::Copy(centerBstage[iLev], centerB[iLev], 0, 0, nDim3,
                          centerBstage[iLev].nGrow());
-          MultiFab::LinComb(centerBstage[iLev], 1.0, centerB[iLev], 0,
-                            -cStage[s] * subDt, kStage[iLev][s], 0, 0, nDim3,
-                            nG);
+          MultiFab::LinComb(centerBstage[iLev], 1.0, centerB[iLev], 0, -subDt,
+                            kStage[iLev][0], 0, 0, nDim3, nG);
         }
         for (int iLev = 0; iLev < n_lev(); ++iLev) {
-          apply_centerB_BC(iLev, centerBstage[iLev], tStageOut[s],
-                           cStage[s] * subDt);
+          apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
         }
-      }
 
-      // Stage 4 and the final RK4 combination.
-      faraday_stage_rhs(centerBstage, 3, hStage[3], ambiInStages, tStageRhs[3]);
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        const int nG = faraday_ngrow(iLev);
-        MultiFab::Saxpy(centerB[iLev], dtSixth, kStage[iLev][0], 0, 0, nDim3,
-                        nG);
-        MultiFab::Saxpy(centerB[iLev], dtThird, kStage[iLev][1], 0, 0, nDim3,
-                        nG);
-        MultiFab::Saxpy(centerB[iLev], dtThird, kStage[iLev][2], 0, 0, nDim3,
-                        nG);
-        MultiFab::Saxpy(centerB[iLev], dtSixth, kStage[iLev][3], 0, 0, nDim3,
-                        nG);
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, tSubEnd, subDt);
-      }
-      continue;
-    }
+        // Stage 2: B2 = (3/4)*B_n + (1/4)*(B1 - subDt * curl(E(B1)))
+        faraday_stage_rhs(centerBstage, 1, hstepEnd, ambiInStages, tSubEnd);
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          const int nG = faraday_ngrow(iLev);
+          MultiFab::Saxpy(centerBstage[iLev], -subDt, kStage[iLev][1], 0, 0,
+                          nDim3, nG);
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
+          MultiFab::LinComb(centerBstage[iLev], 0.25, centerBstage[iLev], 0,
+                            0.75, centerBstart[iLev], 0, 0, nDim3,
+                            centerBstage[iLev].nGrow());
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, centerBstage[iLev], tSubHalf, -2.0);
+        }
 
-    if (!useRK4) {
-      // Strong-stability-preserving RK3 (Shu-Osher) across all levels.
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        MultiFab::Copy(centerBstart[iLev], centerB[iLev], 0, 0, nDim3,
-                       centerBstart[iLev].nGrow());
+        // Stage 3: B^{n+1} = (1/3)*B_n + (2/3)*(B2 - subDt * curl(E(B2)))
+        faraday_stage_rhs(centerBstage, 2, hstepHalf, ambiInStages, tSubHalf);
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          const int nG = faraday_ngrow(iLev);
+          MultiFab::Saxpy(centerBstage[iLev], -subDt, kStage[iLev][2], 0, 0,
+                          nDim3, nG);
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
+          MultiFab::LinComb(centerB[iLev], 2.0 / 3.0, centerBstage[iLev], 0,
+                            1.0 / 3.0, centerBstart[iLev], 0, 0, nDim3,
+                            centerB[iLev].nGrow());
+        }
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          apply_centerB_BC(iLev, tSubEnd, -2.0);
+        }
+        continue;
       }
-
-      // Stage 1: B1 = B_n - subDt * curl(E(B_n))
-      faraday_stage_rhs(centerB, 0, hstepStart, ambiInStages, tSubStart);
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        const int nG = faraday_ngrow(iLev);
-        MultiFab::Copy(centerBstage[iLev], centerB[iLev], 0, 0, nDim3,
-                       centerBstage[iLev].nGrow());
-        MultiFab::LinComb(centerBstage[iLev], 1.0, centerB[iLev], 0, -subDt,
-                          kStage[iLev][0], 0, 0, nDim3, nG);
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
-      }
-
-      // Stage 2: B2 = (3/4)*B_n + (1/4)*(B1 - subDt * curl(E(B1)))
-      faraday_stage_rhs(centerBstage, 1, hstepEnd, ambiInStages, tSubEnd);
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        const int nG = faraday_ngrow(iLev);
-        MultiFab::Saxpy(centerBstage[iLev], -subDt, kStage[iLev][1], 0, 0,
-                        nDim3, nG);
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
-        MultiFab::LinComb(centerBstage[iLev], 0.25, centerBstage[iLev], 0, 0.75,
-                          centerBstart[iLev], 0, 0, nDim3,
-                          centerBstage[iLev].nGrow());
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, centerBstage[iLev], tSubHalf, -2.0);
-      }
-
-      // Stage 3: B^{n+1} = (1/3)*B_n + (2/3)*(B2 - subDt * curl(E(B2)))
-      faraday_stage_rhs(centerBstage, 2, hstepHalf, ambiInStages, tSubHalf);
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        const int nG = faraday_ngrow(iLev);
-        MultiFab::Saxpy(centerBstage[iLev], -subDt, kStage[iLev][2], 0, 0,
-                        nDim3, nG);
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, centerBstage[iLev], tSubEnd, subDt);
-        MultiFab::LinComb(centerB[iLev], 2.0 / 3.0, centerBstage[iLev], 0,
-                          1.0 / 3.0, centerBstart[iLev], 0, 0, nDim3,
-                          centerB[iLev].nGrow());
-      }
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerB_BC(iLev, tSubEnd, -2.0);
-      }
-      continue;
     }
   }
 
@@ -4200,7 +4709,8 @@ Real Pic::upwind_max_rate(int iLev, Real uMax, Real bOverSqrtRhoMax,
                           : electronTemperature;
     Real cs2 = 0.0;
     if (teUp > 0.0)
-      cs2 = ((electronGamma > 0.0) ? electronGamma : 1.0) * teUp;
+      cs2 = ((electronGamma > 0.0) ? electronGamma : 1.0) * teUp *
+            max_ion_charge_to_mass();
     cFast = std::sqrt(bOverSqrtRhoMax * bOverSqrtRhoMax / fourPI + cs2);
     if (useHallTerm)
       cWhistlerDx = upwindCoefWhistler * 0.25 * bOverRhoMax;
@@ -4463,41 +4973,51 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
 
     if (sMax > 0.0) {
       const Real rhoFloor = amrex::max(rhoMinOhm, static_cast<Real>(1e-10));
-      auto const& rhoArrays = nodePlasma[nSpecies][iLev].const_arrays();
+      const MultiFab& hybMom = hybrid_moments(iLev);
+      auto const& rhoArrays = hybMom.const_arrays();
       const bool hasPrevMoments = !isFirstHybridStep &&
-                                  !nodePlasmaPrev.empty() &&
-                                  !nodePlasmaPrev[nSpecies][iLev].empty();
+                                  !nodeHybridMomentsPrev.empty() &&
+                                  !nodeHybridMomentsPrev[iLev].empty();
       auto const& rhoPrevArrays =
-          hasPrevMoments ? nodePlasmaPrev[nSpecies][iLev].const_arrays()
+          hasPrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
                          : rhoArrays;
+      const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
       const bool isPC = usePredictorCorrector;
       const int nSubBound =
           amrex::max(nBSubcycleMax, amrex::max(nBSubcycle, 1));
       const Real minSubW = 0.5 / static_cast<Real>(nSubBound);
-      const int iRhoComp = iRho_;
       auto redTuple = ParReduce(
           TypeList<ReduceOpMin, ReduceOpMax, ReduceOpMax>{},
-          TypeList<Real, Real, Real>{}, nodePlasma[nSpecies][iLev], IntVect(0),
-          [=] AMREX_GPU_DEVICE(int nb, int i, int j,
-                               int k) noexcept -> GpuTuple<Real, Real, Real> {
-            if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j, k,
-                                    hasBody, hasFiner))
-              return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rCur = rhoArrays[nb](i, j, k, iRhoComp);
-            const Real rPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoComp) : rCur;
-            const Real r = min_positive_stage_rho(rCur, rPrev, hasPrevMoments,
-                                                  isPC, minSubW);
-            if (r >= std::numeric_limits<Real>::max())
-              return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            Array4<Real const> const& nbArr = nbArrays[nb];
-            const Real bNode =
-                std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
-                          nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
-                          nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
-            const Real rEff = amrex::max(r, rhoFloor);
-            return { r, bNode / rEff, bNode / std::sqrt(rEff) };
-          });
+          TypeList<Real, Real, Real>{}, hybMom, IntVect(0),
+          [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+              noexcept -> GpuTuple<Real, Real, Real> {
+                if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
+                                        k, hasBody, hasFiner))
+                  return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+                const Real rQCur = rhoArrays[nb](i, j, k, iRhoQ_);
+                const Real rQPrev =
+                    hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoQ_) : rQCur;
+                const Real rQ = min_positive_stage_rho(
+                    rQCur, rQPrev, hasPrevMoments, isPC, minSubW);
+                if (rQ >= std::numeric_limits<Real>::max())
+                  return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+                const Real rMCur = rhoArrays[nb](i, j, k, iRhoMComp);
+                const Real rMPrev = hasPrevMoments
+                                        ? rhoPrevArrays[nb](i, j, k, iRhoMComp)
+                                        : rMCur;
+                const Real rM = min_positive_stage_rho(
+                    rMCur, rMPrev, hasPrevMoments, isPC, minSubW);
+                Array4<Real const> const& nbArr = nbArrays[nb];
+                const Real bNode =
+                    std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
+                              nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
+                              nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
+                const Real rQEff = amrex::max(rQ, rhoFloor);
+                const Real rMEff = (rM < std::numeric_limits<Real>::max())
+                                       ? amrex::max(rM, rhoFloor)
+                                       : rQEff;
+                return { rQ, bNode / rQEff, bNode / std::sqrt(rMEff) };
+              });
       Real rhoPosMin = amrex::get<0>(redTuple);
       Real bOverRhoMax = amrex::get<1>(redTuple);
       Real bOverSqrtRhoMax = amrex::get<2>(redTuple);
@@ -4530,7 +5050,7 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
         Real cs = 0.0;
         if (teWave > 0.0) {
           Real gammaE = (electronGamma > 0.0) ? electronGamma : 1.0;
-          cs = std::sqrt(gammaE * teWave);
+          cs = std::sqrt(gammaE * teWave * max_ion_charge_to_mass());
         }
         Real vFast = std::sqrt(vA * vA + cs * cs);
         if (vFast > 0.0) {

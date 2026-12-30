@@ -181,6 +181,14 @@ private:
   amrex::Real etaHyperCh = 0.01;
   amrex::Vector<amrex::Real> etaHyperLev;
 
+// GPU upwind face-jump precision: FP32 with FP64 first differences by default
+// (matches FP64 physics tests while halving scratch memory and dropping
+// register pressure). Compile with -DFLEKS_UPWIND_FP32=0 for FP64 GPU upwind.
+// CPU builds always use amrex::Real.
+#ifndef FLEKS_UPWIND_FP32
+#define FLEKS_UPWIND_FP32 1
+#endif
+
   // Upwind (Rusanov) dissipation of the nodal Ohm's-law E (#HYBRIDUPWIND):
   //   E += sum_d (a_d/2) e_d x (B^R_d - B^L_d),
   // with MUSCL-reconstructed B on the two sides of the node along d and the
@@ -454,9 +462,10 @@ private:
   int iElectron_ = -1;
   std::vector<int> kineticSpecies_;
   amrex::Vector<amrex::Vector<amrex::MultiFab> > nodePlasma;
-  // Ion moments at J^{n-1/2}; interpolated with current nodePlasma
-  // by hstep inside assemble_ohm_E.
-  amrex::Vector<amrex::Vector<amrex::MultiFab> > nodePlasmaPrev;
+  // Hybrid PIC nodal charge/current and total charged-ion mass density:
+  // (iRhoQ_, iJix_, iJiy_, iJiz_, iRhoM_).
+  amrex::Vector<amrex::MultiFab> nodeHybridMoments;
+  amrex::Vector<amrex::MultiFab> nodeHybridMomentsPrev;
   // ---- Staggered hybrid solver fields ----
   amrex::Vector<amrex::MultiFab> nodeEstage; // E at a stage B (nodal)
   amrex::Vector<amrex::MultiFab> nodeJ;      // total current J = curl(B)/(4*pi)
@@ -468,6 +477,13 @@ private:
   amrex::Vector<amrex::MultiFab> nodeJexpl;
   amrex::Vector<amrex::MultiFab> nodeBstage; // B interpolated to nodes at RK
                                              // stages
+  using UpwindJumpReal =
+      std::conditional_t<(fleksUseGpu && (FLEKS_UPWIND_FP32 != 0)), float,
+                         amrex::Real>;
+  // Persistent per-level multi-box face-jump scratch (nComp = 4 in 2D, 6 in
+  // 3D, nGrow = 1 on nodal Eout boxes). Safe inside PersistentNoSyncRegion.
+  amrex::Vector<amrex::FabArray<amrex::BaseFab<UpwindJumpReal> > >
+      nodeUpwindFaceJump;
   // Per-step scratch reused across stages: the advected Pe, then div(q), then
   // the scalar ion pressure. Also the Pe the Ohm's law differentiates when
   // #ELECTRONPRESSURE is off, so never read it as the electron pressure --
@@ -615,8 +631,16 @@ private:
   bool useRK4 = false;
   bool usePredictorCorrector = false;
 
-  // Guard: true on the first hybrid step before nodePlasmaPrev is seeded.
+  // Guard: true on the first hybrid step before nodeHybridMomentsPrev is
+  // seeded.
   bool isFirstHybridStep = true;
+  // True when any kinetic ion species has q_s/m_s != 1, requiring a dedicated
+  // charge/current + mass density MultiFab instead of aliasing
+  // nodePlasma[nSpecies].
+  bool useSeparateHybridMoments_ = false;
+  // False when hybrid step deposited only 5 trace-pressure moments
+  // (rho, mx, my, mz, Tr(P)) instead of all 11 components.
+  bool hasFullMoments_ = true;
   // Previous macro dt in single-pass hybrid PIC so the Boris velocity kick
   // spans dt_v = 0.5 * (dtPrevHybrid + dt) (0.5 * dt on the first step).
   amrex::Real dtPrevHybrid = 0.0;
@@ -927,7 +951,6 @@ private:
   bool has_active_inductive_E0() const {
     return has_inductive_E0() && intrinsicB_->has_nonzero_inductive_E();
   }
-  void fill_intrinsic_fields_impl(bool fillB, bool fillE);
 
   // select particle params
   bool doSelectParticle = false;
@@ -1035,6 +1058,9 @@ public:
     nodeJ.resize(n_lev_max());
     nodeJexpl.resize(n_lev_max());
     nodeBstage.resize(n_lev_max());
+    nodeHybridMoments.resize(n_lev_max());
+    nodeHybridMomentsPrev.resize(n_lev_max());
+    nodeUpwindFaceJump.resize(n_lev_max());
     centerPe.resize(n_lev_max());
     nodeEambi.resize(n_lev_max());
     nodeRhoTemp.resize(n_lev_max());
@@ -1200,7 +1226,15 @@ public:
 
   void charge_exchange();
 
-  void sum_moments(bool updateDt = false, bool seedHybridPrev = false);
+  void sum_moments(bool updateDt = false, bool seedHybridPrev = false,
+                   bool fullMoments = true);
+  void ensure_full_moments() {
+    if (usePIC && !hasFullMoments_) {
+      sum_moments(false, false, true);
+      if (useHybridPIC)
+        smooth_moments();
+    }
+  }
 
   void calc_mach_number();
   // Convert SI input parameters to code units after normalization is finalized.
@@ -1582,13 +1616,14 @@ public:
   // Evaluate the Ohm's law E = -U_i x B + eta J + (J x B)/rho_q -
   // grad(Pe)/rho_q at an off-member B state (J from `centerBin`,
   // Hall/convection B from `centerBtimeAvg`), writing E into `Eout`. Ion
-  // moments are time-interpolated between nodePlasmaPrev (J^{n-1/2}) and
-  // nodePlasma (J^{n+1/2}) at the sub-step fraction `hstep`: X =
+  // moments are time-interpolated between nodeHybridMomentsPrev (J^{n-1/2}) and
+  // nodeHybridMoments (J^{n+1/2}) at the sub-step fraction `hstep`: X =
   // (0.5-hstep)X^{n-1/2} + (0.5+hstep)X^{n+1/2}.
   void assemble_ohm_E(const amrex::MultiFab &centerBin,
                       const amrex::MultiFab &centerBtimeAvg,
                       amrex::MultiFab &Eout, int iLev, amrex::Real hstep,
-                      bool includeAmbi = true, amrex::Real timeOverride = -1.0);
+                      bool includeAmbi = true, amrex::Real timeOverride = -1.0,
+                      bool populateNodeJ = true);
   void compute_ambipolar_E(
       amrex::Vector<amrex::MultiFab> *centerBOverride = nullptr);
   void compute_ambipolar_E(int iLev,
@@ -1677,6 +1712,17 @@ public:
   void apply_centerPe_BC(int iLev);
   // Fake-2D (single z cell) ghost clamp for a cell-centered field (all comps).
   void apply_fake2d_k_clamp(amrex::MultiFab &mf);
+  // Charge-to-mass ratio q_s/m_s of species s in proton units (used to weight
+  // mass-moment deposits into hybrid charge density and ion current).
+  amrex::Real species_charge_to_mass(int s) const;
+  // Upper bound on rho_q / rho_m across kinetic ion species for hybrid CFL.
+  amrex::Real max_ion_charge_to_mass() const;
+  // True when any kinetic ion species has q_s/m_s != 1 (so rho_q != rho_m).
+  bool needs_separate_hybrid_moments() const;
+  // Hybrid nodal moments (nodeHybridMoments when separate, else alias to
+  // nodePlasma[nSpecies]).
+  amrex::MultiFab &hybrid_moments(int iLev);
+  const amrex::MultiFab &hybrid_moments(int iLev) const;
   // Nodal ion density -> cell-centered n_e. useGrownTile also covers the
   // coarse-fine interface nodes, which compute_ambipolar_E needs.
   void compute_electron_density(int iLev, amrex::MultiFab &nodalRho,
@@ -1708,7 +1754,8 @@ public:
   void eval_le2009_cell_pressures(int iLev, const amrex::MFIter &mfi,
                                   amrex::IntVect ijk, amrex::Real &peOut,
                                   amrex::Real &peParOut, amrex::Real &pePerpOut,
-                                  amrex::Real *neOut = nullptr) const;
+                                  amrex::Real *neOut = nullptr,
+                                  HostFabCache *cache = nullptr) const;
 
   //-------------Electric field solver end-------------
 
@@ -2082,13 +2129,15 @@ public:
     parts[1]->calculate_particle_quality(particleQuality);
     grid.write_mf(particleQuality, finestLevel(), "particleQuality1");
   }
-  // private methods
-private:
-  bool hasWarnedTargetPPCClearance_ = false;
-  void warn_target_ppc_clearance(int npresplitcells);
   // Sums over this MPI process, reduced in write_log.
   amrex::Real calc_E_field_energy();
   amrex::Real calc_B_field_energy();
+  void fill_intrinsic_fields_impl(bool fillB, bool fillE);
+
+private:
+  bool hasWarnedTargetPPCClearance_ = false;
+  mutable HostFabCache ioCache;
+  void warn_target_ppc_clearance(int npresplitcells);
 };
 
 void find_output_list_caller(const PlotWriter &writerIn,

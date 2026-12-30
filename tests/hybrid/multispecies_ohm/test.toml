@@ -1,0 +1,10 @@
+group = "hybrid"
+
+[cases.convection]
+description = "Multi-species hybrid convection E = -U_q x B (H+ + O+ mixture)."
+
+[cases.ambipolar]
+description = "Heavy-ion (O+) hybrid ambipolar field E = -grad(Pe)/rho_q and IAW frequency."
+
+[cases.whistler]
+description = "Heavy-ion (O+) hybrid Hall whistler dispersion with auto-subcycling."

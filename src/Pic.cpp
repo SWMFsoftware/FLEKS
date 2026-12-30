@@ -2,6 +2,7 @@
 #include <cctype>
 #include <limits>
 #include <math.h>
+#include <optional>
 #include <vector>
 
 #include <AMReX_Algorithm.H>
@@ -48,10 +49,11 @@ void Pic::fill_new_cells() {
     // beam bulk override or the hybrid-wave Alfven velocity kick) is routed
     // through the InitialCondition plugin during fill_particles().
     fill_particles();
-    // Seed nodePlasmaPrev inside sum_moments before calc_hybrid_dt_and_subcycle
-    // evaluates min_positive_stage_rho(), so topology regrids after step 1 do
-    // not blend fresh rCur with unseeded zero rPrev (artificially halving rMid
-    // and doubling the whistler subcycle estimate).
+    // Seed nodeHybridMomentsPrev inside sum_moments before
+    // calc_hybrid_dt_and_subcycle evaluates min_positive_stage_rho(), so
+    // topology regrids after step 1 do not blend fresh rCur with unseeded zero
+    // rPrev (artificially halving rMid and doubling the whistler subcycle
+    // estimate).
     sum_moments(true, useHybridPIC);
     if (useHybridPIC) {
       for (int iLev = 0; iLev < n_lev(); ++iLev) {
@@ -225,6 +227,7 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
   uUpwindE.clear();
   aVacUpwindB.clear();
   nodeChiP.clear();
+  nodeUpwindFaceJump.clear();
 
   for (int iLev = 0; iLev < n_lev(); iLev++) {
     if (usePIC && reportParticleQuality) {
@@ -381,12 +384,6 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
     }
 
     if (usePIC && useHybridPIC) {
-      // Previous-step moments for the Ohm's-law interpolation.
-      if (nodePlasmaPrev.empty()) {
-        nodePlasmaPrev.resize(nSpecies + 1);
-      }
-    }
-    if (usePIC && useHybridPIC) {
       // Hyper-resistivity scratch: centerLapB = Laplacian(B); nodeHyperE
       // node-centered.
       distribute_FabArray(centerLapB[iLev], boxArray(iLev),
@@ -464,14 +461,24 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
       }
     }
     if (usePIC && useHybridPIC) {
-      // Node-grid previous-step moments (J^{n-1/2}), slim layout.
-      for (auto& pl : nodePlasmaPrev) {
-        if (pl.empty())
-          pl.resize(n_lev_max());
-        distribute_FabArray(pl[iLev], node_box_array(iLev),
+      // Only allocate dedicated 5-comp (rho_q, J_i, rho_m) buffers when at
+      // least one kinetic ion species has q_s/m_s != 1; for pure unit-q/m
+      // plasmas (e.g. single-species H+), alias nodePlasma[nSpecies] and keep
+      // a slim 4-comp previous-step buffer to avoid extra memory and ghost
+      // exchanges.
+      useSeparateHybridMoments_ = needs_separate_hybrid_moments();
+      const int nHybComp = useSeparateHybridMoments_ ? nHybridMomentsComps
+                                                     : nHybridUnitMomentsComps;
+      if (useSeparateHybridMoments_) {
+        distribute_FabArray(nodeHybridMoments[iLev], node_box_array(iLev),
                             DistributionMap(iLev), nHybridMomentsComps,
                             get_n_ghost(), copyMoments, 0.0);
+      } else {
+        nodeHybridMoments[iLev].clear();
       }
+      distribute_FabArray(nodeHybridMomentsPrev[iLev], node_box_array(iLev),
+                          DistributionMap(iLev), nHybComp, get_n_ghost(),
+                          copyMoments, 0.0);
     }
     if (hasPicSolverEM) {
       distribute_FabArray(dBdt[iLev], node_box_array(iLev),
@@ -703,28 +710,33 @@ void Pic::fill_new_node_E(bool fillAll, const int iLevFill) {
     }
 
     int iLev = 0;
+    std::optional<HostStaging<FArrayBox> > fluidStage;
+    if (fi && fi->is_node_fluid_ready() && !fi->get_node_fluid(iLev).empty()) {
+      fluidStage.emplace(fi->get_node_fluid(iLev), false);
+    }
+    HostFabCache statusCache;
     for (MFIter mfi(nodeE[iLev]); mfi.isValid(); ++mfi) {
-      FArrayBox& fab = nodeE[iLev][mfi];
       const Box& box = mfi.validbox();
-      const Array4<Real>& arrE = fab.array();
-      const auto& status = node_status(iLev)[mfi].array();
+      const auto status = statusCache.array(node_status(iLev), mfi);
 
-      ParallelFor(box, [&](int i, int j, int k) {
-        IntVect ijk = { AMREX_D_DECL(i, j, k) };
-        if (fillAll || bit::is_new(status(ijk))) {
-          if (ic_ && ic_->is_tophat()) {
-            const Real x =
-                Geom(iLev).CellCenter(i, ix_) - 0.5 * Geom(iLev).CellSize(ix_);
-            if (x > xL && x < xR) {
-              arrE(ijk, iy_) = 1;
+      host_fill_fab(
+          nodeE[iLev], mfi, box,
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrE) {
+            IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (fillAll || bit::is_new(status(ijk))) {
+              if (ic_ && ic_->is_tophat()) {
+                const Real x = Geom(iLev).CellCenter(i, ix_) -
+                               0.5 * Geom(iLev).CellSize(ix_);
+                if (x > xL && x < xR) {
+                  arrE(ijk, iy_) = 1;
+                }
+              } else {
+                arrE(ijk, ix_) = fi->get_ex(mfi, ijk, iLev);
+                arrE(ijk, iy_) = fi->get_ey(mfi, ijk, iLev);
+                arrE(ijk, iz_) = fi->get_ez(mfi, ijk, iLev);
+              }
             }
-          } else {
-            arrE(ijk, ix_) = fi->get_ex(mfi, ijk, iLev);
-            arrE(ijk, iy_) = fi->get_ey(mfi, ijk, iLev);
-            arrE(ijk, iz_) = fi->get_ez(mfi, ijk, iLev);
-          }
-        }
-      });
+          });
     }
   }
   if (iLevFill > 0) {
@@ -755,27 +767,33 @@ void Pic::fill_new_node_B(bool fillAll, const int iLevFill) {
     }
 
     int iLev = 0;
+    std::optional<HostStaging<FArrayBox> > fluidStage;
+    if (fi && fi->is_node_fluid_ready() && !fi->get_node_fluid(iLev).empty()) {
+      fluidStage.emplace(fi->get_node_fluid(iLev), false);
+    }
+    HostFabCache statusCache;
     for (MFIter mfi(nodeB[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.validbox();
-      const Array4<Real>& arrB = nodeB[iLev][mfi].array();
-      const auto& status = node_status(iLev)[mfi].array();
+      const auto status = statusCache.array(node_status(iLev), mfi);
 
-      ParallelFor(box, [&](int i, int j, int k) {
-        IntVect ijk = { AMREX_D_DECL(i, j, k) };
-        if (fillAll || bit::is_new(status(ijk))) {
-          if (ic_ && ic_->is_tophat()) {
-            const Real x =
-                Geom(iLev).CellCenter(i, ix_) - 0.5 * Geom(iLev).CellSize(ix_);
-            if (x > xL && x < xR) {
-              arrB(ijk, iz_) = 1;
+      host_fill_fab(
+          nodeB[iLev], mfi, box,
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrB) {
+            IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (fillAll || bit::is_new(status(ijk))) {
+              if (ic_ && ic_->is_tophat()) {
+                const Real x = Geom(iLev).CellCenter(i, ix_) -
+                               0.5 * Geom(iLev).CellSize(ix_);
+                if (x > xL && x < xR) {
+                  arrB(ijk, iz_) = 1;
+                }
+              } else {
+                arrB(ijk, ix_) = fi->get_bx(mfi, ijk, iLev);
+                arrB(ijk, iy_) = fi->get_by(mfi, ijk, iLev);
+                arrB(ijk, iz_) = fi->get_bz(mfi, ijk, iLev);
+              }
             }
-          } else {
-            arrB(ijk, ix_) = fi->get_bx(mfi, ijk, iLev);
-            arrB(ijk, iy_) = fi->get_by(mfi, ijk, iLev);
-            arrB(ijk, iz_) = fi->get_bz(mfi, ijk, iLev);
-          }
-        }
-      });
+          });
     }
   }
 
@@ -798,20 +816,18 @@ void Pic::fill_new_center_B(bool fillAll, const int iLevFill) {
       const auto& nodeArr = nodeB[iLev][mfi].array();
       const auto& status = cell_status(iLev)[mfi].array();
 
-      ParallelFor(
-          box, centerB[iLev].nComp(), [&](int i, int j, int k, int iVar) {
-            IntVect ijk = { AMREX_D_DECL(i, j, k) };
-
-            if (fillAll || bit::is_new(status(ijk))) {
-              centerArr(ijk, iVar) = 0;
-
-              Box subBox(ijk, ijk + 1);
-              ParallelFor(subBox, [&](int ii, int jj, int kk) {
-                const Real coef = (nDim == 2 ? 0.25 : 0.125);
-                centerArr(ijk, iVar) += coef * nodeArr(ii, jj, kk, iVar);
-              });
-            }
-          });
+      ParallelFor(box, centerB[iLev].nComp(),
+                  [=] AMREX_GPU_DEVICE(int i, int j, int k, int iVar) noexcept {
+                    if (fillAll || bit::is_new(status(i, j, k))) {
+                      Real sum = 0;
+                      const Real coef = (nDim == 2 ? 0.25 : 0.125);
+                      for (int kk = k; kk <= k + (nDim > 2 ? 1 : 0); ++kk)
+                        for (int jj = j; jj <= j + 1; ++jj)
+                          for (int ii = i; ii <= i + 1; ++ii)
+                            sum += coef * nodeArr(ii, jj, kk, iVar);
+                      centerArr(i, j, k, iVar) = sum;
+                    }
+                  });
     }
   }
   if (iLevFill > 0) {
@@ -2519,7 +2535,7 @@ void Pic::calc_mass_matrix_amr() {
 }
 
 //==========================================================
-void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
+void Pic::sum_moments(bool updateDt, bool seedHybridPrev, bool fullMoments) {
   std::string nameFunc = "Pic::sum_moments";
   if (is_grid_empty())
     return;
@@ -2530,11 +2546,14 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
   if (!has_particle_species())
     update_moment_fluid_charge();
 
+  const bool traceOnly = useHybridPIC && !fullMoments;
+  const int nActive = traceOnly ? 5 : nMoments;
+
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
-    Real energy =
-        momentFluid ? sum_moments_with_fluid(i)
-                    : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
+    Real energy = momentFluid ? sum_moments_with_fluid(i)
+                              : parts[i]->sum_moments(nodePlasma[i], nodeB,
+                                                      tc->get_dt(), traceOnly);
     plasmaEnergy[i] = energy;
     plasmaEnergy[iTot] += energy;
 
@@ -2545,7 +2564,8 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
     // becomes the density of the plasma that is really there.
     if (use_body()) {
       for (int iLev = 0; iLev < n_lev(); iLev++) {
-        rescale_body_surface_nodes(nodePlasma[i][iLev], cell_status(iLev),
+        MultiFab momAlias(nodePlasma[i][iLev], make_alias, 0, nActive);
+        rescale_body_surface_nodes(momAlias, cell_status(iLev),
                                    node_status(iLev), Geom(iLev).Domain(),
                                    nDim);
       }
@@ -2553,44 +2573,65 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
   }
 
   auto convert_and_sum_moments = [&]() {
+    const bool buildSepHybrid = useHybridPIC && useSeparateHybridMoments_;
     for (int iLev = 0; iLev < n_lev(); iLev++) {
       nodePlasma[nSpecies][iLev].setVal(0.0);
+      if (buildSepHybrid) {
+        nodeHybridMoments[iLev].setVal(0.0);
+      }
     }
 
     for (int i = 0; i < nSpecies; ++i) {
       if (has_particles(i))
-        parts[i]->convert_to_fluid_moments(nodePlasma[i]);
+        parts[i]->convert_to_fluid_moments(nodePlasma[i], traceOnly);
     }
 
     for (int i : kineticSpecies_) {
+      const Real qom = buildSepHybrid ? species_charge_to_mass(i) : 0.0;
       for (int iLev = 0; iLev < n_lev(); iLev++) {
-        // nodePlasma[nSpecies] holds the sum of all kinetic species.
-        // In semi-implicit full PIC, kineticSpecies_ excludes the (implicit
-        // fluid) electron.
+        // nodePlasma[nSpecies] holds the mass-weighted sum of all kinetic
+        // species. In semi-implicit full PIC, kineticSpecies_ excludes the
+        // (implicit fluid) electron.
         MultiFab::Add(nodePlasma[nSpecies][iLev], nodePlasma[i][iLev], 0, 0,
-                      nMoments, get_n_ghost());
+                      nActive, get_n_ghost());
+        if (buildSepHybrid && qom != 0.0) {
+          // nodeHybridMoments stores charge-weighted (rho_q, J_i) alongside
+          // total charged-ion mass density rho_m for hybrid Ohm's law & CFL.
+          MultiFab::Saxpy(nodeHybridMoments[iLev], qom, nodePlasma[i][iLev],
+                          iRho_, iRhoQ_, 4, get_n_ghost());
+          MultiFab::Add(nodeHybridMoments[iLev], nodePlasma[i][iLev], iRho_,
+                        iRhoM_, 1, get_n_ghost());
+        }
       }
     }
 
     for (int iLev = 0; iLev < n_lev(); iLev++) {
-      nodePlasma[nSpecies][iLev].FillBoundary(Geom(iLev).periodicity());
+      MultiFab momAlias(nodePlasma[nSpecies][iLev], make_alias, 0, nActive);
+      momAlias.FillBoundary(Geom(iLev).periodicity());
+      if (buildSepHybrid) {
+        nodeHybridMoments[iLev].FillBoundary(Geom(iLev).periodicity());
+      }
     }
 
     if (finestLevel() > 0) {
       for (int iLev = 1; iLev < n_lev(); iLev++) {
         fill_fine_lev_bny_from_coarse(
             nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-            nodePlasma[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-            Geom(iLev - 1), Geom(iLev), node_status(iLev),
-            node_bilinear_interp);
+            nActive, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
+            node_status(iLev), node_bilinear_interp);
 
         if (useHybridPIC) {
-          fill_fine_lev_bny_from_coarse(nodePlasmaPrev[nSpecies][iLev - 1],
-                                        nodePlasmaPrev[nSpecies][iLev], 0,
-                                        nodePlasmaPrev[nSpecies][iLev].nComp(),
-                                        refRatio(iLev - 1), Geom(iLev - 1),
-                                        Geom(iLev), node_status(iLev),
-                                        node_bilinear_interp);
+          if (buildSepHybrid) {
+            fill_fine_lev_bny_from_coarse(
+                nodeHybridMoments[iLev - 1], nodeHybridMoments[iLev], 0,
+                nHybridMomentsComps, refRatio(iLev - 1), Geom(iLev - 1),
+                Geom(iLev), node_status(iLev), node_bilinear_interp);
+          }
+          fill_fine_lev_bny_from_coarse(
+              nodeHybridMomentsPrev[iLev - 1], nodeHybridMomentsPrev[iLev], 0,
+              nodeHybridMomentsPrev[iLev].nComp(), refRatio(iLev - 1),
+              Geom(iLev - 1), Geom(iLev), node_status(iLev),
+              node_bilinear_interp);
         }
       }
     }
@@ -2599,6 +2640,7 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
   };
 
   convert_and_sum_moments();
+  hasFullMoments_ = !traceOnly;
 
   if (useHybridPIC) {
     if (updateDt) {
@@ -2774,7 +2816,8 @@ void Pic::calc_mach_number() {
       const Array4<const Real>& moments = momentsMF[mfi].array();
       const Array4<Real>& mach = mMach[iLev][mfi].array();
 
-      ParallelFor(box, [&](int i, int j, int k) {
+      const Real gamma0Loc = gamma0;
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         Real rho = moments(i, j, k, iRho_);
         if (rho <= 0) {
           mach(i, j, k) = 0;
@@ -2791,7 +2834,7 @@ void Pic::calc_mach_number() {
                  3.0;
         // The density is positive here, but the pressure can be zero up to
         // round-off errors of either sign, for example in a cold plasma.
-        Real vth = p > 0 ? sqrt(gamma0 * p / rho) : 0;
+        Real vth = p > 0 ? sqrt(gamma0Loc * p / rho) : 0;
 
         mach(i, j, k) = uBulk / max(vth, 1e-99);
       });
@@ -2824,7 +2867,7 @@ void Pic::calc_cost_per_cell(BalanceStrategy balanceStrategy, int cellWeight,
       const Array4<Real>& cost = grid.cell_cost()[iLev][mfi].array();
       const Array4<int const> status = cell_status(iLev)[mfi].array();
 
-      ParallelFor(box, [&](int i, int j, int k) {
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         if (bit::is_refined(status(i, j, k))) {
           cost(i, j, k) = 0;
         } else if (bit::is_domain_edge(status(i, j, k))) {
@@ -2989,10 +3032,10 @@ void Pic::update(bool doReportIn) {
       advance_particles_and_sources(0);
 
       // Deposit the fresh ion moments (J^{n+1/2}) AFTER the particle push. The
-      // previous deposit (J^{n-1/2}) is first saved into nodePlasmaPrev so the
-      // Ohm's law can time-interpolate between the two (hstep scheme).
+      // previous deposit (J^{n-1/2}) is first saved into nodeHybridMomentsPrev
+      // so Ohm's law can time-interpolate between the two (hstep scheme).
       save_current_moments_to_prev();
-      sum_moments(false);
+      sum_moments(false, false, false);
       smooth_moments();
       update_Pe_hybrid();
       update_B_hybrid();
@@ -3026,7 +3069,7 @@ void Pic::update(bool doReportIn) {
 
       // 4. Deposit trial moments & advance trial field to t^(n+1)
       save_current_moments_to_prev();
-      sum_moments(false);
+      sum_moments(false, false, false);
       smooth_moments();
       update_Pe_hybrid();
       update_B_hybrid();
@@ -3067,7 +3110,7 @@ void Pic::update(bool doReportIn) {
                          nPeComps_, get_n_ghost());
         }
       }
-      sum_moments(false);
+      sum_moments(false, false, false);
       smooth_moments();
       update_Pe_hybrid();
       update_B_hybrid();
@@ -3303,22 +3346,29 @@ void Pic::update_U0_E0() {
     return;
 
   auto fill_uBg_domain_bny = [&](int iLev) {
+    std::optional<HostStaging<FArrayBox> > fluidStage;
+    if (fi && fi->is_node_fluid_ready() && !fi->get_node_fluid(iLev).empty()) {
+      fluidStage.emplace(fi->get_node_fluid(iLev), false);
+    }
+    HostFabCache statusCache;
     for (MFIter mfi(uBg[iLev]); mfi.isValid(); ++mfi) {
-      const Array4<Real>& arrU = uBg[iLev][mfi].array();
-      const Array4<const int>& status = node_status(iLev)[mfi].array();
+      const Array4<const int> status =
+          statusCache.array(node_status(iLev), mfi);
 
       // Fill physical outer-domain boundary ghost nodes after coarse-fine
       // interpolation so shared boundary bits retain the domain BC value.
-      ParallelFor(mfi.fabbox(), [&](int i, int j, int k) {
-        IntVect ijk = { AMREX_D_DECL(i, j, k) };
-        if (bit::is_domain_boundary(status(ijk))) {
-          const int iFluid = 0;
-          for (int iDir = 0; iDir < nDim3; iDir++) {
-            arrU(i, j, k, iDir) =
-                get_node_fluid_u(mfi, ijk, iDir, iLev, iFluid);
-          }
-        }
-      });
+      host_fill_fab(
+          uBg[iLev], mfi, mfi.fabbox(),
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrU) {
+            IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (bit::is_domain_boundary(status(ijk))) {
+              const int iFluid = 0;
+              for (int iDir = 0; iDir < nDim3; iDir++) {
+                arrU(i, j, k, iDir) =
+                    get_node_fluid_u(mfi, ijk, iDir, iLev, iFluid);
+              }
+            }
+          });
     }
     uBg[iLev].FillBoundary(Geom(iLev).periodicity());
   };
@@ -3335,41 +3385,48 @@ void Pic::update_U0_E0() {
 
   auto fill_eBg_domain_bny = [&](int iLev) {
     const bool hasB0 = use_intrinsic_B() && !nodeB0[iLev].empty();
+    std::optional<HostStaging<FArrayBox> > fluidStage;
+    if (fi && fi->is_node_fluid_ready() && !fi->get_node_fluid(iLev).empty()) {
+      fluidStage.emplace(fi->get_node_fluid(iLev), false);
+    }
+    HostFabCache cache;
     for (MFIter mfi(eBg[iLev]); mfi.isValid(); ++mfi) {
-      const Array4<Real>& arrE = eBg[iLev][mfi].array();
-      const Array4<const Real>& arrU = uBg[iLev][mfi].array();
+      const Array4<const Real> arrU = cache.array(uBg[iLev], mfi);
       const Array4<const Real> arrB0 =
-          hasB0 ? nodeB0[iLev][mfi].const_array() : Array4<const Real>();
-      const Array4<const int>& status = node_status(iLev)[mfi].array();
+          hasB0 ? cache.array(nodeB0[iLev], mfi) : Array4<const Real>();
+      const Array4<const int> status = cache.array(node_status(iLev), mfi);
 
       // Match -uBg x (B1 + B0) at physical outer-domain ghost nodes.
-      ParallelFor(mfi.fabbox(), [&](int i, int j, int k) {
-        IntVect ijk = { AMREX_D_DECL(i, j, k) };
-        if (bit::is_domain_boundary(status(ijk))) {
-          Real ex = get_node_E(mfi, ijk, ix_, iLev);
-          Real ey = get_node_E(mfi, ijk, iy_, iLev);
-          Real ez = get_node_E(mfi, ijk, iz_, iLev);
-          if (hasB0) {
-            const Real b0x = arrB0(i, j, k, ix_);
-            const Real b0y = arrB0(i, j, k, iy_);
-            const Real b0z = arrB0(i, j, k, iz_);
-            const Real ux = arrU(i, j, k, ix_);
-            const Real uy = arrU(i, j, k, iy_);
-            const Real uz = arrU(i, j, k, iz_);
-            ex += -uy * b0z + uz * b0y;
-            ey += -uz * b0x + ux * b0z;
-            ez += -ux * b0y + uy * b0x;
-          }
-          arrE(i, j, k, ix_) = ex;
-          arrE(i, j, k, iy_) = ey;
-          arrE(i, j, k, iz_) = ez;
-        }
-      });
+      host_fill_fab(
+          eBg[iLev], mfi, mfi.fabbox(),
+          [&](MFIter&, int i, int j, int k, const Array4<Real>& arrE) {
+            IntVect ijk = { AMREX_D_DECL(i, j, k) };
+            if (bit::is_domain_boundary(status(ijk))) {
+              Real ex = get_node_E(mfi, ijk, ix_, iLev);
+              Real ey = get_node_E(mfi, ijk, iy_, iLev);
+              Real ez = get_node_E(mfi, ijk, iz_, iLev);
+              if (hasB0) {
+                const Real b0x = arrB0(i, j, k, ix_);
+                const Real b0y = arrB0(i, j, k, iy_);
+                const Real b0z = arrB0(i, j, k, iz_);
+                const Real ux = arrU(i, j, k, ix_);
+                const Real uy = arrU(i, j, k, iy_);
+                const Real uz = arrU(i, j, k, iz_);
+                ex += -uy * b0z + uz * b0y;
+                ey += -uz * b0x + ux * b0z;
+                ez += -ux * b0y + uy * b0x;
+              }
+              arrE(i, j, k, ix_) = ex;
+              arrE(i, j, k, iy_) = ey;
+              arrE(i, j, k, iz_) = ez;
+            }
+          });
     }
     eBg[iLev].FillBoundary(Geom(iLev).periodicity());
   };
 
-  auto restrict_covered = [&](Vector<MultiFab>& mf, auto&& fillDomainBny) {
+  auto restrict_covered = [&](Vector<MultiFab>& mf,
+                              const std::function<void(int)>& fillDomainBny) {
     for (int iLev = finestLevel(); iLev >= 1; --iLev) {
       mf[iLev].OverrideSync(Geom(iLev).periodicity());
       mf[iLev].FillBoundary(Geom(iLev).periodicity());
@@ -3427,14 +3484,15 @@ void Pic::update_U0_E0() {
           nodePlasma[nSpecies][iLev][mfi].array();
 
       // Fill in the physical nodes
-      ParallelFor(mfi.validbox(), [&](int i, int j, int k) {
-        const Real rho = arrMoments(i, j, k, iRho_);
-        if (rho > 0) {
-          const Real invRho = 1. / rho;
-          for (int iu = iUx_; iu <= iUz_; iu++)
-            arrU(i, j, k, iu - iUx_) = arrMoments(i, j, k, iu) * invRho;
-        }
-      });
+      ParallelFor(
+          mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const Real rho = arrMoments(i, j, k, iRho_);
+            if (rho > 0) {
+              const Real invRho = 1. / rho;
+              for (int iu = iUx_; iu <= iUz_; iu++)
+                arrU(i, j, k, iu - iUx_) = arrMoments(i, j, k, iu) * invRho;
+            }
+          });
     }
   }
 
@@ -3472,22 +3530,23 @@ void Pic::update_U0_E0() {
 
       // Fill in the physical nodes using total B = B1 + B0 to match
       // ParticlesMassMatrix co-moving frame transformation.
-      ParallelFor(mfi.validbox(), [&](int i, int j, int k) {
-        const Real bx =
-            arrB(i, j, k, ix_) + (hasB0 ? arrB0(i, j, k, ix_) : 0.0);
-        const Real by =
-            arrB(i, j, k, iy_) + (hasB0 ? arrB0(i, j, k, iy_) : 0.0);
-        const Real bz =
-            arrB(i, j, k, iz_) + (hasB0 ? arrB0(i, j, k, iz_) : 0.0);
+      ParallelFor(
+          mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            const Real bx =
+                arrB(i, j, k, ix_) + (hasB0 ? arrB0(i, j, k, ix_) : 0.0);
+            const Real by =
+                arrB(i, j, k, iy_) + (hasB0 ? arrB0(i, j, k, iy_) : 0.0);
+            const Real bz =
+                arrB(i, j, k, iz_) + (hasB0 ? arrB0(i, j, k, iz_) : 0.0);
 
-        const Real& ux = arrU(i, j, k, ix_);
-        const Real& uy = arrU(i, j, k, iy_);
-        const Real& uz = arrU(i, j, k, iz_);
+            const Real& ux = arrU(i, j, k, ix_);
+            const Real& uy = arrU(i, j, k, iy_);
+            const Real& uz = arrU(i, j, k, iz_);
 
-        arrE(i, j, k, ix_) = -uy * bz + uz * by;
-        arrE(i, j, k, iy_) = -uz * bx + ux * bz;
-        arrE(i, j, k, iz_) = -ux * by + uy * bx;
-      });
+            arrE(i, j, k, ix_) = -uy * bz + uz * by;
+            arrE(i, j, k, iy_) = -uz * bx + ux * bz;
+            arrE(i, j, k, iz_) = -ux * by + uy * bx;
+          });
     }
   }
 
@@ -3747,30 +3806,18 @@ void Pic::fill_regional_resistivity_field(int iLev) {
 
     for (MFIter mfi(nodeEtaRegional[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.growntilebox();
-      const Array4<Real>& arr = nodeEtaRegional[iLev][mfi].array();
-      const auto lo = box.smallEnd();
-      const auto hi = box.bigEnd();
-
+      host_fill_fab(nodeEtaRegional[iLev], mfi, box,
+                    [&](MFIter&, int i, int j, int k, const Array4<Real>& arr) {
+                      Real xyz[nDim];
+                      xyz[0] = probLo[0] + i * dx[0];
+                      xyz[1] = probLo[1] + j * dx[1];
 #if (AMREX_SPACEDIM > 2)
-      for (int k = lo[2]; k <= hi[2]; ++k) {
-#else
-      int k = 0;
-      {
+                      xyz[2] = probLo[2] + k * dx[2];
 #endif
-        for (int j = lo[1]; j <= hi[1]; ++j) {
-          for (int i = lo[0]; i <= hi[0]; ++i) {
-            Real xyz[nDim];
-            xyz[0] = probLo[0] + i * dx[0];
-            xyz[1] = probLo[1] + j * dx[1];
-#if (AMREX_SPACEDIM > 2)
-            xyz[2] = probLo[2] + k * dx[2];
-#endif
-            if (reg.is_inside(xyz)) {
-              arr(i, j, k) = amrex::max(arr(i, j, k), cfg.etaCode);
-            }
-          }
-        }
-      }
+                      if (reg.is_inside(xyz)) {
+                        arr(i, j, k) = amrex::max(arr(i, j, k), cfg.etaCode);
+                      }
+                    });
     }
   }
   nodeEtaRegional[iLev].FillBoundary(Geom(iLev).periodicity());
@@ -3795,30 +3842,18 @@ void Pic::fill_regional_hyper_field(int iLev) {
 
     for (MFIter mfi(nodeEtaHyperRegional[iLev]); mfi.isValid(); ++mfi) {
       const Box& box = mfi.growntilebox();
-      const Array4<Real>& arr = nodeEtaHyperRegional[iLev][mfi].array();
-      const auto lo = box.smallEnd();
-      const auto hi = box.bigEnd();
-
+      host_fill_fab(nodeEtaHyperRegional[iLev], mfi, box,
+                    [&](MFIter&, int i, int j, int k, const Array4<Real>& arr) {
+                      Real xyz[nDim];
+                      xyz[0] = probLo[0] + i * dx[0];
+                      xyz[1] = probLo[1] + j * dx[1];
 #if (AMREX_SPACEDIM > 2)
-      for (int k = lo[2]; k <= hi[2]; ++k) {
-#else
-      int k = 0;
-      {
+                      xyz[2] = probLo[2] + k * dx[2];
 #endif
-        for (int j = lo[1]; j <= hi[1]; ++j) {
-          for (int i = lo[0]; i <= hi[0]; ++i) {
-            Real xyz[nDim];
-            xyz[0] = probLo[0] + i * dx[0];
-            xyz[1] = probLo[1] + j * dx[1];
-#if (AMREX_SPACEDIM > 2)
-            xyz[2] = probLo[2] + k * dx[2];
-#endif
-            if (reg.is_inside(xyz)) {
-              arr(i, j, k) = amrex::max(arr(i, j, k), etaVal);
-            }
-          }
-        }
-      }
+                      if (reg.is_inside(xyz)) {
+                        arr(i, j, k) = amrex::max(arr(i, j, k), etaVal);
+                      }
+                    });
     }
   }
   nodeEtaHyperRegional[iLev].FillBoundary(Geom(iLev).periodicity());

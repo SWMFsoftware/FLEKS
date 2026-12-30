@@ -144,7 +144,7 @@ if [ "$BACKEND" = "cuda" ]; then
     fi
 
     CONF_EXTRA+=(--with-omp no --with-cuda yes --cuda-arch "$ARCH_LIST")
-    MAKE_EXTRA+=(USE_CUDA_FAST_MATH=FALSE NVCC_CCBIN=mpicxx)
+    MAKE_EXTRA+=(USE_CUDA_FAST_MATH=FALSE)
     echo "--- Building CUDA AMReX (${DIM}D, sm_${ARCH_RAW}) in $AMREX_DIR/$TARGET_DIR ---"
 elif [ "$BACKEND" = "omp" ]; then
     CONF_EXTRA+=(--with-omp yes --with-cuda no)
