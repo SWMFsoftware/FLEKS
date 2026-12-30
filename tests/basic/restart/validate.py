@@ -217,7 +217,7 @@ def _check_restart_out(restart_out_dir, test_name):
 
     mf_prefixes = ["FLEKS1_nodeE", "FLEKS1_nodeB", "FLEKS1_centerB"]
     if test_name and "hybrid" in test_name.lower():
-        mf_prefixes.extend(["FLEKS1_nodePlasmaPrev", "FLEKS1_centerPeState"])
+        mf_prefixes.extend(["FLEKS1_nodeHybridMomentsPrev", "FLEKS1_centerPeState"])
 
     for prefix in mf_prefixes:
         matches = glob.glob(os.path.join(restart_out_dir, f"{prefix}*_H"))

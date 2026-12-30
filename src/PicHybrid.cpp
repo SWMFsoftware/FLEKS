@@ -217,13 +217,15 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
 
   // Moment time-interpolation weights:
   // - Charge density rho_q is deposited from particle positions x^{n+1} at
-  //   integer time t^{n+1} (in nodePlasma) and x^n at t^n (in nodePlasmaPrev),
-  //   so rho_q(hstep) = (1 - hstep)*rho_q^n + hstep*rho_q^{n+1} for both
-  //   single-pass and predictor-corrector modes (strictly convex for hstep in
-  //   [0, 1], preventing negative density extrapolation).
-  // - In single-pass mode (!usePredictorCorrector), ion momentum m = rho_q u_i
+  //   integer time t^{n+1} (in nodeHybridMoments) and x^n at t^n (in
+  //   nodeHybridMomentsPrev), so rho_q(hstep) = (1 - hstep)*rho_q^n +
+  //   hstep*rho_q^{n+1} for both single-pass and predictor-corrector modes
+  //   (strictly convex for hstep in [0, 1], preventing negative density
+  //   extrapolation).
+  // - In single-pass mode (!usePredictorCorrector), ion current J_i = rho_q u_i
   //   is deposited from velocities v^{n+1/2} at t^{n+1/2} (hstep = 0.5) in
-  //   nodePlasma and v^{n-1/2} at t^n - 0.5*dtPrev in nodePlasmaPrev (or v^0
+  //   nodeHybridMoments and v^{n-1/2} at t^n - 0.5*dtPrev in
+  //   nodeHybridMomentsPrev (or v^0
   //   at t^0 on the first step). The normalized step separation is dhM =
   //   dtVel / dt, giving m(hstep) = ((0.5 - hstep)/dhM)*m^{prev} +
   //   (1 - (0.5 - hstep)/dhM)*m^{n+1/2}. Faraday sub-steps pass hstep = 0.5
@@ -268,9 +270,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
     const auto arrBavgAll = centerBtimeAvg.const_arrays();
     const auto arrBAll =
         inlineB ? Eout.const_arrays() : nodeBstage[iLev].const_arrays();
-    const auto momentsAll = nodePlasma[nSpecies][iLev].const_arrays();
+    const auto momentsAll = nodeHybridMoments[iLev].const_arrays();
     const auto momentsPrevAll =
-        usePrevMoments ? nodePlasmaPrev[nSpecies][iLev].const_arrays()
+        usePrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
                        : momentsAll;
     const auto arrJAll =
         (needJ && !inlineJ) ? nodeJ[iLev].const_arrays() : Eout.const_arrays();
@@ -356,8 +358,8 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       const auto arrEambi = arrEambiAll[nb];
       const auto arrEtaReg = arrEtaRegAll[nb];
 
-      const Real rhoCur = moments(i, j, k, iRho_);
-      const Real rhoPrev = usePrevMoments ? momentsPrev(i, j, k, iRho_) : 0.0;
+      const Real rhoCur = moments(i, j, k, iRhoQ_);
+      const Real rhoPrev = usePrevMoments ? momentsPrev(i, j, k, iRhoQ_) : 0.0;
       Real rho = wCurRho * rhoCur;
       if (usePrevMoments) {
         rho += wPrevRho * rhoPrev;
@@ -367,13 +369,13 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           (rho > 0.0) ? (1.0 / amrex::max(rho, rhoMinOhmLocal)) : 0.0;
 
       if (usePCLocal) {
-        Real mx = wCurM * moments(i, j, k, iMx_);
-        Real my = wCurM * moments(i, j, k, iMy_);
-        Real mz = wCurM * moments(i, j, k, iMz_);
+        Real mx = wCurM * moments(i, j, k, iJix_);
+        Real my = wCurM * moments(i, j, k, iJiy_);
+        Real mz = wCurM * moments(i, j, k, iJiz_);
         if (usePrevMoments) {
-          mx += wPrevM * momentsPrev(i, j, k, iMx_);
-          my += wPrevM * momentsPrev(i, j, k, iMy_);
-          mz += wPrevM * momentsPrev(i, j, k, iMz_);
+          mx += wPrevM * momentsPrev(i, j, k, iJix_);
+          my += wPrevM * momentsPrev(i, j, k, iJiy_);
+          mz += wPrevM * momentsPrev(i, j, k, iJiz_);
         }
         if (rho > 0.0) {
           ui = mx * invRhoEff;
@@ -384,9 +386,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
         Real uiCur = 0.0, viCur = 0.0, wiCur = 0.0;
         if (rhoCur > 0.0) {
           const Real invRhoCur = 1.0 / amrex::max(rhoCur, rhoMinOhmLocal);
-          uiCur = moments(i, j, k, iMx_) * invRhoCur;
-          viCur = moments(i, j, k, iMy_) * invRhoCur;
-          wiCur = moments(i, j, k, iMz_) * invRhoCur;
+          uiCur = moments(i, j, k, iJix_) * invRhoCur;
+          viCur = moments(i, j, k, iJiy_) * invRhoCur;
+          wiCur = moments(i, j, k, iJiz_) * invRhoCur;
         }
         ui = uiCur;
         vi = viCur;
@@ -395,9 +397,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           Real uiPrev = 0.0, viPrev = 0.0, wiPrev = 0.0;
           if (rhoPrev > 0.0) {
             const Real invRhoPrev = 1.0 / amrex::max(rhoPrev, rhoMinOhmLocal);
-            uiPrev = momentsPrev(i, j, k, iMx_) * invRhoPrev;
-            viPrev = momentsPrev(i, j, k, iMy_) * invRhoPrev;
-            wiPrev = momentsPrev(i, j, k, iMz_) * invRhoPrev;
+            uiPrev = momentsPrev(i, j, k, iJix_) * invRhoPrev;
+            viPrev = momentsPrev(i, j, k, iJiy_) * invRhoPrev;
+            wiPrev = momentsPrev(i, j, k, iJiz_) * invRhoPrev;
           }
           ui = wCurM * uiCur + wPrevM * uiPrev;
           vi = wCurM * viCur + wPrevM * viPrev;
@@ -515,7 +517,18 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
         if (fixedSpeedUp <= 0) {
           const Real b2 = bx * bx + by * by + bz * bz;
           bAbs = std::sqrt(b2);
-          cFast = std::sqrt(b2 * invRhoEff * invFourPI + cs2Up);
+          Real rhoM = wCurRho * moments(i, j, k, iRhoM_);
+          if (usePrevMoments) {
+            rhoM += wPrevRho * momentsPrev(i, j, k, iRhoM_);
+          }
+          const Real invRhoMEff =
+              (rhoM > 0.0) ? (1.0 / amrex::max(rhoM, rhoMinOhmLocal))
+                           : invRhoEff;
+          const Real rhoQOverRhoM =
+              (rhoM > 0.0 && rhoM != rho)
+                  ? (amrex::max(rho, rhoMinOhmLocal) * invRhoMEff)
+                  : Real(1.0);
+          cFast = std::sqrt(b2 * invRhoMEff * invFourPI + cs2Up * rhoQOverRhoM);
           if (useHall) {
             ue[ix_] -= jx * invRhoEff;
             ue[iy_] -= jy * invRhoEff;
@@ -609,9 +622,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       const Array4<Real>& arrE = Eout[mfi].array();
       const Array4<Real const>& arrB = nodeBstage[iLev][mfi].array();
       const Array4<Real const>& moments =
-          nodePlasma[nSpecies][iLev][mfi].array();
+          nodeHybridMoments[iLev][mfi].const_array();
       const Array4<Real const> momentsPrev =
-          usePrevMoments ? nodePlasmaPrev[nSpecies][iLev][mfi].array()
+          usePrevMoments ? nodeHybridMomentsPrev[iLev][mfi].const_array()
                          : Array4<Real const>();
       const Array4<Real const> arrJ =
           needJ ? nodeJ[iLev][mfi].array() : Array4<Real const>();
@@ -701,8 +714,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
       const Real electronTempLocal = electronTemperature;
       const bool useHallTermLocal = useHallTerm;
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-        const Real rhoCur = moments(i, j, k, iRho_);
-        const Real rhoPrev = usePrevMoments ? momentsPrev(i, j, k, iRho_) : 0.0;
+        const Real rhoCur = moments(i, j, k, iRhoQ_);
+        const Real rhoPrev =
+            usePrevMoments ? momentsPrev(i, j, k, iRhoQ_) : 0.0;
         Real rho = wCurRho * rhoCur;
         if (usePrevMoments) {
           rho += wPrevRho * rhoPrev;
@@ -712,13 +726,13 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
             (rho > 0.0) ? (1.0 / amrex::max(rho, rhoMinOhmLocal)) : 0.0;
 
         if (usePCLocal) {
-          Real mx = wCurM * moments(i, j, k, iMx_);
-          Real my = wCurM * moments(i, j, k, iMy_);
-          Real mz = wCurM * moments(i, j, k, iMz_);
+          Real mx = wCurM * moments(i, j, k, iJix_);
+          Real my = wCurM * moments(i, j, k, iJiy_);
+          Real mz = wCurM * moments(i, j, k, iJiz_);
           if (usePrevMoments) {
-            mx += wPrevM * momentsPrev(i, j, k, iMx_);
-            my += wPrevM * momentsPrev(i, j, k, iMy_);
-            mz += wPrevM * momentsPrev(i, j, k, iMz_);
+            mx += wPrevM * momentsPrev(i, j, k, iJix_);
+            my += wPrevM * momentsPrev(i, j, k, iJiy_);
+            mz += wPrevM * momentsPrev(i, j, k, iJiz_);
           }
           if (rho > 0.0) {
             ui = mx * invRhoEff;
@@ -727,20 +741,21 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           }
         } else {
           // Single-pass hybrid leapfrog:
-          // moments(iMx_) carries momentum deposited at post-drift positions
-          // x^{n+1} with half-step velocities v^{n+1/2}, i.e. rho_cur *
-          // u^{n+1/2}. momentsPrev(iMx_) carries rho_prev * u^{n-1/2} at
-          // positions x^n. Directly interpolating raw momentum and dividing by
-          // time-interpolated density gives u_i = U * rho_next / ((rho_prev +
-          // rho_next)/2) != U for nonuniform density advecting at uniform U,
-          // introducing an O(dt) error. Instead, reconstruct ion fluid velocity
-          // u_i at target time hstep:
+          // moments(iJix_) carries ion current deposited at post-drift
+          // positions x^{n+1} with half-step velocities v^{n+1/2}, i.e.
+          // rho_q_cur * u^{n+1/2}. momentsPrev(iJix_) carries rho_q_prev *
+          // u^{n-1/2} at positions x^n. Directly interpolating raw current and
+          // dividing by time-interpolated charge density gives u_i = U *
+          // rho_next / ((rho_prev + rho_next)/2) != U for nonuniform density
+          // advecting at uniform U, introducing an O(dt) error. Instead,
+          // reconstruct charge-averaged ion fluid velocity u_i at target time
+          // hstep:
           Real uiCur = 0.0, viCur = 0.0, wiCur = 0.0;
           if (rhoCur > 0.0) {
             const Real invRhoCur = 1.0 / amrex::max(rhoCur, rhoMinOhmLocal);
-            uiCur = moments(i, j, k, iMx_) * invRhoCur;
-            viCur = moments(i, j, k, iMy_) * invRhoCur;
-            wiCur = moments(i, j, k, iMz_) * invRhoCur;
+            uiCur = moments(i, j, k, iJix_) * invRhoCur;
+            viCur = moments(i, j, k, iJiy_) * invRhoCur;
+            wiCur = moments(i, j, k, iJiz_) * invRhoCur;
           }
           ui = uiCur;
           vi = viCur;
@@ -749,9 +764,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
             Real uiPrev = 0.0, viPrev = 0.0, wiPrev = 0.0;
             if (rhoPrev > 0.0) {
               const Real invRhoPrev = 1.0 / amrex::max(rhoPrev, rhoMinOhmLocal);
-              uiPrev = momentsPrev(i, j, k, iMx_) * invRhoPrev;
-              viPrev = momentsPrev(i, j, k, iMy_) * invRhoPrev;
-              wiPrev = momentsPrev(i, j, k, iMz_) * invRhoPrev;
+              uiPrev = momentsPrev(i, j, k, iJix_) * invRhoPrev;
+              viPrev = momentsPrev(i, j, k, iJiy_) * invRhoPrev;
+              wiPrev = momentsPrev(i, j, k, iJiz_) * invRhoPrev;
             }
             ui = wCurM * uiCur + wPrevM * uiPrev;
             vi = wCurM * viCur + wPrevM * viPrev;
@@ -815,7 +830,19 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           if (fixedSpeedUp <= 0) {
             const Real b2 = bx * bx + by * by + bz * bz;
             bAbs = std::sqrt(b2);
-            cFast = std::sqrt(b2 * invRhoEff * invFourPI + cs2Up);
+            Real rhoM = wCurRho * moments(i, j, k, iRhoM_);
+            if (usePrevMoments) {
+              rhoM += wPrevRho * momentsPrev(i, j, k, iRhoM_);
+            }
+            const Real invRhoMEff =
+                (rhoM > 0.0) ? (1.0 / amrex::max(rhoM, rhoMinOhmLocal))
+                             : invRhoEff;
+            const Real rhoQOverRhoM =
+                (rhoM > 0.0 && rhoM != rho)
+                    ? (amrex::max(rho, rhoMinOhmLocal) * invRhoMEff)
+                    : Real(1.0);
+            cFast =
+                std::sqrt(b2 * invRhoMEff * invFourPI + cs2Up * rhoQOverRhoM);
             if (useHall) {
               ue[ix_] -= jx * invRhoEff;
               ue[iy_] -= jy * invRhoEff;
@@ -1113,16 +1140,17 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
                         Geom(iLev).InvCellSize());
   }
 
-  // Scale in-place: E_ambi = -grad(Pe) / max(rho, rhoMinOhm)
+  // Scale in-place: E_ambi = -grad(Pe) / max(rho_q, rhoMinOhm)
   for (MFIter mfi(nodeEambi[iLev], stream_ordered_mfi()); mfi.isValid();
        ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrEambi = nodeEambi[iLev][mfi].array();
-    const Array4<Real const>& moments = nodePlasma[nSpecies][iLev][mfi].array();
+    const Array4<Real const>& moments =
+        nodeHybridMoments[iLev][mfi].const_array();
 
     const Real rhoMinOhmLocal = rhoMinOhm;
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-      const Real rho = moments(i, j, k, iRho_);
+      const Real rho = moments(i, j, k, iRhoQ_);
       if (rho > 0) {
         const Real invRhoEff = -1.0 / amrex::max(rho, rhoMinOhmLocal);
         arrEambi(i, j, k, ix_) *= invRhoEff;
@@ -1221,98 +1249,107 @@ void Pic::smooth_moments() {
 
   const int nActive = (useHybridPIC && !hasFullMoments_) ? 5 : nMoments;
 
-  // Smooth the total plasma moments on the node grid.
-  for (int iLev = 0; iLev < n_lev(); ++iLev) {
-    MultiFab moments(nodePlasma[nSpecies][iLev], make_alias, 0, nActive);
-    moments.FillBoundary(Geom(iLev).periodicity());
-    if (iLev > 0) {
-      fill_fine_lev_bny_from_coarse(
-          nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-          nActive, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
-          node_status(iLev), node_bilinear_interp);
-    }
-    for (int icount = 0; icount < nSmooth; ++icount) {
-      smooth_multifab(moments, iLev, 1, coefSmooth);
+  // Smooth the total mass moments and (in hybrid mode) the charge/current
+  // moments on the node grid.
+  auto smooth_moment_mf = [&](Vector<MultiFab>& mfVec, int nComp) {
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      MultiFab moments(mfVec[iLev], make_alias, 0, nComp);
+      moments.FillBoundary(Geom(iLev).periodicity());
       if (iLev > 0) {
-        fill_fine_lev_bny_from_coarse(
-            nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-            nActive, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
-            node_status(iLev), node_bilinear_interp);
+        fill_fine_lev_bny_from_coarse(mfVec[iLev - 1], mfVec[iLev], 0, nComp,
+                                      refRatio(iLev - 1), Geom(iLev - 1),
+                                      Geom(iLev), node_status(iLev),
+                                      node_bilinear_interp);
       }
-    }
-    moments.FillBoundary(Geom(iLev).periodicity());
+      for (int icount = 0; icount < nSmooth; ++icount) {
+        smooth_multifab(moments, iLev, 1, coefSmooth);
+        if (iLev > 0) {
+          fill_fine_lev_bny_from_coarse(mfVec[iLev - 1], mfVec[iLev], 0, nComp,
+                                        refRatio(iLev - 1), Geom(iLev - 1),
+                                        Geom(iLev), node_status(iLev),
+                                        node_bilinear_interp);
+        }
+      }
+      moments.FillBoundary(Geom(iLev).periodicity());
 
-    if (!Geom(iLev).isAllPeriodic()) {
-      const BoundaryBounds bnd(Geom(iLev), moments.boxArray().ixType(),
-                               &bcField);
-      for (MFIter mfi(moments, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
-        const Box& bxValid = mfi.validbox();
-        Array4<Real> const& arr = moments[mfi].array();
-        const Dim3 vLo = bxValid.smallEnd().dim3();
-        const Dim3 vHi = bxValid.bigEnd().dim3();
-        parallel_for_omp(bxValid, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-          const int ijk[3] = { i, j, k };
-          const int vLoArr[3] = { vLo.x, vLo.y, vLo.z };
-          const int vHiArr[3] = { vHi.x, vHi.y, vHi.z };
-          for (int d = 0; d < nDim; ++d) {
-            if (!bnd.isNode[d])
-              continue;
-            const bool onLoWall = (bnd.bcLo[d] == FieldBC::conducting) &&
-                                  (ijk[d] == bnd.loBnd[d]);
-            const bool onHiWall = (bnd.bcHi[d] == FieldBC::conducting) &&
-                                  (ijk[d] == bnd.hiBnd[d]);
-            if (onLoWall || onHiWall) {
-              bool inValid = true;
-              for (int od = 0; od < nDim; ++od) {
-                if (od != d && (ijk[od] < vLoArr[od] || ijk[od] > vHiArr[od])) {
-                  inValid = false;
-                  break;
+      if (!Geom(iLev).isAllPeriodic()) {
+        const BoundaryBounds bnd(Geom(iLev), moments.boxArray().ixType(),
+                                 &bcField);
+        for (MFIter mfi(moments, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+          const Box& bxValid = mfi.validbox();
+          Array4<Real> const& arr = moments[mfi].array();
+          const Dim3 vLo = bxValid.smallEnd().dim3();
+          const Dim3 vHi = bxValid.bigEnd().dim3();
+          parallel_for_omp(bxValid, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+            const int ijk[3] = { i, j, k };
+            const int vLoArr[3] = { vLo.x, vLo.y, vLo.z };
+            const int vHiArr[3] = { vHi.x, vHi.y, vHi.z };
+            for (int d = 0; d < nDim; ++d) {
+              if (!bnd.isNode[d])
+                continue;
+              const bool onLoWall = (bnd.bcLo[d] == FieldBC::conducting) &&
+                                    (ijk[d] == bnd.loBnd[d]);
+              const bool onHiWall = (bnd.bcHi[d] == FieldBC::conducting) &&
+                                    (ijk[d] == bnd.hiBnd[d]);
+              if (onLoWall || onHiWall) {
+                bool inValid = true;
+                for (int od = 0; od < nDim; ++od) {
+                  if (od != d &&
+                      (ijk[od] < vLoArr[od] || ijk[od] > vHiArr[od])) {
+                    inValid = false;
+                    break;
+                  }
                 }
-              }
-              if (inValid) {
-                if (d == 0) {
-                  arr(i, j, k, iMx_) = 0.0;
-                  if (nActive > iPxz_) {
-                    arr(i, j, k, iPxy_) = 0.0;
-                    arr(i, j, k, iPxz_) = 0.0;
-                  }
-                } else if (d == 1) {
-                  arr(i, j, k, iMy_) = 0.0;
-                  if (nActive > iPyz_) {
-                    arr(i, j, k, iPxy_) = 0.0;
-                    arr(i, j, k, iPyz_) = 0.0;
-                  }
-                } else if (d == 2) {
-                  arr(i, j, k, iMz_) = 0.0;
-                  if (nActive > iPyz_) {
-                    arr(i, j, k, iPxz_) = 0.0;
-                    arr(i, j, k, iPyz_) = 0.0;
+                if (inValid) {
+                  if (d == 0) {
+                    arr(i, j, k, iMx_) = 0.0;
+                    if (nComp > iPxz_) {
+                      arr(i, j, k, iPxy_) = 0.0;
+                      arr(i, j, k, iPxz_) = 0.0;
+                    }
+                  } else if (d == 1) {
+                    arr(i, j, k, iMy_) = 0.0;
+                    if (nComp > iPyz_) {
+                      arr(i, j, k, iPxy_) = 0.0;
+                      arr(i, j, k, iPyz_) = 0.0;
+                    }
+                  } else if (d == 2) {
+                    arr(i, j, k, iMz_) = 0.0;
+                    if (nComp > iPyz_) {
+                      arr(i, j, k, iPxz_) = 0.0;
+                      arr(i, j, k, iPyz_) = 0.0;
+                    }
                   }
                 }
               }
             }
-          }
-        });
+          });
+        }
+      }
+
+      if (use_body()) {
+        mask_body(moments, node_status(iLev));
       }
     }
 
-    if (use_body()) {
-      mask_body(moments, node_status(iLev));
+    if (finestLevel() > 0) {
+      for (int iLev = 1; iLev < n_lev(); ++iLev) {
+        fill_fine_lev_bny_from_coarse(mfVec[iLev - 1], mfVec[iLev], 0, nComp,
+                                      refRatio(iLev - 1), Geom(iLev - 1),
+                                      Geom(iLev), node_status(iLev),
+                                      node_bilinear_interp);
+      }
     }
-  }
+  };
 
-  if (finestLevel() > 0) {
-    for (int iLev = 1; iLev < n_lev(); ++iLev) {
-      fill_fine_lev_bny_from_coarse(
-          nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-          nActive, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
-          node_status(iLev), node_bilinear_interp);
-    }
+  smooth_moment_mf(nodePlasma[nSpecies], nActive);
+  if (useHybridPIC) {
+    smooth_moment_mf(nodeHybridMoments, nHybridMomentsComps);
   }
 }
 
 //==========================================================
-// Copy the current summed moment deposit into nodePlasmaPrev (J^{n-1/2})
+// Copy the current hybrid moment deposit into nodeHybridMomentsPrev (J^{n-1/2})
 // before a fresh deposit (J^{n+1/2}), so assemble_ohm_E can time-interpolate
 // the two at the magnetic sub-step fraction hstep.
 void Pic::save_current_moments_to_prev() {
@@ -1320,23 +1357,22 @@ void Pic::save_current_moments_to_prev() {
   timing_func(nameFunc);
 
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
-    MultiFab::Copy(nodePlasmaPrev[nSpecies][iLev], nodePlasma[nSpecies][iLev],
-                   0, 0, nHybridMomentsComps,
-                   nodePlasma[nSpecies][iLev].nGrow());
-    nodePlasmaPrev[nSpecies][iLev].FillBoundary(Geom(iLev).periodicity());
+    MultiFab::Copy(nodeHybridMomentsPrev[iLev], nodeHybridMoments[iLev], 0, 0,
+                   nHybridMomentsComps, nodeHybridMoments[iLev].nGrow());
+    nodeHybridMomentsPrev[iLev].FillBoundary(Geom(iLev).periodicity());
   }
   for (int iLev = 1; iLev < n_lev(); ++iLev) {
     fill_fine_lev_bny_from_coarse(
-        nodePlasmaPrev[nSpecies][iLev - 1], nodePlasmaPrev[nSpecies][iLev], 0,
-        nodePlasmaPrev[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-        Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+        nodeHybridMomentsPrev[iLev - 1], nodeHybridMomentsPrev[iLev], 0,
+        nHybridMomentsComps, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
+        node_status(iLev), node_bilinear_interp);
   }
 }
 
 //==========================================================
-// Seed nodePlasmaPrev on the first hybrid step, where there is no previous
-// deposit: initialise it from the current deposit so the time interpolation
-// degrades to a plain average for that single step.
+// Seed nodeHybridMomentsPrev on the first hybrid step, where there is no
+// previous deposit: initialise it from the current deposit so the time
+// interpolation degrades to a plain average for that single step.
 void Pic::seed_first_hybrid_step() {
   std::string nameFunc = "Pic::seed_first_hybrid_step";
   timing_func(nameFunc);
@@ -1617,15 +1653,15 @@ void Pic::eval_le2009_cell_pressures(int iLev, const MFIter& mfi, IntVect ijk,
   const int k = (nDim > 2) ? ijk[iz_] : 0;
   const int kMax = (nDim > 2 && !is_fake_2d()) ? 1 : 0;
   const Real invN = (kMax > 0) ? 0.125 : 0.25;
-  for (int s = 0; s < nSpecies; ++s) {
+  for (int s : kineticSpecies_) {
     if (s >= static_cast<int>(nodePlasma.size()) ||
         iLev >= static_cast<int>(nodePlasma[s].size()) ||
         nodePlasma[s][iLev].empty()) {
       continue;
     }
-    const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
-                               ? (fi->get_QoQi(s) / fi->get_MoMi(s))
-                               : 1.0;
+    const Real qomFactor = species_charge_to_mass(s);
+    if (qomFactor == 0.0)
+      continue;
     const auto mom = cache ? cache->array(nodePlasma[s][iLev], mfi)
                            : nodePlasma[s][iLev][mfi].const_array();
     Real rhoSum = 0.0;
@@ -1746,16 +1782,40 @@ void Pic::refresh_new_electron_pressure() {
 }
 
 //==========================================================
+Real Pic::species_charge_to_mass(int s) const {
+  if (fi && s >= 0 && s < fi->get_nS() && fi->get_MoMi(s) > 0.0) {
+    return fi->get_QoQi(s) / fi->get_MoMi(s);
+  }
+  if (s >= 0 && s < static_cast<int>(parts.size()) && parts[s] &&
+      parts[s]->get_mass() > 0.0) {
+    return parts[s]->get_charge() / parts[s]->get_mass();
+  }
+  return 1.0;
+}
+
+//==========================================================
+Real Pic::max_ion_charge_to_mass() const {
+  Real maxQom = 0.0;
+  for (int s : kineticSpecies_) {
+    const Real qom = species_charge_to_mass(s);
+    if (qom > maxQom) {
+      maxQom = qom;
+    }
+  }
+  return (maxQom > 0.0) ? maxQom : 1.0;
+}
+
+//==========================================================
 // Nodal ion density -> cell-centered n_e, into (nodalRho, cellRho).
 // useGrownTile also covers the coarse-fine interface nodes, which
 // compute_ambipolar_E() needs; the evolved-Pe path only reads valid nodes back.
 void Pic::compute_electron_density(int iLev, MultiFab& nodalRho,
                                    MultiFab& cellRho, const bool useGrownTile) {
   nodalRho.setVal(0.0);
-  for (int s = 0; s < nSpecies; ++s) {
-    const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
-                               ? (fi->get_QoQi(s) / fi->get_MoMi(s))
-                               : 1.0;
+  for (int s : kineticSpecies_) {
+    const Real qomFactor = species_charge_to_mass(s);
+    if (qomFactor == 0.0)
+      continue;
     for (MFIter mfi(nodalRho, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
       const Box& box = useGrownTile ? mfi.growntilebox() : mfi.validbox();
       const Array4<Real>& arrRho = nodalRho[mfi].array();
@@ -2026,9 +2086,9 @@ void Pic::electron_velocity_at_nodes(int iLev) {
   nodePeRho[iLev].setVal(0.0);
   nodePeVec[iLev].setVal(0.0);
   for (int s : kineticSpecies_) {
-    const Real qomFactor = (fi && s < fi->get_nS() && fi->get_MoMi(s) > 0.0)
-                               ? (fi->get_QoQi(s) / fi->get_MoMi(s))
-                               : 1.0;
+    const Real qomFactor = species_charge_to_mass(s);
+    if (qomFactor == 0.0)
+      continue;
     for (MFIter mfi(nodePeRho[iLev], stream_ordered_mfi()); mfi.isValid();
          ++mfi) {
       const Box& box = mfi.validbox();
@@ -4098,7 +4158,8 @@ void Pic::update_B_hybrid() {
       // rho <= 0 (vacuum, particle-free tests, or inside #BODY), interpolates
       // cell-centered B to nodeBstage using the full 8-cell stencil (plus BC
       // and conducting-body projection), and evaluates Hall/upwind speeds from
-      // stage-interpolated densities between nodePlasmaPrev and nodePlasma.
+      // stage-interpolated densities between nodeHybridMomentsPrev and
+      // nodeHybridMoments.
       average_center_to_node(bForCfl, nodeBstage[iLev]);
       nodeBstage[iLev].FillBoundary(Geom(iLev).periodicity());
       if (iLev == 0) {
@@ -4112,40 +4173,50 @@ void Pic::update_B_hybrid() {
 
       const Real rhoFloor = amrex::max(rhoMinOhm, static_cast<Real>(1e-10));
       auto const& nbArrays = nodeBstage[iLev].const_arrays();
-      auto const& rhoArrays = nodePlasma[nSpecies][iLev].const_arrays();
-      const bool hasPrevMoments =
-          !nodePlasmaPrev.empty() && !nodePlasmaPrev[nSpecies][iLev].empty();
+      auto const& rhoArrays = nodeHybridMoments[iLev].const_arrays();
+      const bool hasPrevMoments = !nodeHybridMomentsPrev.empty() &&
+                                  !nodeHybridMomentsPrev[iLev].empty();
       auto const& rhoPrevArrays =
-          hasPrevMoments ? nodePlasmaPrev[nSpecies][iLev].const_arrays()
+          hasPrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
                          : rhoArrays;
       const bool isPC = usePredictorCorrector;
       const int nSubBound =
           amrex::max(nBSubcycleMax, amrex::max(nBSubcycle, 1));
       const Real minSubW = 0.5 / static_cast<Real>(nSubBound);
       auto const& nStatArrays = node_status(iLev).const_arrays();
-      const int iRhoComp = iRho_;
       auto redTuple = ParReduce(
           TypeList<ReduceOpMin, ReduceOpMax, ReduceOpMax>{},
-          TypeList<Real, Real, Real>{}, nodePlasma[nSpecies][iLev], IntVect(0),
+          TypeList<Real, Real, Real>{}, nodeHybridMoments[iLev], IntVect(0),
           [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                int k) noexcept -> GpuTuple<Real, Real, Real> {
             if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j, k,
                                     hasBody, hasFiner))
               return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rCur = rhoArrays[nb](i, j, k, iRhoComp);
-            const Real rPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoComp) : rCur;
-            const Real r = min_positive_stage_rho(rCur, rPrev, hasPrevMoments,
-                                                  isPC, minSubW);
-            if (r >= std::numeric_limits<Real>::max())
+            const Real rQCur = rhoArrays[nb](i, j, k, iRhoQ_);
+            const Real rQPrev =
+                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoQ_) : rQCur;
+            const Real rQ = min_positive_stage_rho(rQCur, rQPrev,
+                                                   hasPrevMoments, isPC,
+                                                   minSubW);
+            if (rQ >= std::numeric_limits<Real>::max())
               return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+            const Real rMCur = rhoArrays[nb](i, j, k, iRhoM_);
+            const Real rMPrev =
+                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoM_) : rMCur;
+            const Real rM = min_positive_stage_rho(rMCur, rMPrev,
+                                                   hasPrevMoments, isPC,
+                                                   minSubW);
             Array4<Real const> const& nbArr = nbArrays[nb];
             const Real bNode =
                 std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
                           nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
                           nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
-            const Real rEff = amrex::max(r, rhoFloor);
-            return { r, bNode / rEff, bNode / std::sqrt(rEff) };
+            const Real rQEff = amrex::max(rQ, rhoFloor);
+            const Real rMEff =
+                (rM < std::numeric_limits<Real>::max())
+                    ? amrex::max(rM, rhoFloor)
+                    : rQEff;
+            return { rQ, bNode / rQEff, bNode / std::sqrt(rMEff) };
           });
       Real rhoPosMin = amrex::get<0>(redTuple);
       bOverRhoMax = amrex::get<1>(redTuple);
@@ -4160,8 +4231,9 @@ void Pic::update_B_hybrid() {
       rhoMinLev = hasPlasma ? rhoPosMin : 0.0;
       rhoEff = hasPlasma ? amrex::max(rhoMinLev, rhoFloor) : 0.0;
 
-      // Bound stage electron velocity (bulk velocity when Hall is disabled) for
-      // the upwind dissipation rate estimate across active solver stages.
+      // Bound stage electron velocity (charge-averaged ion velocity when Hall
+      // is disabled) for the upwind dissipation rate estimate across active
+      // solver stages.
       if (useHybridUpwind && upwindFixedSpeed <= 0.0 && hasPlasma) {
         const Real rhoMinOhmLocal = rhoMinOhm;
         if (useHallTerm) {
@@ -4172,7 +4244,7 @@ void Pic::update_B_hybrid() {
           const Real invFourPI = 1.0 / fourPI;
           uMaxLev = ParReduce(
               TypeList<ReduceOpMax>{}, TypeList<Real>{},
-              nodePlasma[nSpecies][iLev], IntVect(0),
+              nodeHybridMoments[iLev], IntVect(0),
               [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                    int k) noexcept -> GpuTuple<Real> {
                 if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
@@ -4187,18 +4259,18 @@ void Pic::update_B_hybrid() {
                   Real u2 = 0.0;
                   for (int d = 0; d < 3; ++d) {
                     const Real mStage =
-                        wCurM * rhoArrays[nb](i, j, k, iMx_ + d) +
-                        wPrevM * rhoPrevArrays[nb](i, j, k, iMx_ + d);
+                        wCurM * rhoArrays[nb](i, j, k, iJix_ + d) +
+                        wPrevM * rhoPrevArrays[nb](i, j, k, iJix_ + d);
                     const Real ue_d =
                         (mStage - jArrays[nb](i, j, k, d) * invFourPI) * invRho;
                     u2 += ue_d * ue_d;
                   }
                   return u2;
                 };
-                const Real rCur = rhoArrays[nb](i, j, k, iRhoComp);
+                const Real rCur = rhoArrays[nb](i, j, k, iRhoQ_);
                 Real u2Max = eval_ue2(rCur, 0.0);
                 if (hasPrevMoments) {
-                  const Real rPrev = rhoPrevArrays[nb](i, j, k, iRhoComp);
+                  const Real rPrev = rhoPrevArrays[nb](i, j, k, iRhoQ_);
                   const Real rMid = 0.5 * (rPrev + rCur);
                   u2Max = amrex::max(u2Max, eval_ue2(rMid, isPC ? 0.5 : 0.0));
                   if (isPC) {
@@ -4210,7 +4282,7 @@ void Pic::update_B_hybrid() {
         } else {
           uMaxLev = ParReduce(
               TypeList<ReduceOpMax>{}, TypeList<Real>{},
-              nodePlasma[nSpecies][iLev], IntVect(0),
+              nodeHybridMoments[iLev], IntVect(0),
               [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                    int k) noexcept -> GpuTuple<Real> {
                 if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
@@ -4225,17 +4297,17 @@ void Pic::update_B_hybrid() {
                   Real u2 = 0.0;
                   for (int d = 0; d < 3; ++d) {
                     const Real mStage =
-                        wCurM * rhoArrays[nb](i, j, k, iMx_ + d) +
-                        wPrevM * rhoPrevArrays[nb](i, j, k, iMx_ + d);
+                        wCurM * rhoArrays[nb](i, j, k, iJix_ + d) +
+                        wPrevM * rhoPrevArrays[nb](i, j, k, iJix_ + d);
                     const Real ui_d = mStage * invRho;
                     u2 += ui_d * ui_d;
                   }
                   return u2;
                 };
-                const Real rCur = rhoArrays[nb](i, j, k, iRhoComp);
+                const Real rCur = rhoArrays[nb](i, j, k, iRhoQ_);
                 Real u2Max = eval_ui2(rCur, 0.0);
                 if (hasPrevMoments) {
-                  const Real rPrev = rhoPrevArrays[nb](i, j, k, iRhoComp);
+                  const Real rPrev = rhoPrevArrays[nb](i, j, k, iRhoQ_);
                   const Real rMid = 0.5 * (rPrev + rCur);
                   u2Max = amrex::max(u2Max, eval_ui2(rMid, isPC ? 0.5 : 0.0));
                   if (isPC) {
@@ -4617,7 +4689,8 @@ Real Pic::upwind_max_rate(int iLev, Real uMax, Real bOverSqrtRhoMax,
                           : electronTemperature;
     Real cs2 = 0.0;
     if (teUp > 0.0)
-      cs2 = ((electronGamma > 0.0) ? electronGamma : 1.0) * teUp;
+      cs2 = ((electronGamma > 0.0) ? electronGamma : 1.0) * teUp *
+            max_ion_charge_to_mass();
     cFast = std::sqrt(bOverSqrtRhoMax * bOverSqrtRhoMax / fourPI + cs2);
     if (useHallTerm)
       cWhistlerDx = upwindCoefWhistler * 0.25 * bOverRhoMax;
@@ -4880,40 +4953,50 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
 
     if (sMax > 0.0) {
       const Real rhoFloor = amrex::max(rhoMinOhm, static_cast<Real>(1e-10));
-      auto const& rhoArrays = nodePlasma[nSpecies][iLev].const_arrays();
+      auto const& rhoArrays = nodeHybridMoments[iLev].const_arrays();
       const bool hasPrevMoments = !isFirstHybridStep &&
-                                  !nodePlasmaPrev.empty() &&
-                                  !nodePlasmaPrev[nSpecies][iLev].empty();
+                                  !nodeHybridMomentsPrev.empty() &&
+                                  !nodeHybridMomentsPrev[iLev].empty();
       auto const& rhoPrevArrays =
-          hasPrevMoments ? nodePlasmaPrev[nSpecies][iLev].const_arrays()
+          hasPrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
                          : rhoArrays;
       const bool isPC = usePredictorCorrector;
       const int nSubBound =
           amrex::max(nBSubcycleMax, amrex::max(nBSubcycle, 1));
       const Real minSubW = 0.5 / static_cast<Real>(nSubBound);
-      const int iRhoComp = iRho_;
       auto redTuple = ParReduce(
           TypeList<ReduceOpMin, ReduceOpMax, ReduceOpMax>{},
-          TypeList<Real, Real, Real>{}, nodePlasma[nSpecies][iLev], IntVect(0),
+          TypeList<Real, Real, Real>{}, nodeHybridMoments[iLev], IntVect(0),
           [=] AMREX_GPU_DEVICE(int nb, int i, int j,
                                int k) noexcept -> GpuTuple<Real, Real, Real> {
             if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j, k,
                                     hasBody, hasFiner))
               return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rCur = rhoArrays[nb](i, j, k, iRhoComp);
-            const Real rPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoComp) : rCur;
-            const Real r = min_positive_stage_rho(rCur, rPrev, hasPrevMoments,
-                                                  isPC, minSubW);
-            if (r >= std::numeric_limits<Real>::max())
+            const Real rQCur = rhoArrays[nb](i, j, k, iRhoQ_);
+            const Real rQPrev =
+                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoQ_) : rQCur;
+            const Real rQ = min_positive_stage_rho(rQCur, rQPrev,
+                                                   hasPrevMoments, isPC,
+                                                   minSubW);
+            if (rQ >= std::numeric_limits<Real>::max())
               return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+            const Real rMCur = rhoArrays[nb](i, j, k, iRhoM_);
+            const Real rMPrev =
+                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoM_) : rMCur;
+            const Real rM = min_positive_stage_rho(rMCur, rMPrev,
+                                                   hasPrevMoments, isPC,
+                                                   minSubW);
             Array4<Real const> const& nbArr = nbArrays[nb];
             const Real bNode =
                 std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
                           nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
                           nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
-            const Real rEff = amrex::max(r, rhoFloor);
-            return { r, bNode / rEff, bNode / std::sqrt(rEff) };
+            const Real rQEff = amrex::max(rQ, rhoFloor);
+            const Real rMEff =
+                (rM < std::numeric_limits<Real>::max())
+                    ? amrex::max(rM, rhoFloor)
+                    : rQEff;
+            return { rQ, bNode / rQEff, bNode / std::sqrt(rMEff) };
           });
       Real rhoPosMin = amrex::get<0>(redTuple);
       Real bOverRhoMax = amrex::get<1>(redTuple);
@@ -4947,7 +5030,7 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
         Real cs = 0.0;
         if (teWave > 0.0) {
           Real gammaE = (electronGamma > 0.0) ? electronGamma : 1.0;
-          cs = std::sqrt(gammaE * teWave);
+          cs = std::sqrt(gammaE * teWave * max_ion_charge_to_mass());
         }
         Real vFast = std::sqrt(vA * vA + cs * cs);
         if (vFast > 0.0) {

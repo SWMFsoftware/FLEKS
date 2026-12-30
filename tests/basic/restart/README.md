@@ -8,7 +8,7 @@ trajectory continuity across all three FLEKS field solvers:
 | Body Implicit (3D) | `PARAM.in.body_implicit` | `#FIELDSOLVER implicit` + `#BODY` (`ambipolar`, `linetied`) + `absorb` on `x-/x+` | Nodal `E`/`B`, cell-centered `B`, `bodyNetCharge`, cumulative body & face tallies (`FLEKS1_tallies.dat`), multi-species particles |
 | Implicit | `PARAM.in.implicit` | `#FIELDSOLVER implicit` | Nodal `E`/`B`, cell-centered `B`, multi-species particles |
 | Explicit | `PARAM.in.explicit` | `#FIELDSOLVER explicit` (`leapfrog`) | Nodal `E`/`B`, cell-centered `B`, multi-species particles |
-| Hybrid | `PARAM.in.hybrid` | `#FIELDSOLVER hybrid` (`rk4` + `#HALLTERM` + `#ELECTRONPRESSURE`) | Nodal `E`/`B`, cell-centered `B`, `nodePlasmaPrev`, smoothed moments, `centerPeState`, ion particles |
+| Hybrid | `PARAM.in.hybrid` | `#FIELDSOLVER hybrid` (`rk4` + `#HALLTERM` + `#ELECTRONPRESSURE`) | Nodal `E`/`B`, cell-centered `B`, `nodeHybridMomentsPrev`, smoothed moments, `centerPeState`, ion particles |
 
 ## Validation Protocol
 

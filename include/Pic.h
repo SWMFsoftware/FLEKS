@@ -461,9 +461,10 @@ private:
   int iElectron_ = -1;
   std::vector<int> kineticSpecies_;
   amrex::Vector<amrex::Vector<amrex::MultiFab> > nodePlasma;
-  // Ion moments at J^{n-1/2}; interpolated with current nodePlasma
-  // by hstep inside assemble_ohm_E.
-  amrex::Vector<amrex::Vector<amrex::MultiFab> > nodePlasmaPrev;
+  // Hybrid PIC nodal charge/current and total charged-ion mass density:
+  // (iRhoQ_, iJix_, iJiy_, iJiz_, iRhoM_).
+  amrex::Vector<amrex::MultiFab> nodeHybridMoments;
+  amrex::Vector<amrex::MultiFab> nodeHybridMomentsPrev;
   // ---- Staggered hybrid solver fields ----
   amrex::Vector<amrex::MultiFab> nodeEstage; // E at a stage B (nodal)
   amrex::Vector<amrex::MultiFab> nodeJ;      // total current J = curl(B)/(4*pi)
@@ -587,7 +588,8 @@ private:
   bool useRK4 = false;
   bool usePredictorCorrector = false;
 
-  // Guard: true on the first hybrid step before nodePlasmaPrev is seeded.
+  // Guard: true on the first hybrid step before nodeHybridMomentsPrev is
+  // seeded.
   bool isFirstHybridStep = true;
   // False when hybrid step deposited only 5 trace-pressure moments
   // (rho, mx, my, mz, Tr(P)) instead of all 11 components.
@@ -1008,6 +1010,8 @@ public:
     nodeJ.resize(n_lev_max());
     nodeJexpl.resize(n_lev_max());
     nodeBstage.resize(n_lev_max());
+    nodeHybridMoments.resize(n_lev_max());
+    nodeHybridMomentsPrev.resize(n_lev_max());
     nodeUpwindFaceJump.resize(n_lev_max());
     centerPe.resize(n_lev_max());
     nodeEambi.resize(n_lev_max());
@@ -1421,8 +1425,8 @@ public:
   // Evaluate the Ohm's law E = -U_i x B + eta J + (J x B)/rho_q -
   // grad(Pe)/rho_q at an off-member B state (J from `centerBin`,
   // Hall/convection B from `centerBtimeAvg`), writing E into `Eout`. Ion
-  // moments are time-interpolated between nodePlasmaPrev (J^{n-1/2}) and
-  // nodePlasma (J^{n+1/2}) at the sub-step fraction `hstep`: X =
+  // moments are time-interpolated between nodeHybridMomentsPrev (J^{n-1/2}) and
+  // nodeHybridMoments (J^{n+1/2}) at the sub-step fraction `hstep`: X =
   // (0.5-hstep)X^{n-1/2} + (0.5+hstep)X^{n+1/2}.
   void assemble_ohm_E(const amrex::MultiFab &centerBin,
                       const amrex::MultiFab &centerBtimeAvg,
@@ -1517,6 +1521,11 @@ public:
   void apply_centerPe_BC(int iLev);
   // Fake-2D (single z cell) ghost clamp for a cell-centered field (all comps).
   void apply_fake2d_k_clamp(amrex::MultiFab &mf);
+  // Charge-to-mass ratio q_s/m_s of species s in proton units (used to weight
+  // mass-moment deposits into hybrid charge density and ion current).
+  amrex::Real species_charge_to_mass(int s) const;
+  // Upper bound on rho_q / rho_m across kinetic ion species for hybrid CFL.
+  amrex::Real max_ion_charge_to_mass() const;
   // Nodal ion density -> cell-centered n_e. useGrownTile also covers the
   // coarse-fine interface nodes, which compute_ambipolar_E needs.
   void compute_electron_density(int iLev, amrex::MultiFab &nodalRho,

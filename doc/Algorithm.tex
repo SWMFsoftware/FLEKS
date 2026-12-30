@@ -466,7 +466,7 @@ In the single-pass leapfrog schemes, the outer macro step requires only a single
   \end{equation}
   \item \textbf{Decoupled moment time interpolation:} After the particle push, ion moments are deposited onto the grid:
   \begin{itemize}
-    \item \emph{Charge density $\rho_q$}: Deposited from particle positions $\mathbf{x}^{n+1}$ at integer time $t^{n+1}$ (into \texttt{nodePlasma}) while the previous deposit holds $\rho_q^n$ at $t^n$ (in \texttt{nodePlasmaPrev}). For any normalized sub-interval fraction $h_{\text{step}} \in [0, 1]$ of $[t^n, t^{n+1}]$, density is interpolated with convex weights:
+    \item \emph{Charge density $\rho_q$}: Deposited from particle positions $\mathbf{x}^{n+1}$ at integer time $t^{n+1}$ (into \texttt{nodeHybridMoments}) while the previous deposit holds $\rho_q^n$ at $t^n$ (in \texttt{nodeHybridMomentsPrev}). For any normalized sub-interval fraction $h_{\text{step}} \in [0, 1]$ of $[t^n, t^{n+1}]$, density is interpolated with convex weights:
     \begin{equation}
     \rho_q(h_{\text{step}}) = (1 - h_{\text{step}})\,\rho_q^n + h_{\text{step}}\,\rho_q^{n+1},
     \end{equation}

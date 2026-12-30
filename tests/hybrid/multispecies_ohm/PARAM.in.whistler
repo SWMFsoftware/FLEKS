@@ -1,0 +1,112 @@
+#DESCRIPTION
+Heavy-ion (O+, m=16, q=1) hybrid PIC parallel right-hand whistler test.
+With Hall=T, Te=0, velKick=F, and isAutoSubcycle=T, the right-hand mode
+rotates at omega = 0.5 * (w_H + sqrt(w_H^2 + 4 k^2 v_A^2)), where
+w_H = k^2 B0 / (4 pi rho_q) and v_A^2 = B0^2 / (4 pi rho_m).
+Using rho_m in the Hall term suppresses w_H by 16x and the wave frequency
+by ~3.7x.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-3.2                    xMin  [code units; Lx = 6.4]
+ 3.2                    xMax
+-0.05                   yMin
+ 0.05                   yMax
+-0.05                   zMin
+ 0.05                   zMax
+
+#NCELL
+64                      nCellX
+1                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+1                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+F                       solveEM
+
+#FIELDINTEGRATOR
+rk4                     fieldIntegrator
+
+#HYBRIDPIC
+T                       useHybridPIC
+
+#RESISTIVITY
+0.0                     etaResistivity
+
+#ELECTRONTEMPERATURE
+0.0                     electronTemperature
+1.0                     electronGamma
+1.0                     electronDensity0
+
+#FIELDSUBCYCLE
+8                       nSubcycle
+T                       isAutoSubcycle
+128                     nSubcycleMax
+
+#PLASMA
+1                       nSpecies
+16.0                    mass     Species 0: O+
+1.0                     charge
+
+#UNIFORMSTATE
+5.0                     rho [/cc]   Species 0: O+
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+10000.0                 T [K]
+1.0439e-8               bx [T]      B_code ~ 1.0
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#TESTCASE
+HybridWave
+
+#WAVEIC
+T                       rightHand
+1                       waveMode
+F                       velKick
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#MONITOR
+50                      dnReport
+
+#SAVELOG
+10                      dnSavePic
+10                      dnSavePT
+
+#PARTICLES
+200                     nParticle per cell in X
+1                       nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#SAVEPLOT
+1                       nPlot
+z=0 fluid ascii pic     plotString
+5                       dn
+-1                      dt
+1                       dx
+
+#STOP
+-1                      MaxIter
+12.0                    TimeMax   ~2 O+ whistler periods (T ~ 5.94 s)

@@ -49,8 +49,13 @@ inline constexpr int iUx_ = 1, iUy_ = 2, iUz_ = 3;
 inline constexpr int iMx_ = 1, iMy_ = 2, iMz_ = 3;
 inline constexpr int iPxx_ = 4, iPyy_ = 5, iPzz_ = 6, iPxy_ = 7, iPxz_ = 8,
                      iPyz_ = 9, iNum_ = 10;
-// Number of ion moment components (rho + 3 momentum) used by the hybrid solver.
-inline constexpr int nHybridMomentsComps = 4;
+// Number of hybrid nodal moment components (rho_q, J_ix, J_iy, J_iz, rho_m)
+// stored in nodeHybridMoments and nodeHybridMomentsPrev:
+//   (sum q_s n_s, sum q_s n_s u_s, sum m_s n_s).
+inline constexpr int iRhoQ_ = 0;
+inline constexpr int iJix_ = 1, iJiy_ = 2, iJiz_ = 3;
+inline constexpr int iRhoM_ = 4;
+inline constexpr int nHybridMomentsComps = 5;
 
 inline constexpr bool doTiling = false;                
 

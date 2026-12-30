@@ -100,9 +100,11 @@ void Pic::get_fluid_state_for_points(const int nDim, const int nPoint,
       if (useElectronPressureEq) {
         dataPIC_I[iPePIC] =
             get_value_at_loc(centerPeState[iLev], Geom(iLev), xyz, 0);
-      } else {
-        const Real ne = get_value_at_loc(nodePlasma[nSpecies][iLev], Geom(iLev),
-                                         xyz, iRho_);
+      } else if (!nodeHybridMoments.empty() &&
+                 iLev < static_cast<int>(nodeHybridMoments.size()) &&
+                 !nodeHybridMoments[iLev].empty()) {
+        const Real ne = get_value_at_loc(nodeHybridMoments[iLev], Geom(iLev),
+                                         xyz, iRhoQ_);
         const Real p0 = electronDensity0 * electronTemperature;
         const Real invRho0 =
             (electronDensity0 > 0.0) ? (1.0 / electronDensity0) : 0.0;
@@ -112,6 +114,8 @@ void Pic::get_fluid_state_for_points(const int nDim, const int nPoint,
                 : ((ne > 0.0 && electronDensity0 > 0.0)
                        ? p0 * std::pow(ne * invRho0, electronGamma)
                        : 0.0);
+      } else {
+        dataPIC_I[iPePIC] = 0.0;
       }
     }
 
@@ -854,8 +858,9 @@ void Pic::save_restart_data() {
   if (useElectronPressureEq) {
     write_restart_mf(centerPeState, prefix + "_centerPeState");
   }
-  if (usePIC && useHybridPIC && !nodePlasmaPrev.empty()) {
-    write_restart_mf(nodePlasmaPrev[nSpecies], prefix + "_nodePlasmaPrev");
+  if (usePIC && useHybridPIC && !nodeHybridMomentsPrev.empty() &&
+      !nodeHybridMomentsPrev[0].empty()) {
+    write_restart_mf(nodeHybridMomentsPrev, prefix + "_nodeHybridMomentsPrev");
   }
   if (grid.use_body() && grid.bodyParticleBC == ParticleBC::ambipolar) {
     write_restart_mf(grid.bodyNetCharge, prefix + "_bodyNetCharge");
@@ -1142,8 +1147,8 @@ void Pic::read_restart() {
       // restarted run continues without taking another half-step seed.
       isFirstHybridStep = false;
       dtPrevHybrid = tc ? tc->get_dt() : 0.0;
-      if (!read_restart_mf(nodePlasmaPrev[nSpecies], prefix + "_nodePlasmaPrev",
-                           true, true)) {
+      if (!read_restart_mf(nodeHybridMomentsPrev,
+                           prefix + "_nodeHybridMomentsPrev", true, true)) {
         seed_first_hybrid_step();
       }
     }
