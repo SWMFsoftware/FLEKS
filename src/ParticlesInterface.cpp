@@ -25,6 +25,32 @@ using moment_fluid::sym;
 
 namespace {
 
+// Mass, momentum and energy of some particles.
+struct ParticleSums {
+  Real mass = 0.0, momentum[3] = { 0.0, 0.0, 0.0 }, energy = 0.0;
+
+  void add(Real m, const Real vel[3]) {
+    mass += m;
+    for (int c = 0; c < 3; ++c) {
+      momentum[c] += m * vel[c];
+      energy += 0.5 * m * vel[c] * vel[c];
+    }
+  }
+  // Add a fraction of other particles.
+  void add(Real fraction, const ParticleSums& other) {
+    mass += fraction * other.mass;
+    for (int c = 0; c < 3; ++c)
+      momentum[c] += fraction * other.momentum[c];
+    energy += fraction * other.energy;
+  }
+  // Add coef times the momentum and the energy to a cell of an array.
+  void deposit(Array4<Real> const& gain, IntVect const& cell, Real coef) const {
+    for (int c = 0; c < 3; ++c)
+      gain(cell, c) += coef * momentum[c];
+    gain(cell, 3) += coef * energy;
+  }
+};
+
 // A fixed number in [0, 1) for every key.
 Real hashed_shift(std::uint64_t key) {
   key += 0x9e3779b97f4a7c15ULL;
@@ -44,6 +70,29 @@ Real halton(std::int64_t index, int base) {
   }
   return sum;
 }
+
+// Numbers in [0, 1) for the particles that enter through one face: the Halton
+// sequence in six dimensions with a fixed shift for every face.
+class FaceNumbers {
+public:
+  explicit FaceNumbers(std::uint64_t key) {
+    for (int c = 0; c < n; ++c)
+      shift[c] = hashed_shift(key * 8 + c);
+  }
+  std::array<Real, 6> operator()(std::int64_t index) const {
+    constexpr int bases[n] = { 2, 3, 5, 7, 11, 13 };
+    std::array<Real, n> z;
+    for (int c = 0; c < n; ++c) {
+      z[c] = halton(index, bases[c]) + shift[c];
+      z[c] -= std::floor(z[c]);
+    }
+    return z;
+  }
+
+private:
+  static constexpr int n = 6;
+  std::array<Real, n> shift;
+};
 
 // Speeds v > 0 distributed as v exp(-(v - s)^2 / 2): the particles of a normal
 // distribution with the mean s that cross a face.
@@ -167,47 +216,55 @@ Real face_mean(Array4<Real const> const& node, IntVect const& cell, int d,
   return sum;
 }
 
+// Position in units of the cell for a particle that has entered through the
+// face with the normal d at a random time of the step. path: how far it moves
+// in a step.
+RealVect entry_position(int d, int up, Real path,
+                        const std::array<Real, 6>& z) {
+  // A particle at a face belongs to the cell inside.
+  constexpr Real eps = 1e-8;
+  RealVect x;
+  for (int e = 0, m = 4; e < nDim; ++e) {
+    if (e == d)
+      x[e] = up ? 1.0 - path * z[1] : path * z[1];
+    else
+      x[e] = z[m++];
+    x[e] = std::clamp(x[e], eps, Real(1.0) - eps);
+  }
+  return x;
+}
+
+// Follow the straight path of a particle back to the last face between a PIC
+// and a fluid cell. It is in the fluid cell now, at x from its low corner, and
+// has moved by move, both in units of the cell size. In the end cell is the PIC
+// cell, and the particle has left it in direction dir. Returns false if this is
+// more than nMax cells away.
+bool trace_back(Array4<Real const> const& fluid, const Real x[nDim],
+                const Real move[nDim], int nMax, IntVect& cell, int& dir) {
+  const IntVect start = cell;
+  // Time back to the next face in every direction, and between two faces.
+  Real time[nDim], period[nDim];
+  for (int d = 0; d < nDim; ++d) {
+    const Real path =
+        std::clamp(move[d] > 0.0 ? x[d] : 1.0 - x[d], Real(0.0), Real(1.0));
+    const Real far = std::numeric_limits<Real>::max();
+    period[d] = move[d] != 0.0 ? 1.0 / std::abs(move[d]) : far;
+    time[d] = move[d] != 0.0 ? path * period[d] : far;
+  }
+  while (fluid(cell) != 0.0) {
+    dir = 0;
+    for (int d = 1; d < nDim; ++d)
+      if (time[d] < time[dir])
+        dir = d;
+    time[dir] += period[dir];
+    cell[dir] -= move[dir] > 0.0 ? 1 : -1;
+    if (std::abs(cell[dir] - start[dir]) > nMax)
+      return false;
+  }
+  return true;
+}
+
 } // namespace
-
-//==========================================================
-template <int NStructReal, int NStructInt>
-void Particles<NStructReal, NStructInt>::add_cell_moments(MultiFab& momentMF,
-                                                          int iLev) {
-  timing_func("Pts::add_cell_moments");
-  const Real coef = qomSign * mass * invVol[iLev];
-  parallel_for_cell_tiles(*this, iLev, [&](const auto& item, int /*ord*/) {
-    Real sum[nFluidState] = {};
-    for (const auto& p : item.ptile->GetArrayOfStructs()) {
-      if (p.id() < 0)
-        continue;
-      const Real vel[3] = { p.rdata(iup_), p.rdata(ivp_), p.rdata(iwp_) };
-      const Real m = coef * p.rdata(iqp_);
-      sum[0] += m;
-      for (int c = 0; c < 3; ++c) {
-        sum[1 + c] += m * vel[c];
-        for (int d = c; d < 3; ++d)
-          sum[4 + sym(c, d)] += m * vel[c] * vel[d];
-      }
-    }
-    const Array4<Real> arr = momentMF[item.grid].array();
-    for (int c = 0; c < nFluidState; ++c)
-      arr(item.cell, c) += sum[c];
-  });
-}
-
-//==========================================================
-template <int NStructReal, int NStructInt>
-void Particles<NStructReal, NStructInt>::scale_weights(const MultiFab& factorMF,
-                                                       int iLev) {
-  for_each_cell_tile_serial(*this, iLev, [&](const auto& item, int /*ord*/) {
-    const Real factor = factorMF[item.grid].const_array()(item.cell);
-    if (factor == 0.0)
-      item.ptile->resize(0);
-    else if (factor != 1.0)
-      for (auto& p : item.ptile->GetArrayOfStructs())
-        p.rdata(iqp_) *= factor;
-  });
-}
 
 //==========================================================
 template <int NStructReal, int NStructInt>
@@ -278,48 +335,29 @@ void Particles<NStructReal, NStructInt>::absorb_at_interface(
         continue;
       const Real vel[3] = { p.rdata(iup_), p.rdata(ivp_), p.rdata(iwp_) };
 
-      // Follow the straight path back to the last face between PIC and fluid.
-      // time[d]: time back to the next face in direction d.
-      IntVect cell = item.cell;
-      Real time[nDim], period[nDim];
+      Real x[nDim], move[nDim];
       for (int d = 0; d < nDim; ++d) {
-        const Real x = (p.pos(d) - plo[iLev][d]) * invDx[iLev][d] - cell[d];
+        x[d] = (p.pos(d) - plo[iLev][d]) * invDx[iLev][d] - item.cell[d];
         // A direction with one cell has no interface.
-        const Real back = Geom(iLev).Domain().length(d) > 1
-                              ? dtMove * vel[d] * invDx[iLev][d]
-                              : 0.0;
-        const Real path =
-            std::clamp(back > 0.0 ? x : 1.0 - x, Real(0.0), Real(1.0));
-        const Real far = std::numeric_limits<Real>::max();
-        period[d] = back != 0.0 ? 1.0 / std::abs(back) : far;
-        time[d] = back != 0.0 ? path * period[d] : far;
+        move[d] = Geom(iLev).Domain().length(d) > 1
+                      ? dtMove * vel[d] * invDx[iLev][d]
+                      : 0.0;
       }
+      IntVect cell = item.cell;
       int dir = 0;
-      while (fluid(cell) != 0.0) {
-        dir = 0;
-        for (int d = 1; d < nDim; ++d)
-          if (time[d] < time[dir])
-            dir = d;
-        time[dir] += period[dir];
-        cell[dir] -= vel[dir] > 0.0 ? 1 : -1;
-        if (std::abs(cell[dir] - item.cell[dir]) > nMax)
-          Abort("#PICREGION: a particle of species " +
-                std::to_string(speciesID) + " crosses more than " +
-                std::to_string(nMax) +
-                " cells in a step. Reduce the time step.");
-      }
-      const int up = vel[dir] > 0.0 ? 1 : 0;
+      if (!trace_back(fluid, x, move, nMax, cell, dir))
+        Abort("#PICREGION: a particle of species " + std::to_string(speciesID) +
+              " crosses more than " + std::to_string(nMax) +
+              " cells in a step. Reduce the time step.");
+      const int up = move[dir] > 0.0 ? 1 : 0;
       IntVect outside = cell;
       outside[dir] += up ? 1 : -1;
 
       const Real m = coef * p.rdata(iqp_);
       lost(cell, 2 * dir + up) += m;
-      Real energy = 0.0;
-      for (int c = 0; c < 3; ++c) {
-        gain(outside, c) += m * vel[c] * invVol[iLev];
-        energy += 0.5 * m * vel[c] * vel[c];
-      }
-      gain(outside, 3) += energy * invVol[iLev];
+      ParticleSums left;
+      left.add(m, vel);
+      left.deposit(gain, outside, invVol[iLev]);
     }
     // All particles of a fluid cell have left the region.
     item.ptile->resize(0);
@@ -336,9 +374,6 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
   // Largest inflow against a fast flow, relative to what the fluid supplies.
   constexpr Real limit = 3.0;
   constexpr int nFace = 2 * nDim;
-  constexpr int bases[6] = { 2, 3, 5, 7, 11, 13 };
-  // A particle at a face belongs to the cell inside.
-  constexpr Real eps = 1e-8;
 
   const int np = product(nPartPerCell);
   const Real volume = dx[iLev].product();
@@ -354,16 +389,29 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
     const Array4<Real> memory = memoryMF[mfi].array();
     const Array4<Real> gain = gainMF[mfi].array();
     const Array4<Real> netCharge = chargeMF[mfi].array();
+
+    auto sum_cell = [&](const IntVect& cell) {
+      ParticleSums sums;
+      for (const auto& p :
+           get_particle_tile(iLev, mfi, cell).GetArrayOfStructs()) {
+        if (p.id() < 0)
+          continue;
+        const Real vel[3] = { p.rdata(iup_), p.rdata(ivp_), p.rdata(iwp_) };
+        sums.add(coef * p.rdata(iqp_), vel);
+      }
+      return sums;
+    };
+
     for (BoxIterator bit(box); bit.ok(); ++bit) {
       const IntVect cell = bit();
       if (fluid(cell) != 0.0)
         continue;
       std::vector<ParticleType> added;
-      // Mass, momentum and energy of the particles in the cell, and the mass
-      // that they take from all faces. A common factor for the weights changes
-      // the three by the same factor, so the order of the faces has no effect.
-      Real own[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 }, taken = 0.0;
-      bool hasOwn = false;
+      // The particles in the cell, and the mass that they take from all faces.
+      // A common factor for the weights changes their mass, momentum and energy
+      // by the same factor, so the order of the faces has no effect.
+      std::optional<ParticleSums> own;
+      Real taken = 0.0;
       for (int face = 0; face < nFace; ++face) {
         const int d = face / 2, up = face % 2;
         const int sign = up ? -1 : 1; // direction into the region
@@ -400,91 +448,57 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
         owed -= count * w;
         const Real rest = inflow - count * w;
 
-        Real impulse[3] = { 0.0, 0.0, 0.0 }, energy = 0.0;
+        // What the region gains through this face and the fluid loses.
+        ParticleSums entered;
         if (rest != 0.0) {
-          if (!hasOwn) {
-            hasOwn = true;
-            for (const auto& p :
-                 get_particle_tile(iLev, mfi, cell).GetArrayOfStructs()) {
-              if (p.id() < 0)
-                continue;
-              const Real m = coef * p.rdata(iqp_);
-              own[0] += m;
-              for (int c = 0; c < 3; ++c) {
-                const Real v = p.rdata(iup_ + c);
-                own[1 + c] += m * v;
-                own[4] += 0.5 * m * v * v;
-              }
-            }
-          }
+          if (!own)
+            own = sum_cell(cell);
           taken += rest;
-          if (own[0] > 0.0) {
-            for (int c = 0; c < 3; ++c)
-              impulse[c] = rest / own[0] * own[1 + c];
-            energy = rest / own[0] * own[4];
-          }
+          if (own->mass > 0.0)
+            entered.add(rest / own->mass, *own);
         }
 
         if (count > 0) {
           source.set_sampler();
-          Real shift[6];
-          const std::uint64_t key =
+          const FaceNumbers numbers(
               (static_cast<std::uint64_t>(domain.index(cell)) * nFace + face) *
                   64 +
-              speciesID;
-          for (int c = 0; c < 6; ++c)
-            shift[c] = hashed_shift(key * 8 + c);
+              speciesID);
           Real& used = memory(cell, nFace + face);
           for (int n = 0; n < count; ++n) {
-            Real z[6];
-            for (int c = 0; c < 6; ++c) {
-              z[c] = halton(static_cast<std::int64_t>(used) + n + 1, bases[c]) +
-                     shift[c];
-              z[c] -= std::floor(z[c]);
-            }
+            const auto z = numbers(static_cast<std::int64_t>(used) + n + 1);
             Real v[3];
             source.velocity(z[0], z[2], z[3], v);
+            entered.add(w, v);
 
             auto p = make_particle();
-            for (int e = 0, m = 4; e < nDim; ++e) {
-              Real x = 0.0;
-              if (e == d) {
-                x = dtMove * std::abs(v[d]) * invDx[iLev][d] * z[1];
-                if (up)
-                  x = 1.0 - x;
-              } else {
-                x = z[m++];
-              }
-              x = std::clamp(x, eps, Real(1.0) - eps);
-              p.pos(e) = plo[iLev][e] + dx[iLev][e] * (cell[e] + x);
-            }
-            for (int c = 0; c < 3; ++c) {
+            const RealVect x = entry_position(
+                d, up, dtMove * std::abs(v[d]) * invDx[iLev][d], z);
+            for (int e = 0; e < nDim; ++e)
+              p.pos(e) = plo[iLev][e] + dx[iLev][e] * (cell[e] + x[e]);
+            for (int c = 0; c < 3; ++c)
               p.rdata(iup_ + c) = v[c];
-              impulse[c] += w * v[c];
-              energy += 0.5 * w * v[c] * v[c];
-            }
             p.rdata(iqp_) = w / coef;
             added.push_back(p);
           }
           used += count;
         }
-        for (int c = 0; c < 3; ++c)
-          gain(outside, c) -= impulse[c] * invVol[iLev];
-        gain(outside, 3) -= energy * invVol[iLev];
+        entered.deposit(gain, outside, -invVol[iLev]);
       }
+
+      if (taken == 0.0 && added.empty())
+        continue;
+      auto& tile = get_particle_tile(iLev, mfi, cell);
       if (taken != 0.0) {
-        const Real change = own[0] > 0.0 ? taken / own[0] : -1.0;
+        const Real change = own->mass > 0.0 ? taken / own->mass : -1.0;
         if (!(change > -0.9 && change < 10.0))
           Abort("#PICREGION: too few particles of species " +
                 std::to_string(speciesID) +
                 " in a cell at the edge of the region. Use more particles "
                 "per cell or a smaller time step.");
-        for (auto& p : get_particle_tile(iLev, mfi, cell).GetArrayOfStructs())
+        for (auto& p : tile.GetArrayOfStructs())
           p.rdata(iqp_) *= 1.0 + change;
       }
-      if (added.empty())
-        continue;
-      auto& tile = get_particle_tile(iLev, mfi, cell);
       for (auto& p : added) {
         set_ids(p);
         tile.push_back(p);
@@ -494,8 +508,6 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
 }
 
 #define INSTANTIATE_PARTICLES_INTERFACE(T)                                     \
-  template void T::add_cell_moments(MultiFab&, int);                           \
-  template void T::scale_weights(const MultiFab&, int);                        \
   template void T::add_interface_flux(MultiFab&, const MultiFab&,              \
                                       const MultiFab&, const MultiFab&, Real,  \
                                       int);                                    \

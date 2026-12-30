@@ -37,7 +37,7 @@ FLEKS/
 | Intrinsic & external coil fields | `src/IntrinsicBField.cpp`, `include/IntrinsicBField.h`, `src/ExternalCoilField.cpp`, `include/ExternalCoilField.h` |
 | Full-PIC field solve / div(E) | `src/PicFieldSolver.cpp`, `src/PicDivE.cpp` |
 | Hybrid solver | `src/PicHybrid.cpp` |
-| Moment fluids (`#MOMENTFLUID`) | `src/MomentFluid.cpp` (step, output), `src/MomentFluidDissipation.cpp`, `src/MomentFluidRegion.cpp` and `src/ParticlesInterface.cpp` (`#PICREGION`), `src/PicRegionMap.cpp` (which cells are PIC) and `src/PicDynamicRegion.cpp` (triggers and conversion, `#DYNAMICREGION`), `include/MomentFluidKernels.h` (cell and node functions), `src/PicMomentFluid.cpp` (coupling to E and the particles) |
+| Moment fluids (`#MOMENTFLUID`) | `src/MomentFluid.cpp` (step, output), `src/MomentFluidDissipation.cpp`, `src/MomentFluidRegion.cpp` and `src/ParticlesInterface.cpp` (`#PICREGION`), `src/ParticlesFluid.cpp` (particles from and to a fluid), `src/PicRegionMap.cpp` (which cells are PIC) and `src/PicDynamicRegion.cpp` (triggers and conversion, `#DYNAMICREGION`), `include/MomentFluidKernels.h` (cell and node functions), `src/PicMomentFluid.cpp` (coupling to E and the particles) |
 | Particles | `src/Particles.cpp` plus the `src/Particles*.cpp` split files |
 | Fluid / coupling state | `src/FluidInterface.cpp` |
 | Output | `src/PlotWriter.cpp`, `src/PicIO.cpp` |

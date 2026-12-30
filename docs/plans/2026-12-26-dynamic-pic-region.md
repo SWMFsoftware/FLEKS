@@ -142,7 +142,7 @@ The log gets the PIC share, the number of converted blocks, and the largest chan
 |---|---|
 | `PicRegionMap.h/.cpp` (new) | The block map: marks, buffer, hold time, connected parts. No particles and no fields, so it can be tested alone |
 | `MomentFluidRegion.cpp` | `define_mask()` asks for a cell instead of a shape. New: conversion of the fluid state |
-| `ParticlesInterface.cpp` | Sample or delete the particles of selected cells, change the electron weights |
+| `ParticlesFluid.cpp` | Sample or delete the particles of selected cells, change the electron weights |
 | `PicDynamicRegion.cpp` (new) | Triggers and the order of a conversion, called in `update_moment_fluid()` after `fill_pic_cells()` |
 | `Grid.cpp` | The split over the processes reads the map |
 | `PicIO.cpp`, `PicParam.cpp`, `PARAM.XML` | Restart files with the map and the hold counters, input, documentation |

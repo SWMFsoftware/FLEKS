@@ -2530,22 +2530,9 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev) {
 
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
-    const int iFluid = fluid_index(i);
     Real energy =
-        !has_particles(i)
-            ? momentFluid->fill_node_moments(iFluid, nodeB[0], nodePlasma[i][0])
-            : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
-    if (iFluid >= 0 && has_particles(i)) {
-      // Add the fluid outside the PIC region to the moments of the particles,
-      // which are not converted yet.
-      MultiFab& sumMF = nodePlasma[i][0];
-      MultiFab fluidMF(sumMF.boxArray(), sumMF.DistributionMap(), sumMF.nComp(),
-                       sumMF.nGrow());
-      energy += momentFluid->fill_node_moments(iFluid, nodeB[0], fluidMF, true);
-      const Real sign = parts[i]->get_charge() < 0.0 ? -1.0 : 1.0;
-      fluidMF.mult(sign / parts[i]->get_mass(), fluidMF.nGrow());
-      MultiFab::Add(sumMF, fluidMF, 0, 0, sumMF.nComp(), sumMF.nGrow());
-    }
+        momentFluid ? sum_moments_with_fluid(i)
+                    : parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
     plasmaEnergy[i] = energy;
     plasmaEnergy[iTot] += energy;
 

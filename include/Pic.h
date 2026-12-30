@@ -1318,6 +1318,8 @@ public:
 
   //-------------Moment fluids (src/PicMomentFluid.cpp)-------------
   void init_moment_fluid();
+  void check_moment_fluid_options() const;
+  void check_pic_region_options() const;
   // Index of a species in momentFluid, -1 if it has only particles.
   int fluid_index(int iSpecies) const {
     return momentFluid ? momentFluid->index_of(iSpecies) : -1;
@@ -1331,6 +1333,9 @@ public:
   bool has_pic_region() const {
     return momentFluid && momentFluid->has_region();
   }
+  // Moments of a species on the nodes from its particles and its fluid. Returns
+  // the local energy sum.
+  amrex::Real sum_moments_with_fluid(int iSpecies);
   bool has_particles(int iSpecies) const {
     return fluid_index(iSpecies) < 0 || has_pic_region();
   }
@@ -1363,6 +1368,7 @@ public:
   void update_pic_region();
   void convert_pic_cells();
   amrex::Vector<int> find_pic_triggers();
+  amrex::MultiFab get_electron_state();
   amrex::Real region_imbalance() const;
   // The PIC region has changed so much that the boxes should move to other
   // processes.
@@ -1371,12 +1377,29 @@ public:
   // for every fluid.
   amrex::Vector<amrex::MultiFab> take_leaving_cells(
       const amrex::iMultiFab &change);
+  // Parts of take_leaving_cells().
+  amrex::Vector<amrex::MultiFab> get_smooth_moments(
+      const amrex::iMultiFab &change);
+  void remove_leaving_particles(const amrex::iMultiFab &change,
+                                const amrex::iMultiFab &isEdge,
+                                const amrex::Vector<amrex::Real> &factor);
   void report_pic_region();
   amrex::Real max_transport_number() const;
   // Stop if a restart would not use all the files of its species.
   void check_restart_species() const;
   // Replace the particles of some species by fluids or the reverse.
   void convert_species(std::unique_ptr<MomentFluid> newFluid);
+  // Parts of convert_species().
+  amrex::MultiFab particle_center_moments(int iSpecies, amrex::Real shift);
+  amrex::GpuArray<amrex::Real, 5> total_species_moments(int iSpecies);
+  amrex::Real convert_to_fluid(const std::vector<int> &iSpecies,
+                               MomentFluid &newFluid,
+                               const amrex::MultiFab &target,
+                               amrex::Real shift);
+  amrex::Real convert_to_particles(const std::vector<int> &iSpecies,
+                                   amrex::Real shift);
+  void report_species_change(int iSpecies,
+                             const amrex::GpuArray<amrex::Real, 5> &before);
   // Shift the particles of the given species until their charge density at the
   // cell centers is the target. Returns the largest remaining difference
   // relative to the mean charge density of these species.

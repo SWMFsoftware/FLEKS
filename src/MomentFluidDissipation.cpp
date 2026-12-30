@@ -347,6 +347,96 @@ void MomentFluid::add_transport_diffusion(int s, const MFIter& mfi,
 }
 
 //==========================================================
+// Divergence of the dissipative fluxes of a candidate: mass, momentum (3) and
+// energy. With useNewVelocity only the kinetic energy flux of the new velocity.
+void MomentFluid::add_diffusion_divergence(int s, const MFIter& mfi,
+                                           bool useNewVelocity,
+                                           FArrayBox& divFab) const {
+  const Box& box = mfi.validbox();
+  const Box nodeBox = amrex::surroundingNodes(box);
+  const InvDx inv = invDx;
+  const int nP = species[s].nP;
+  const Array4<Real const> a = state[s][0][mfi].const_array();
+  const Array4<Real const> y = midState[s][mfi].const_array();
+  const Array4<Real const> vel(useNewVelocity ? newState[s][mfi].const_array()
+                                              : a);
+  const Array4<Real const> massDiff = nodeMassDiff[mfi].const_array();
+  const Array4<Real const> kap = ownDiff[s][mfi].const_array();
+  const Array4<Real const> share = cellWork[mfi].const_array();
+  const Array4<Real> out = divFab.array();
+
+  FArrayBox neutralFab(amrex::grow(box, 1), 1, The_Async_Arena());
+  fill_neutral_density(s, mfi, neutralFab);
+  const Array4<Real const> neutral = neutralFab.const_array();
+
+  // Diffusive mass flux D. adv: 0-2 D.grad(vel) and 3 div(D), 4-7 the same for
+  // the velocity of the midpoint.
+  FArrayBox fluxFab(nodeBox, 3, The_Async_Arena());
+  diffusive_flux(nodeBox, massDiff, y, iR_, fluxFab.array(), inv);
+  FArrayBox advFab(box, 8, The_Async_Arena());
+  const Array4<Real> adv = advFab.array();
+  node_advect(box, fluxFab.const_array(), vel, iU_, Array4<Real>(adv, 0, 3),
+              Array4<Real>(adv, 3, 1), inv);
+  if (!useNewVelocity)
+    node_advect(box, fluxFab.const_array(), y, iU_, Array4<Real>(adv, 4, 3),
+                Array4<Real>(adv, 7, 1), inv);
+  const Array4<Real const> ad = advFab.const_array();
+
+  parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    const IntVect c1{ AMREX_D_DECL(i, j, k) };
+    const Real divD = ad(i, j, k, 3);
+    Real mass = 0.0, push[3] = { 0.0, 0.0, 0.0 }, energy = 0.0;
+    for (int c = 0; c < 3; ++c) {
+      const Real v = vel(c1, iU_ + c);
+      energy += 0.5 * v * (ad(i, j, k, c) + 0.5 * v * divD);
+    }
+    if (!useNewVelocity) {
+      mass = divD;
+      for (int c = 0; c < 3; ++c)
+        push[c] = ad(i, j, k, 4 + c) + y(c1, iU_ + c) * divD;
+      // Work of E on the diffusive charge flux.
+      energy -= share(i, j, k) * mean_pressure(a, c1, nP);
+    }
+
+    for_each_exchange(
+        c1, inv, [&](int corner, IntVect const& node, int d, Real coef) {
+          const Real rate = coef * massDiff(node, d);
+          if (rate > 0.0)
+            for (int m = 1; m < nTrans; ++m) {
+              // The neutral mass carries the mean momentum of its two cells.
+              const IntVect c2 = c1 + side_cell(corner, d, m, false);
+              const Real part = -rate * (neutral(c2) - neutral(c1));
+              for (int c = 0; c < 3; ++c)
+                energy += 0.25 * part * vel(c2, iU_ + c) * vel(c1, iU_ + c);
+              if (useNewVelocity)
+                continue;
+              mass += part;
+              for (int c = 0; c < 3; ++c)
+                push[c] += 0.5 * part * (y(c2, iU_ + c) + y(c1, iU_ + c));
+            }
+          const Real kf = coef * kap(node, d);
+          if (useNewVelocity || kf <= 0.0)
+            return;
+          const Real visc = kf * kap(node, iViscRho_);
+          for (int m = 0; m < nTrans; ++m) {
+            const IntVect c2 = c1 + side_cell(corner, d, m, true);
+            for (int c = 0; c < 3; ++c) {
+              const Real v1 = y(c1, iU_ + c), v2 = y(c2, iU_ + c);
+              push[c] -= visc * (v2 - v1);
+              energy -= 0.5 * visc * (v2 * v2 - v1 * v1);
+            }
+            energy -= 1.5 * kf *
+                      (mean_pressure(y, c2, nP) - mean_pressure(y, c1, nP));
+          }
+        });
+    out(i, j, k, 0) += mass;
+    for (int c = 0; c < 3; ++c)
+      out(i, j, k, 1 + c) += push[c];
+    out(i, j, k, 4) += energy;
+  });
+}
+
+//==========================================================
 // Density whose exchange among the cells of one side of a node completes the
 // diffusive nodal mass flux. The nodal flux carries the current in Ampere's
 // law, so this exchange must not move charge: the lightest charged species

@@ -348,6 +348,22 @@ void MomentFluid::get_interface_state(int s, MultiFab& stateMF) {
 }
 
 //==========================================================
+// The candidate has no meaning in the PIC cells, but the kinetic energy flux
+// among the fluid cells next to them also contains the velocity there.
+void MomentFluid::reset_particle_velocity(int s) {
+  for (MFIter mfi(newState[s]); mfi.isValid(); ++mfi) {
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real const> on = mask[mfi].const_array();
+    const Array4<Real> out = newState[s][mfi].array();
+    parallel_for_omp(mfi.validbox(), 3,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+                       if (on(i, j, k) == 0.0)
+                         out(i, j, k, iU_ + c) = a(i, j, k, iU_ + c);
+                     });
+  }
+}
+
+//==========================================================
 // Divergence that a candidate has to add in the fluid cells next to the PIC
 // cells: mass, momentum (3) and energy.
 //
@@ -361,9 +377,9 @@ void MomentFluid::get_interface_state(int s, MultiFab& stateMF) {
 //     exchanges nothing with a PIC cell on the same side.
 //   * The particles that cross bring their momentum and energy instead.
 // With useNewVelocity only the kinetic energy flux of the new velocity.
-void MomentFluid::interface_divergence(int s, const MFIter& mfi,
-                                       bool useNewVelocity,
-                                       FArrayBox& divFab) const {
+void MomentFluid::add_interface_divergence(int s, const MFIter& mfi,
+                                           bool useNewVelocity,
+                                           FArrayBox& divFab) const {
   const Box& box = mfi.validbox();
   const Box gbox = amrex::grow(box, 1);
   const InvDx inv = invDx;
@@ -383,13 +399,11 @@ void MomentFluid::interface_divergence(int s, const MFIter& mfi,
   const Array4<Real const> press = tensorFab.const_array();
 
   parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-    for (int c = 0; c < 5; ++c)
-      out(i, j, k, c) = 0.0;
     if (on(i, j, k, 1) != 1.0)
       return;
     if (!useNewVelocity)
       for (int c = 0; c < 4; ++c)
-        out(i, j, k, 1 + c) = -invDt * in(i, j, k, c);
+        out(i, j, k, 1 + c) -= invDt * in(i, j, k, c);
 
     const IntVect c1{ AMREX_D_DECL(i, j, k) };
     // Mean flux f along d between the cell and those on the opposite side:

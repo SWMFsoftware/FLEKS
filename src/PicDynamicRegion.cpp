@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <type_traits>
 
 #include "GridUtility.h"
 #include "MomentFluidKernels.h"
@@ -60,20 +61,131 @@ void smooth_leaving_cells(MultiFab& moments, const iMultiFab& change,
   }
 }
 
-// Add du to the velocity of a cell and multiply its pressure tensor by heat.
-void shift_and_heat(const Array4<Real>& m, const IntVect& cell, const Real* du,
-                    Real heat) {
+// Sums over the cells of a block for the triggers. They have less noise than
+// the cells, and J = curl(B) / (4 pi) has less than the current of the
+// particles.
+struct BlockSums {
+  Real rho = 0.0, momentum[3] = { 0.0 }, p[6] = { 0.0 }, curlB[3] = { 0.0 };
+
+  // state: density, velocity and pressure tensor in the cells.
+  BlockSums(const Box& block, const Array4<Real const>& state,
+            const Array4<Real const>& nodeB, const moment_fluid::InvDx& invDx) {
+    LoopOnCpu(block, [&](int i, int j, int k) {
+      rho += state(i, j, k, 0);
+      for (int c = 0; c < 3; ++c) {
+        const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+        momentum[c] += state(i, j, k, 0) * state(i, j, k, 1 + c);
+        curlB[c] += corner_diff<0>(nodeB, i, j, k, c2, c1, invDx) -
+                    corner_diff<0>(nodeB, i, j, k, c1, c2, invDx);
+      }
+      for (int c = 0; c < 6; ++c)
+        p[c] += state(i, j, k, 4 + c);
+    });
+  }
+
+  Real mean_pressure() const { return (p[0] + p[1] + p[2]) / 3.0; }
+  Real thermal_speed() const { return std::sqrt(mean_pressure() / rho); }
+  Real current() const {
+    return std::hypot(curlB[0], curlB[1], curlB[2]) / fourPI;
+  }
+  // Root mean square of P / mean - I.
+  Real anisotropy() const {
+    const Real mean = mean_pressure();
+    Real norm2 = 2.0 * (p[3] * p[3] + p[4] * p[4] + p[5] * p[5]);
+    for (int c = 0; c < 3; ++c)
+      norm2 += (p[c] - mean) * (p[c] - mean);
+    return std::sqrt(norm2 / 3.0) / mean;
+  }
+};
+
+// Mass, momentum, energy and thermal energy of electrons.
+struct ElectronSums {
+  Real mass = 0.0, momentum[3] = { 0.0, 0.0, 0.0 }, energy = 0.0, thermal = 0.0;
+
+  // Add a fraction of the electrons of a cell with the moments m.
+  void add(Real fraction, const Array4<Real const>& m, const IntVect& cell) {
+    if (!(m(cell, 0) > 0.0))
+      return;
+    mass += fraction * m(cell, 0);
+    for (int c = 0; c < 3; ++c) {
+      const Real flow = m(cell, 1 + c), flux = m(cell, 4 + c);
+      momentum[c] += fraction * flow;
+      energy += fraction * 0.5 * flux;
+      thermal += fraction * 0.5 * (flux - flow * flow / m(cell, 0));
+    }
+  }
+  void add(Real fraction, const ElectronSums& other) {
+    mass += fraction * other.mass;
+    for (int c = 0; c < 3; ++c)
+      momentum[c] += fraction * other.momentum[c];
+    energy += fraction * other.energy;
+    thermal += fraction * other.thermal;
+  }
+};
+
+// Sums over the cells of a connected part of the new region. missing is the
+// charge density that its particles lack, and edge are the electrons next to
+// the leaving cells.
+struct NewPart {
+  Real missing = 0.0, nCell = 0.0;
+  ElectronSums edge;
+};
+
+// The same for a part of the old region. absCharge is the charge without signs.
+struct OldPart {
+  Real missing = 0.0, absCharge = 0.0, nCell = 0.0, nLeaving = 0.0;
+
+  // The error of property B. Every cell keeps its share, so the changes add up
+  // to zero and no species gains mass.
+  Real error_per_cell() const { return missing / nCell; }
+};
+
+// Add up a list of structures of Real over all processes.
+template <class T> void sum_over_processes(Vector<T>& list) {
+  static_assert(std::is_standard_layout_v<T> && sizeof(T) % sizeof(Real) == 0);
+  // The region can vanish.
+  if (!list.empty())
+    ParallelDescriptor::ReduceRealSum(reinterpret_cast<Real*>(list.data()),
+                                      list.size() * sizeof(T) / sizeof(Real));
+}
+
+// Change of the velocity and factor of the pressure tensor.
+struct Compensation {
+  Real kick[3] = { 0.0, 0.0, 0.0 }, heat = 1.0;
+};
+
+// The change of the leaving electrons that removes the momentum and energy of
+// the added ones.
+Compensation find_compensation(const ElectronSums& added,
+                               const ElectronSums& leaving) {
+  Compensation result;
+  Real energy = added.energy;
+  for (int c = 0; c < 3; ++c) {
+    const Real du = -added.momentum[c] / leaving.mass;
+    result.kick[c] = du;
+    energy += du * (leaving.momentum[c] + 0.5 * leaving.mass * du);
+  }
+  result.heat = leaving.thermal > 0.0 ? 1.0 - energy / leaving.thermal : 0.0;
+  if (!(result.heat > 0.5))
+    Abort("#DYNAMICREGION: too little thermal energy in the cells that leave "
+          "the PIC region. Use more particles per cell.");
+  return result;
+}
+
+// Apply it to the moments of a cell.
+void shift_and_heat(const Array4<Real>& m, const IntVect& cell,
+                    const Compensation& change) {
   const Real rho = m(cell, 0);
   Real u0[3], u1[3];
   for (int c = 0; c < 3; ++c) {
     u0[c] = m(cell, 1 + c) / rho;
-    u1[c] = u0[c] + du[c];
+    u1[c] = u0[c] + change.kick[c];
     m(cell, 1 + c) = rho * u1[c];
   }
   for (int c = 0; c < 3; ++c)
     for (int d = c; d < 3; ++d) {
       Real& flux = m(cell, 4 + sym(c, d));
-      flux = heat * (flux - rho * u0[c] * u0[d]) + rho * u1[c] * u1[d];
+      flux = change.heat * (flux - rho * u0[c] * u0[d]) + rho * u1[c] * u1[d];
     }
 }
 
@@ -135,9 +247,39 @@ void Pic::read_restart_region() {
 }
 
 //==========================================================
-// Mark the blocks where a trigger fires. The averages over a block have less
-// noise than the cells, and J = curl(B) / (4 pi) has less than the current of
-// the particles.
+// Density, velocity and pressure tensor of the electrons in all cells.
+MultiFab Pic::get_electron_state() {
+  const int iLev = 0;
+  MomentFluid& fluid = *momentFluid;
+  const int s = fluid.neutralizer();
+  MultiFab state(boxArray(iLev), DistributionMap(iLev),
+                 PicParticles::nFluidState, 0);
+  fluid.get_tensor_state(s, nodeB[iLev], state);
+  if (momentFluidParam.dynamicRegion.maxAnisotropy <= 0.0 ||
+      fluid.n_moment(s) == 10)
+    return state;
+
+  // The state of a PIC cell has only the pressures of the fluid model. The
+  // particles know the whole tensor, unless they are too few for a pressure.
+  MultiFab moments(state.boxArray(), state.DistributionMap(), state.nComp(), 0);
+  moments.setVal(0.0);
+  parts[fluid.species_id(s)]->add_cell_moments(moments, iLev);
+  for (MFIter mfi(state); mfi.isValid(); ++mfi) {
+    const Array4<Real const> m = moments[mfi].const_array();
+    const Array4<Real> a = state[mfi].array();
+    LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
+      Real p[6];
+      if (particle_tensor(m, i, j, k, p))
+        for (int c = 0; c < 6; ++c)
+          a(i, j, k, 4 + c) = p[c];
+    });
+  }
+  return state;
+}
+
+//==========================================================
+// Mark the blocks where a trigger fires. The electrons are the species with the
+// largest charge per mass.
 Vector<int> Pic::find_pic_triggers() {
   const PicRegionMap& region = grid.pic_region();
   const DynamicRegionParam& param = momentFluidParam.dynamicRegion;
@@ -146,48 +288,21 @@ Vector<int> Pic::find_pic_triggers() {
     return isMarked;
 
   const int iLev = 0;
-  const BoxArray& ba = boxArray(iLev);
-  const DistributionMapping& dm = DistributionMap(iLev);
-  MomentFluid& fluid = *momentFluid;
-  // The electrons, or whatever species has the largest charge per mass.
-  const int s = fluid.neutralizer();
-  const int iSpecies = fluid.species_id(s);
-  const Real qom = std::abs(fluid.charge_per_mass(s));
+  const int s = momentFluid->neutralizer();
+  const Real qom = std::abs(momentFluid->charge_per_mass(s));
   const Real toKelvin = std::pow(fi->get_No2SiV(), 2) *
-                        fi->get_species_mass(iSpecies) * cProtonMassSI /
-                        cBoltzmannSI;
+                        fi->get_species_mass(momentFluid->species_id(s)) *
+                        cProtonMassSI / cBoltzmannSI;
+  const Box& domain = Geom(iLev).Domain();
+  const auto invDx = Geom(iLev).InvCellSizeArray();
+  const IntVect size = region.block_size();
 
-  // Density, velocity and pressure tensor of the fluid and the particles.
-  MultiFab state(ba, dm, PicParticles::nFluidState, 0);
-  fluid.get_tensor_state(s, nodeB[iLev], state);
-  if (param.maxAnisotropy > 0.0 && fluid.n_moment(s) < 10) {
-    // The state of a PIC cell has only the pressures of the fluid model. The
-    // particles know the whole tensor, unless they are too few for a pressure.
-    MultiFab moments(ba, dm, PicParticles::nFluidState, 0);
-    moments.setVal(0.0);
-    parts[iSpecies]->add_cell_moments(moments, iLev);
-    for (MFIter mfi(state); mfi.isValid(); ++mfi) {
-      const Array4<Real const> m = moments[mfi].const_array();
-      const Array4<Real> a = state[mfi].array();
-      LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
-        Real p[6];
-        if (particle_tensor(m, i, j, k, p))
-          for (int c = 0; c < 6; ++c)
-            a(i, j, k, 4 + c) = p[c];
-      });
-    }
-  }
-
-  RegionReport& r = regionReport_;
+  const MultiFab state = get_electron_state();
   Long nFired[3] = { 0, 0, 0 }, nLate = 0;
   electronSpeed_ = 0.0;
-  const auto invDx = Geom(iLev).InvCellSizeArray();
-  const moment_fluid::InvDx inv = { AMREX_D_DECL(invDx[0], invDx[1],
-                                                 invDx[2]) };
-  const IntVect size = region.block_size();
   for (MFIter mfi(state); mfi.isValid(); ++mfi) {
     const Box& box = mfi.validbox();
-    const IntVect low = box.smallEnd() - Geom(iLev).Domain().smallEnd();
+    const IntVect low = box.smallEnd() - domain.smallEnd();
     for (int d = 0; d < nDim; ++d)
       if (low[d] % size[d] != 0 || box.length(d) % size[d] != 0)
         Abort("#DYNAMICREGION: the size of every grid box must be a multiple "
@@ -199,33 +314,17 @@ Vector<int> Pic::find_pic_triggers() {
       const IntVect first =
           box.smallEnd() +
           IntVect{ AMREX_D_DECL(iBlock, jBlock, kBlock) } * size;
-      // Sums over the cells of the block.
-      Real rho = 0.0, m[3] = { 0.0 }, p[6] = { 0.0 }, curl[3] = { 0.0 };
-      LoopOnCpu(Box(first, first + size - 1), [&](int i, int j, int k) {
-        rho += a(i, j, k, 0);
-        for (int c = 0; c < 3; ++c) {
-          const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
-          m[c] += a(i, j, k, 0) * a(i, j, k, 1 + c);
-          curl[c] += corner_diff<0>(b, i, j, k, c2, c1, inv) -
-                     corner_diff<0>(b, i, j, k, c1, c2, inv);
-        }
-        for (int c = 0; c < 6; ++c)
-          p[c] += a(i, j, k, 4 + c);
-      });
-      const Real mean = (p[0] + p[1] + p[2]) / 3.0;
-      const Real thermalSpeed = std::sqrt(mean / rho);
-      const Real drift = std::hypot(curl[0], curl[1], curl[2]) / fourPI /
-                         (qom * rho * thermalSpeed);
-      Real norm2 = 2.0 * (p[3] * p[3] + p[4] * p[4] + p[5] * p[5]);
-      for (int c = 0; c < 3; ++c)
-        norm2 += (p[c] - mean) * (p[c] - mean);
-      const Real anisotropy = std::sqrt(norm2 / 3.0) / mean;
-      const Real te = mean / rho * toKelvin;
+      const BlockSums block(Box(first, first + size - 1), a, b,
+                            { AMREX_D_DECL(invDx[0], invDx[1], invDx[2]) });
+      const Real thermalSpeed = block.thermal_speed();
+      const Real te = block.mean_pressure() / block.rho * toKelvin;
 
-      const bool isFired[3] = { param.maxDrift > 0.0 && drift > param.maxDrift,
-                                param.maxAnisotropy > 0.0 &&
-                                    anisotropy > param.maxAnisotropy,
-                                param.maxTe > 0.0 && te > param.maxTe };
+      const bool isFired[3] = {
+        param.maxDrift > 0.0 &&
+            block.current() / (qom * block.rho * thermalSpeed) > param.maxDrift,
+        param.maxAnisotropy > 0.0 && block.anisotropy() > param.maxAnisotropy,
+        param.maxTe > 0.0 && te > param.maxTe
+      };
       for (int t = 0; t < 3; ++t)
         nFired[t] += isFired[t];
       if (!isFired[0] && !isFired[1] && !isFired[2])
@@ -234,18 +333,19 @@ Vector<int> Pic::find_pic_triggers() {
       nLate += particlesInitialized && !region.is_inside(first);
       // A direction with one cell has no buffer to cross.
       for (int d = 0; d < nDim; ++d)
-        if (Geom(iLev).Domain().length(d) > 1)
+        if (domain.length(d) > 1)
           electronSpeed_ = std::max(
-              electronSpeed_, (std::abs(m[d]) / rho + thermalSpeed) * invDx[d]);
+              electronSpeed_,
+              (std::abs(block.momentum[d]) / block.rho + thermalSpeed) *
+                  invDx[d]);
     });
   }
   ParallelDescriptor::ReduceIntMax(isMarked.data(), isMarked.size());
   ParallelDescriptor::ReduceLongSum(nFired, 3);
   ParallelDescriptor::ReduceLongSum(nLate);
   ParallelDescriptor::ReduceRealMax(electronSpeed_);
-  for (int t = 0; t < 3; ++t)
-    r.nFired[t] = nFired[t];
-  r.nLate += nLate;
+  std::copy(nFired, nFired + 3, regionReport_.nFired);
+  regionReport_.nLate += nLate;
   return isMarked;
 }
 
@@ -347,6 +447,51 @@ void Pic::convert_pic_cells() {
 }
 
 //==========================================================
+// Moments of the particles of every fluid in the cells, smooth in the cells
+// that leave the region. Their noise would become waves of the fluid.
+Vector<MultiFab> Pic::get_smooth_moments(const iMultiFab& change) {
+  const int iLev = 0;
+  constexpr int nSmooth = 2;
+  Vector<MultiFab> moments(momentFluid->n_species());
+  for (int s = 0; s < moments.size(); ++s) {
+    moments[s].define(change.boxArray(), change.DistributionMap(),
+                      PicParticles::nFluidState, 1);
+    moments[s].setVal(0.0);
+    parts[momentFluid->species_id(s)]->add_cell_moments(moments[s], iLev);
+    for (int n = 0; n < nSmooth; ++n)
+      smooth_leaving_cells(moments[s], change, Geom(iLev));
+  }
+  return moments;
+}
+
+//==========================================================
+// Delete the particles of the leaving cells. Multiply the weights of the
+// electrons in the edge cells of every part of the region by its factor.
+void Pic::remove_leaving_particles(const iMultiFab& change,
+                                   const iMultiFab& isEdge,
+                                   const Vector<Real>& factor) {
+  const int iLev = 0;
+  const PicRegionMap& region = grid.pic_region();
+  MultiFab weight(change.boxArray(), change.DistributionMap(), 1, 0);
+  for (int s = 0; s < momentFluid->n_species(); ++s) {
+    const bool isElectron = s == momentFluid->neutralizer();
+    for (MFIter mfi(weight); mfi.isValid(); ++mfi) {
+      const Array4<Real> w = weight[mfi].array();
+      const Array4<int const> sign = change[mfi].const_array();
+      const Array4<int const> edge = isEdge[mfi].const_array();
+      LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
+        const IntVect cell{ AMREX_D_DECL(i, j, k) };
+        if (sign(cell) < 0)
+          w(cell) = 0.0;
+        else
+          w(cell) = isElectron && edge(cell) ? factor[region.part(cell)] : 1.0;
+      });
+    }
+    parts[momentFluid->species_id(s)]->scale_weights(weight, iLev);
+  }
+}
+
+//==========================================================
 // Delete the particles of the cells that leave the region and return their
 // moments for the fluids. Only the electrons change, or whatever species has
 // the largest charge per mass:
@@ -366,31 +511,15 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
   const int iElectron = fluid.neutralizer();
   const Real qomElectron = fluid.charge_per_mass(iElectron);
 
-  Vector<MultiFab> moments(nFluid);
-  for (int s = 0; s < nFluid; ++s) {
-    moments[s].define(ba, dm, PicParticles::nFluidState, 1);
-    moments[s].setVal(0.0);
-    parts[fluid.species_id(s)]->add_cell_moments(moments[s], iLev);
-    // The noise of the particles would become waves of the fluid.
-    constexpr int nSmooth = 2;
-    for (int n = 0; n < nSmooth; ++n)
-      smooth_leaving_cells(moments[s], change, Geom(iLev));
-  }
+  Vector<MultiFab> moments = get_smooth_moments(change);
 
-  // The charge that every cell needs.
+  // The charge that every cell needs, first without its particles.
   MultiFab missing(ba, dm, 1, 0);
   div_node_to_center(nodeE[iLev], missing, Geom(iLev).InvCellSize());
   missing.mult(1.0 / fourPI);
 
-  // Sums over the parts of the new region: missing charge, number of cells, and
-  // mass, momentum and energy of the electrons next to the leaving cells.
-  enum { iCharge, iCell, iMass, iEnergy = iMass + 4, nPartSum };
-  const int nPart = region.n_part(), nOldPart = region.n_old_part();
-  Vector<Real> partSum(nPart * nPartSum, 0.0);
-  // Sums over the old parts: the error of property B, the charge without signs,
-  // the number of cells and the number of leaving cells.
-  enum { iError, iAbsCharge, iAllCell, iLeaving, nOldSum };
-  Vector<Real> oldSum(nOldPart * nOldSum, 0.0);
+  Vector<NewPart> newParts(region.n_part());
+  Vector<OldPart> oldParts(region.n_old_part());
   iMultiFab isEdge(ba, dm, 1, 0);
   isEdge.setVal(0);
   for (MFIter mfi(missing); mfi.isValid(); ++mfi) {
@@ -403,74 +532,64 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
       const int iOld = region.old_part(cell);
       if (iOld < 0)
         return;
-      Real* old = &oldSum[iOld * nOldSum];
+      OldPart& old = oldParts[iOld];
       for (int s = 0; s < nFluid; ++s) {
         const Real charge =
             fluid.charge_per_mass(s) * moments[s][mfi].const_array()(cell, 0);
         need(cell) -= charge;
-        old[iAbsCharge] += std::abs(charge);
+        old.absCharge += std::abs(charge);
       }
-      old[iError] += need(cell);
-      old[iAllCell] += 1.0;
+      old.missing += need(cell);
+      old.nCell += 1.0;
       if (sign(cell) < 0) {
-        old[iLeaving] += 1.0;
+        old.nLeaving += 1.0;
         return;
       }
-      Real* sum = &partSum[region.part(cell) * nPartSum];
-      sum[iCharge] += need(cell);
-      sum[iCell] += 1.0;
+      NewPart& part = newParts[region.part(cell)];
+      part.missing += need(cell);
+      part.nCell += 1.0;
       LoopOnCpu(Box(cell - 1, cell + 1), [&](int i2, int j2, int k2) {
         if (sign(i2, j2, k2) < 0)
           edge(cell) = 1;
       });
-      if (edge(cell)) {
-        for (int c = 0; c < 4; ++c)
-          sum[iMass + c] += electron(cell, c);
-        for (int c = 0; c < 3; ++c)
-          sum[iEnergy] += 0.5 * electron(cell, 4 + c);
-      }
+      if (edge(cell))
+        part.edge.add(1.0, electron, cell);
     });
   }
-  // The region can vanish.
-  if (nPart > 0)
-    ParallelDescriptor::ReduceRealSum(partSum.data(), partSum.size());
-  ParallelDescriptor::ReduceRealSum(oldSum.data(), oldSum.size());
+  sum_over_processes(newParts);
+  sum_over_processes(oldParts);
 
-  // The error per cell stays, so the changes add up to zero and no species
-  // gains mass.
-  Vector<Real> error(nOldPart);
-  for (int p = 0; p < nOldPart; ++p) {
-    const Real* old = &oldSum[p * nOldSum];
-    error[p] = old[iError] / old[iAllCell];
-    if (old[iAbsCharge] > 0.0)
+  for (const OldPart& old : oldParts)
+    if (old.absCharge > 0.0)
       regionReport_.chargeError = std::max(
-          regionReport_.chargeError, std::abs(old[iError]) / old[iAbsCharge]);
-  }
+          regionReport_.chargeError, std::abs(old.missing) / old.absCharge);
 
-  // Factors of the weights at the edge of every part, and what they change:
-  // momentum and energy of the electrons for every old part. Then the same for
-  // the leaving cells.
-  enum { jMomentum, jEnergy = 3, jMass, jFlow, jThermal = jFlow + 3, nShare };
-  Vector<Real> factor(nPart, 1.0), shares(nOldPart * nShare, 0.0);
-  for (int p = 0; p < nPart; ++p) {
-    const Real* sum = &partSum[p * nPartSum];
+  // What the changes of the weights and of the density add to the electrons of
+  // every old part, and the electrons that leave.
+  Vector<ElectronSums> added(oldParts.size()), leaving(oldParts.size());
+
+  // Factors of the weights at the edge of every part.
+  Vector<Real> factor(newParts.size(), 1.0);
+  for (int p = 0; p < newParts.size(); ++p) {
+    const NewPart& part = newParts[p];
     const int iOld = region.old_part_of(p);
-    if (oldSum[iOld * nOldSum + iLeaving] == 0.0)
+    const OldPart& old = oldParts[iOld];
+    if (old.nLeaving == 0.0)
       continue;
-    const Real mass = sum[iMass];
-    const Real f = mass > 0.0 ? (sum[iCharge] - error[iOld] * sum[iCell]) /
-                                    (qomElectron * mass)
-                              : 1.0;
+    const Real f = part.edge.mass > 0.0
+                       ? (part.missing - old.error_per_cell() * part.nCell) /
+                             (qomElectron * part.edge.mass)
+                       : 1.0;
     if (!(std::abs(f) < 0.5))
       Abort("#DYNAMICREGION: too few electrons in the PIC region next to the "
             "cells that leave it. Use more particles per cell.");
     factor[p] = 1.0 + f;
     // One process counts the parts, because the sum over all processes follows.
     if (ParallelDescriptor::IOProcessor())
-      for (int c = 0; c < 4; ++c)
-        shares[iOld * nShare + jMomentum + c] += f * sum[iMass + 1 + c];
+      added[iOld].add(f, part.edge);
   }
 
+  // Density of the electrons in the leaving cells.
   Long nLeft = 0, nEntered = 0;
   Real maxChange = 0.0;
   for (MFIter mfi(missing); mfi.isValid(); ++mfi) {
@@ -488,24 +607,17 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
         return;
       }
       const int p = region.old_part(cell);
-      Real* share = &shares[p * nShare];
-      const Real f = (need(cell) - error[p]) / (qomElectron * m(cell, 0));
+      const Real f = (need(cell) - oldParts[p].error_per_cell()) /
+                     (qomElectron * m(cell, 0));
       maxChange = std::max(maxChange, std::abs(f));
-      for (int c = 0; c < 3; ++c) {
-        share[jMomentum + c] += f * m(cell, 1 + c);
-        share[jEnergy] += f * 0.5 * m(cell, 4 + c);
-      }
+      added[p].add(f, m, cell);
       for (int c = 0; c < PicParticles::nFluidState; ++c)
         m(cell, c) *= 1.0 + f;
-      share[jMass] += m(cell, 0);
-      for (int c = 0; c < 3; ++c) {
-        share[jFlow + c] += m(cell, 1 + c);
-        share[jThermal] += 0.5 * (m(cell, 4 + c) -
-                                  m(cell, 1 + c) * m(cell, 1 + c) / m(cell, 0));
-      }
+      leaving[p].add(1.0, m, cell);
     });
   }
-  ParallelDescriptor::ReduceRealSum(shares.data(), shares.size());
+  sum_over_processes(added);
+  sum_over_processes(leaving);
   ParallelDescriptor::ReduceRealMax(maxChange);
   ParallelDescriptor::ReduceLongSum(nLeft);
   ParallelDescriptor::ReduceLongSum(nEntered);
@@ -517,52 +629,22 @@ Vector<MultiFab> Pic::take_leaving_cells(const iMultiFab& change) {
   regionReport_.electronChange =
       std::max(regionReport_.electronChange, maxChange);
 
-  // Change of the velocity and factor of the pressure tensor in every old part.
-  Vector<Real> kick(nOldPart * 3, 0.0), heat(nOldPart, 1.0);
-  for (int p = 0; p < nOldPart; ++p) {
-    const Real* share = &shares[p * nShare];
-    if (oldSum[p * nOldSum + iLeaving] == 0.0)
-      continue;
-    Real energy = share[jEnergy];
-    for (int c = 0; c < 3; ++c) {
-      const Real du = -share[jMomentum + c] / share[jMass];
-      kick[3 * p + c] = du;
-      energy += du * (share[jFlow + c] + 0.5 * share[jMass] * du);
-    }
-    const Real thermal = share[jThermal];
-    heat[p] = thermal > 0.0 ? 1.0 - energy / thermal : 0.0;
-    if (!(heat[p] > 0.5))
-      Abort("#DYNAMICREGION: too little thermal energy in the cells that leave "
-            "the PIC region. Use more particles per cell.");
-  }
-
-  MultiFab weight(ba, dm, 1, 0);
-  for (MFIter mfi(weight); mfi.isValid(); ++mfi) {
-    const Array4<Real> w = weight[mfi].array();
+  // The leaving electrons take back the momentum and energy.
+  Vector<Compensation> compensation(oldParts.size());
+  for (int p = 0; p < oldParts.size(); ++p)
+    if (oldParts[p].nLeaving > 0.0)
+      compensation[p] = find_compensation(added[p], leaving[p]);
+  for (MFIter mfi(change); mfi.isValid(); ++mfi) {
     const Array4<int const> sign = change[mfi].const_array();
-    const Array4<int const> edge = isEdge[mfi].const_array();
     const Array4<Real> m = moments[iElectron][mfi].array();
     LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
       const IntVect cell{ AMREX_D_DECL(i, j, k) };
-      w(cell) = edge(cell) ? factor[region.part(cell)] : 1.0;
-      if (sign(cell) >= 0)
-        return;
-      w(cell) = 0.0;
-      const int p = region.old_part(cell);
-      shift_and_heat(m, cell, &kick[3 * p], heat[p]);
+      if (sign(cell) < 0)
+        shift_and_heat(m, cell, compensation[region.old_part(cell)]);
     });
   }
-  parts[fluid.species_id(iElectron)]->scale_weights(weight, iLev);
-  // The other species only lose the particles of the leaving cells.
-  for (MFIter mfi(weight); mfi.isValid(); ++mfi) {
-    const Array4<Real> w = weight[mfi].array();
-    LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
-      w(i, j, k) = w(i, j, k) == 0.0 ? 0.0 : 1.0;
-    });
-  }
-  for (int s = 0; s < nFluid; ++s)
-    if (s != iElectron)
-      parts[fluid.species_id(s)]->scale_weights(weight, iLev);
+
+  remove_leaving_particles(change, isEdge, factor);
   return moments;
 }
 

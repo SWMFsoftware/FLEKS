@@ -1426,9 +1426,16 @@ public:
 
   int sup_id() const { return supID; }
 
+  // -------------- Moment fluids (src/ParticlesFluid.cpp) --------------
   // Conversion from and to a moment fluid (#MOMENTFLUID). The components of a
   // state are the mass density, the velocity and the six pressure components.
   static constexpr int nFluidState = 10;
+  // Add the mass, momentum and momentum flux densities of the particles to the
+  // cells that contain them. No ghost cells are needed.
+  void add_cell_moments(amrex::MultiFab& momentMF, int iLev);
+  // Multiply the weights of the particles in a cell by a factor. A factor of 0
+  // deletes them.
+  void scale_weights(const amrex::MultiFab& factorMF, int iLev);
   // Add the mass, momentum and momentum flux densities of the particles at the
   // position x + shift * v to the cells, with the weights of sum_to_center().
   // stateMF needs two ghost cells, and |shift * v| must stay below one cell.
@@ -1444,12 +1451,6 @@ public:
   void drift(amrex::Real dt);
 
   // ------------- PIC region (src/ParticlesInterface.cpp) -------------
-  // Add the mass, momentum and momentum flux densities of the particles to the
-  // cells that contain them. No ghost cells are needed.
-  void add_cell_moments(amrex::MultiFab& momentMF, int iLev);
-  // Multiply the weights of the particles in a cell by a factor. A factor of 0
-  // deletes them.
-  void scale_weights(const amrex::MultiFab& factorMF, int iLev);
   // Add the mass flux of the next push with E at the midpoint to the nodes at
   // the interface. Call SumBoundary() afterwards.
   void add_interface_flux(amrex::MultiFab& nodeFlux,

@@ -152,12 +152,13 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
 - Uses theta = 0.5 and ratioDivC2C = 0. Energy is conserved to the solver
   tolerance; mass and Gauss's law to round-off.
 - Refuses AMR, non-periodic boundaries, bodies, sources, SWMF coupling and
-  several field options. `Pic::init_moment_fluid` has the list.
+  several field options. `Pic::check_moment_fluid_options` has the list.
 - **Constraint:** the fluid adapts to PIC. Do not change the mover, the deposits,
   the time levels or the Gauss's law correction for it. Without the command,
   results must stay identical.
 - Key files: `src/MomentFluid*.cpp`, `src/PicMomentFluid.cpp`,
-  `src/ParticlesInterface.cpp`, `src/PicRegionMap.cpp`, `src/PicDynamicRegion.cpp`;
+  `src/ParticlesInterface.cpp`, `src/ParticlesFluid.cpp`, `src/PicRegionMap.cpp`,
+  `src/PicDynamicRegion.cpp`;
   algorithm in `doc/Algorithm.tex`; design and results in
   `docs/plans/2026-12-22-pic-multifluid.md` and
   `docs/plans/2026-12-26-dynamic-pic-region.md`; tests in

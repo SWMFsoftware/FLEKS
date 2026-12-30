@@ -234,7 +234,9 @@ public:
   //
   // MomentFluid.cpp
   template <int nP> void predict_density(int iSpecies);
+  void calc_B_change(const amrex::MultiFab& nodeE);
   template <int nP> void transport_species(int iSpecies);
+  void add_species_current(int iSpecies, amrex::MultiFab& nodeJ) const;
   template <int nP>
   void candidate_velocity(int iSpecies, const amrex::MultiFab& nodeE);
   template <int nP> void accept_species(int iSpecies);
@@ -244,6 +246,8 @@ public:
   void add_species_response(int iSpecies);
   void calc_diffusion_work(const amrex::MultiFab& nodeE);
   void candidate_energy(int iSpecies);
+  bool extra_divergence(int iSpecies, const amrex::MFIter& mfi,
+                        bool useNewVelocity, amrex::FArrayBox& divFab) const;
   amrex::Long count_bad_cells(int iSpecies) const;
   void pressure_tensor(int iSpecies, const amrex::MFIter& mfi,
                        const amrex::Array4<amrex::Real const>& y, bool useMidB,
@@ -257,6 +261,9 @@ public:
   void set_viscosity_density();
   void add_transport_diffusion(int iSpecies, const amrex::MFIter& mfi,
                                amrex::FArrayBox& diffFab) const;
+  void add_diffusion_divergence(int iSpecies, const amrex::MFIter& mfi,
+                                bool useNewVelocity,
+                                amrex::FArrayBox& divFab) const;
   void fill_neutral_density(int iSpecies, const amrex::MFIter& mfi,
                             amrex::FArrayBox& rhoFab) const;
   bool borrow_species_energy(int iSpecies);
@@ -264,9 +271,10 @@ public:
   void define_mask(const amrex::BoxArray& ba,
                    const amrex::DistributionMapping& dm);
   void add_interface_diffusion(const amrex::MFIter& mfi);
-  void interface_divergence(int iSpecies, const amrex::MFIter& mfi,
-                            bool useNewVelocity,
-                            amrex::FArrayBox& divFab) const;
+  void reset_particle_velocity(int iSpecies);
+  void add_interface_divergence(int iSpecies, const amrex::MFIter& mfi,
+                                bool useNewVelocity,
+                                amrex::FArrayBox& divFab) const;
 
 private:
   struct Species {

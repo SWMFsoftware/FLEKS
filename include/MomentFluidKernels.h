@@ -179,6 +179,98 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void rotate_tensor(Real z[6],
   z[2] += mean;
 }
 
+// The product x * y, linearized around x0 * y0. A pass multiplies unknowns of
+// the last pass only with values at the start of the step.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real linearized(Real x, Real x0,
+                                                         Real y, Real y0) {
+  return x * y0 + x0 * (y - y0);
+}
+
+// The values of a cell that set its new pressure in a pass. 0 stands for the
+// start of the step, the others are from the last pass.
+template <int nP> struct PassCell {
+  // Velocity, and its gradient [component][direction].
+  Real u0[3], u[3], gu0[3][3], gu[3][3];
+  // The stored pressure components and their gradients.
+  Real p0[nP], p[nP], gp0[nP][3], gp[nP][3];
+  // Rate of change by the dissipation.
+  Real heat[nP];
+
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real div0() const {
+    return gu0[0][0] + gu0[1][1] + gu0[2][2];
+  }
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real div() const {
+    return gu[0][0] + gu[1][1] + gu[2][2];
+  }
+  // Part d of u.grad(p) for the component c.
+  AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real advection(int c, int d) const {
+    return linearized(u[d], u0[d], gp[c][d], gp0[c][d]);
+  }
+};
+
+// The midpoint pressure pn after a half step h2 for the three fluid models.
+//
+// Five moments: dp/dt = -u.grad(p) - gamma p div(u).
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void new_pressure_5(
+    PassCell<1> const& cell, Real h2, Real pn[1]) {
+  Real loss =
+      gammaFluid * linearized(cell.p[0], cell.p0[0], cell.div(), cell.div0());
+  for (int d = 0; d < nDim; ++d)
+    loss += cell.advection(0, d);
+  pn[0] = cell.p0[0] - h2 * (loss - cell.heat[0]);
+}
+
+// Six moments: the mean pressure p and the anisotropy q = p_par - p_perp. dir
+// is the direction of the magnetic field, chi says how well the pressure
+// follows it, and relax isotropizes.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void new_pressure_6(
+    PassCell<2> const& cell, Real h2, const Real dir[3], Real chi, Real relax,
+    Real pn[2]) {
+  const Real div = cell.div(), div0 = cell.div0();
+  // Strain along the field without the compression.
+  Real strain = -div / 3.0, strain0 = -div0 / 3.0;
+  for (int c = 0; c < 3; ++c)
+    for (int d = 0; d < nDim; ++d) {
+      strain += dir[c] * dir[d] * cell.gu[c][d];
+      strain0 += dir[c] * dir[d] * cell.gu0[c][d];
+    }
+  const Real p0 = cell.p0[0], p = cell.p[0], q0 = cell.p0[1], q = cell.p[1];
+  Real lossP = gammaFluid * linearized(p, p0, div, div0) +
+               2.0 / 3.0 * chi * linearized(q, q0, strain, strain0);
+  Real lossQ = gammaFluid * linearized(q, q0, div, div0) +
+               chi * linearized(3.0 * p + q, 3.0 * p0 + q0, strain, strain0);
+  for (int d = 0; d < nDim; ++d) {
+    lossP += cell.advection(0, d);
+    lossQ += cell.advection(1, d);
+  }
+  pn[0] = p0 - h2 * (lossP - cell.heat[0]);
+  pn[1] = (q0 - h2 * (lossQ - cell.heat[1])) / (1.0 + relax);
+}
+
+// Ten moments: the pressure tensor. b is q h2 / m times the magnetic field at
+// the start of the step and db the same for its change.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void new_pressure_10(
+    PassCell<6> const& cell, Real h2, const Real b[3], const Real db[3],
+    Real relax, Real pn[6]) {
+  const auto &p0 = cell.p0, &p = cell.p;
+  const auto &gu0 = cell.gu0, &gu = cell.gu;
+  const Real div = cell.div(), div0 = cell.div0();
+  turn_tensor(p0, db, pn);
+  for (int m = 0; m < 3; ++m)
+    for (int n = m; n < 3; ++n) {
+      const int c = sym(m, n);
+      Real loss = linearized(p[c], p0[c], div, div0);
+      for (int d = 0; d < nDim; ++d) {
+        const int md = sym(m, d), dn = sym(n, d);
+        loss += cell.advection(c, d) +
+                linearized(p[md], p0[md], gu[n][d], gu0[n][d]) +
+                linearized(p[dn], p0[dn], gu[m][d], gu0[m][d]);
+      }
+      pn[c] += p0[c] - h2 * (loss - cell.heat[c]);
+    }
+  rotate_tensor(pn, b, relax);
+}
+
 // Smallest (isMax = false) or largest eigenvalue of a symmetric 3x3 matrix.
 template <bool isMax>
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real

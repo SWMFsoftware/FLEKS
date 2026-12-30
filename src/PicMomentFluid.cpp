@@ -10,36 +10,14 @@
 using namespace amrex;
 
 //==========================================================
-// Check that the options work with #MOMENTFLUID and create the fluids. A later
-// session can change species from particles to fluids or back.
-void Pic::init_moment_fluid() {
-  const bool useRegion = !momentFluidParam.picRegion.empty();
-  if (useRegion && !momentFluidParam.use)
-    Abort("#PICREGION needs #MOMENTFLUID.");
-  if (!useRegion && momentFluidParam.dynamicRegion.use)
-    Abort("#DYNAMICREGION needs #PICREGION. Its regionStr can be \"none\".");
-  if (!momentFluidParam.use) {
-    if (!momentFluid)
-      return;
-    if (!hasDiscretization_) {
-      fsolver.theta = thetaInput_;
-      fsolver.coefDiff = coefDiffInput_;
-    }
-    if (particlesInitialized)
-      convert_species(nullptr);
-    else
-      momentFluid.reset();
-    return;
-  }
-
+// Stop if an option does not work with #MOMENTFLUID.
+void Pic::check_moment_fluid_options() const {
   auto reject = [](bool isBad, const std::string& what) {
     if (isBad)
       Abort("#MOMENTFLUID does not support " + what + ".");
   };
   if (!usePIC || !solveEM || fieldSolverMode != PicSolverMode::Implicit)
     Abort("#MOMENTFLUID needs the implicit field solver (#SOLVEEM T).");
-  // The exchange of particles with the fluid runs on the host.
-  reject(fleksUseGpu && useRegion, "#PICREGION on GPUs");
   reject(n_lev_max() > 1 && has_refinement_regions(), "mesh refinement");
   reject(use_body(), "#BODY");
   reject(intrinsicB_ && intrinsicB_->is_active(),
@@ -72,30 +50,63 @@ void Pic::init_moment_fluid() {
   if (hasDiscretization_ && (fsolver.theta != 0.5 || fsolver.coefDiff != 0.0))
     Abort("#MOMENTFLUID needs theta = 0.5 and ratioDivC2C = 0 in "
           "#DISCRETIZATION.");
+}
+
+//==========================================================
+// Stop if an option does not work with #PICREGION or #DYNAMICREGION.
+void Pic::check_pic_region_options() const {
+  // The exchange of particles with the fluid runs on the host.
+  if (fleksUseGpu)
+    Abort("#MOMENTFLUID does not support #PICREGION on GPUs.");
+  if (particlesInitialized && !has_pic_region())
+    Abort("#PICREGION cannot start in a later session.");
+  if (!momentFluidParam.useDissipation)
+    Abort("#PICREGION needs useDissipation = T in #MOMENTFLUID.");
+  if (solveFieldInCoMov)
+    Abort("#PICREGION does not support #COMOVING.");
+  if (!doCorrectDivE)
+    Abort("#PICREGION needs the correction of div(E) (#DIVE).");
+  const int nPart = product(pInfo.nPartPerCell);
+  if (momentFluidParam.dynamicRegion.use && (nPart < 6 || nPart % 2 != 0))
+    Abort("#DYNAMICREGION needs an even number of at least 6 particles per "
+          "cell in #PARTICLES.");
+  for (int i = 0; i < nSpecies; ++i)
+    if (momentFluidParam.n_moment(i) == 0)
+      Abort("#PICREGION needs an nMoment that is not 0 for every species.");
+}
+
+//==========================================================
+// Check the options and create the fluids. A later session can change species
+// from particles to fluids or back.
+void Pic::init_moment_fluid() {
+  const bool useRegion = !momentFluidParam.picRegion.empty();
+  if (useRegion && !momentFluidParam.use)
+    Abort("#PICREGION needs #MOMENTFLUID.");
+  if (!useRegion && momentFluidParam.dynamicRegion.use)
+    Abort("#DYNAMICREGION needs #PICREGION. Its regionStr can be \"none\".");
+  if (!momentFluidParam.use) {
+    if (!momentFluid)
+      return;
+    if (!hasDiscretization_) {
+      fsolver.theta = thetaInput_;
+      fsolver.coefDiff = coefDiffInput_;
+    }
+    if (particlesInitialized)
+      convert_species(nullptr);
+    else
+      momentFluid.reset();
+    return;
+  }
+
+  check_moment_fluid_options();
+  if (useRegion)
+    check_pic_region_options();
   if (!momentFluid) {
     thetaInput_ = fsolver.theta;
     coefDiffInput_ = fsolver.coefDiff;
   }
   fsolver.theta = 0.5;
   fsolver.coefDiff = 0.0;
-
-  if (useRegion) {
-    if (particlesInitialized && !has_pic_region())
-      Abort("#PICREGION cannot start in a later session.");
-    if (!momentFluidParam.useDissipation)
-      Abort("#PICREGION needs useDissipation = T in #MOMENTFLUID.");
-    if (solveFieldInCoMov)
-      Abort("#PICREGION does not support #COMOVING.");
-    if (!doCorrectDivE)
-      Abort("#PICREGION needs the correction of div(E) (#DIVE).");
-    const int nPart = product(pInfo.nPartPerCell);
-    if (momentFluidParam.dynamicRegion.use && (nPart < 6 || nPart % 2 != 0))
-      Abort("#DYNAMICREGION needs an even number of at least 6 particles per "
-            "cell in #PARTICLES.");
-    for (int i = 0; i < nSpecies; ++i)
-      if (momentFluidParam.n_moment(i) == 0)
-        Abort("#PICREGION needs an nMoment that is not 0 for every species.");
-  }
 
   bool isSame = bool(momentFluid);
   bool hasParticles = useRegion;
@@ -228,6 +239,94 @@ Real Pic::fit_particle_charge(const std::vector<int>& iSpecies,
 }
 
 //==========================================================
+// Moments of the particles at the cell centers, at the positions x + shift * v.
+MultiFab Pic::particle_center_moments(int i, Real shift) {
+  const int iLev = 0;
+  MultiFab moments(boxArray(iLev), DistributionMap(iLev),
+                   PicParticles::nFluidState, 2);
+  moments.setVal(0.0);
+  parts[i]->add_center_moments(moments, shift, iLev);
+  moments.SumBoundary(Geom(iLev).periodicity());
+  return moments;
+}
+
+//==========================================================
+// Mass, momentum (3) and energy of a species, which is a fluid or particles.
+GpuArray<Real, 5> Pic::total_species_moments(int i) {
+  if (fluid_index(i) >= 0)
+    return momentFluid->total_moments(fluid_index(i));
+  const auto local = parts[i]->total_moments(true);
+  GpuArray<Real, 5> total;
+  for (int c = 0; c < 5; ++c)
+    total[c] = local[c];
+  ParallelDescriptor::ReduceRealSum(total.data(), 5);
+  return total;
+}
+
+//==========================================================
+// Replace the particles of some species by the new fluid. Their charge density
+// becomes target. shift moves their positions to the time of E and B. Returns
+// the largest relative error of the charge density.
+Real Pic::convert_to_fluid(const std::vector<int>& iSpecies,
+                           MomentFluid& newFluid, const MultiFab& target,
+                           Real shift) {
+  for (int i : iSpecies)
+    parts[i]->drift(shift);
+  const Real error = fit_particle_charge(iSpecies, target);
+  for (int i : iSpecies) {
+    if (newFluid.set_from_moments(newFluid.index_of(i), nodeB[0],
+                                  particle_center_moments(i, 0.0)) > 0)
+      Abort("#MOMENTFLUID: a cell has no density or pressure when species " +
+            std::to_string(i) + " changes from particles to a fluid.");
+    parts[i]->release_particle_backup();
+    parts[i]->clearParticles();
+  }
+  return error;
+}
+
+//==========================================================
+// Create the particles of some species that are fluids now. They take over the
+// charge density. shift moves them from the time of E and B to the time of
+// their positions. Returns the largest relative error of the charge density.
+Real Pic::convert_to_particles(const std::vector<int>& iSpecies, Real shift) {
+  const int iLev = 0;
+  const BoxArray& ba = boxArray(iLev);
+  const DistributionMapping& dm = DistributionMap(iLev);
+  MultiFab target(ba, dm, 1, 0);
+  target.setVal(0.0);
+  for (int i : iSpecies) {
+    const int iFluid = fluid_index(i);
+    MultiFab::Saxpy(target, momentFluid->charge_per_mass(iFluid),
+                    momentFluid->get_state(iFluid)[iLev], 0, 0, 1, 0);
+    MultiFab state(ba, dm, PicParticles::nFluidState, 0);
+    momentFluid->get_tensor_state(iFluid, nodeB[iLev], state);
+    parts[i]->sample_fluid_state(state, iLev);
+  }
+  const Real error = fit_particle_charge(iSpecies, target);
+  for (int i : iSpecies)
+    parts[i]->drift(shift);
+  return error;
+}
+
+//==========================================================
+// One line with the relative changes of the total moments of a species that has
+// changed.
+void Pic::report_species_change(int i, const GpuArray<Real, 5>& before) {
+  const GpuArray<Real, 5> after = total_species_moments(i);
+  // Momentum of a flow with the total energy.
+  const Real scale = std::sqrt(2.0 * before[0] * before[4]);
+  Real momentum = 0.0;
+  for (int c = 1; c < 4; ++c)
+    momentum = std::max(momentum, std::abs(after[c] - before[c]) / scale);
+  Print() << printPrefix << "species " << i << " changed from "
+          << (fluid_index(i) >= 0 ? "particles to a fluid"
+                                  : "a fluid to particles")
+          << ". Relative change of mass " << std::setprecision(3)
+          << after[0] / before[0] - 1.0 << ", momentum " << momentum
+          << ", energy " << after[4] / before[4] - 1.0 << std::endl;
+}
+
+//==========================================================
 // Change species between particles and fluids at the time of E and B.
 //
 // A fluid takes its moments from the particles with the weights of the charge
@@ -248,7 +347,6 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
   const BoxArray& ba = boxArray(iLev);
   const DistributionMapping& dm = DistributionMap(iLev);
   const Periodicity period = Geom(iLev).periodicity();
-  constexpr int nState = PicParticles::nFluidState;
   if (newFluid)
     newFluid->define(ba, dm, Geom(iLev));
 
@@ -258,92 +356,44 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
   const Real halfOld = 0.5 * (dtNextPush_ >= 0.0 ? dtNextPush_ : dtNow);
   const Real halfNew = 0.5 * dtNow;
 
-  auto new_index = [&](int i) { return newFluid ? newFluid->index_of(i) : -1; };
-  auto particle_moments = [&](int i, Real shift) {
-    MultiFab moments(ba, dm, nState, 2);
-    moments.setVal(0.0);
-    parts[i]->add_center_moments(moments, shift, iLev);
-    moments.SumBoundary(period);
-    return moments;
-  };
-  auto particle_total = [&](int i) {
-    const auto local = parts[i]->total_moments(true);
-    GpuArray<Real, 5> total;
-    for (int c = 0; c < 5; ++c)
-      total[c] = local[c];
-    ParallelDescriptor::ReduceRealSum(total.data(), 5);
-    return total;
-  };
-
   nodeE[iLev].FillBoundary(period);
   nodeB[iLev].FillBoundary(period);
   div_node_to_center(nodeE[iLev], centerDivE[iLev], Geom(iLev).InvCellSize());
 
-  // Charge density of the species that become particles or fluids: what div(E)
-  // needs without the charge of all others.
+  // Charge density of the particles that become fluids: what div(E) needs
+  // without the charge of all others.
   MultiFab target(ba, dm, 1, 0);
   MultiFab::Copy(target, centerDivE[iLev], 0, 0, 1, 0);
   target.mult(1.0 / fourPI);
   std::vector<int> toFluid, toParticles;
   Vector<GpuArray<Real, 5> > before(nSpecies);
   for (int i = 0; i < nSpecies; ++i) {
-    const int iOld = fluid_index(i), iNew = new_index(i);
-    before[i] =
-        iOld >= 0 ? momentFluid->total_moments(iOld) : particle_total(i);
+    before[i] = total_species_moments(i);
     const Real qom = fi->get_species_charge(i) / fi->get_species_mass(i);
-    if (iOld >= 0)
-      MultiFab::Saxpy(target, -qom, momentFluid->get_state(iOld)[iLev], 0, 0, 1,
-                      0);
-    if (iOld < 0 && iNew < 0)
-      MultiFab::Saxpy(target, -qom, particle_moments(i, -halfOld), 0, 0, 1, 0);
-    if (iOld < 0 && iNew >= 0)
+    const int iOld = fluid_index(i);
+    const int iNew = newFluid ? newFluid->index_of(i) : -1;
+    if (iOld >= 0) {
+      const MultiFab& state = momentFluid->get_state(iOld)[iLev];
+      MultiFab::Saxpy(target, -qom, state, 0, 0, 1, 0);
+      if (iNew >= 0)
+        MultiFab::Copy(newFluid->get_state(iNew)[iLev], state, 0, 0,
+                       state.nComp(), 0);
+      else
+        toParticles.push_back(i);
+    } else if (iNew >= 0) {
       toFluid.push_back(i);
-    if (iOld >= 0 && iNew < 0)
-      toParticles.push_back(i);
-    if (iOld >= 0 && iNew >= 0)
-      MultiFab::Copy(newFluid->get_state(iNew)[iLev],
-                     momentFluid->get_state(iOld)[iLev], 0, 0,
-                     momentFluid->get_state(iOld)[iLev].nComp(), 0);
+    } else {
+      MultiFab::Saxpy(target, -qom, particle_center_moments(i, -halfOld), 0, 0,
+                      1, 0);
+    }
   }
 
   Real chargeError = 0.0;
-  if (!toFluid.empty()) {
-    for (int i : toFluid)
-      parts[i]->drift(-halfOld);
-    chargeError = fit_particle_charge(toFluid, target);
-    for (int i : toFluid) {
-      if (newFluid->set_from_moments(new_index(i), nodeB[iLev],
-                                     particle_moments(i, 0.0)) > 0)
-        Abort("#MOMENTFLUID: a cell has no density or pressure when species " +
-              std::to_string(i) + " changes from particles to a fluid.");
-      parts[i]->release_particle_backup();
-      parts[i]->clearParticles();
-    }
-  }
-  if (!toParticles.empty()) {
-    // The particles take over the charge of their fluids.
-    target.setVal(0.0);
-    for (int i : toParticles) {
-      const int iOld = fluid_index(i);
-      const Real qom = fi->get_species_charge(i) / fi->get_species_mass(i);
-      MultiFab::Saxpy(target, qom, momentFluid->get_state(iOld)[iLev], 0, 0, 1,
-                      0);
-      MultiFab stateMF(ba, dm, nState, 0);
-      momentFluid->get_tensor_state(iOld, nodeB[iLev], stateMF);
-      parts[i]->sample_fluid_state(stateMF, iLev);
-    }
+  if (!toFluid.empty())
+    chargeError = convert_to_fluid(toFluid, *newFluid, target, -halfOld);
+  if (!toParticles.empty())
     chargeError =
-        std::max(chargeError, fit_particle_charge(toParticles, target));
-    for (int i : toParticles)
-      parts[i]->drift(halfNew);
-  }
-
-  // The number of particles changes, but not the mass.
-  for (const auto& list : { toFluid, toParticles })
-    for (int i : list)
-      if (!logCount0_.empty())
-        logCount0_[i] = -1.0;
-
+        std::max(chargeError, convert_to_particles(toParticles, halfNew));
   momentFluid = std::move(newFluid);
 
   if (has_particle_species())
@@ -361,25 +411,13 @@ void Pic::convert_species(std::unique_ptr<MomentFluid> newFluid) {
     sum_to_center(false);
   }
 
-  auto report = [&](int i, const std::string& text) {
-    const int iFluid = fluid_index(i);
-    const auto after =
-        iFluid >= 0 ? momentFluid->total_moments(iFluid) : particle_total(i);
-    const auto& old = before[i];
-    // Momentum of a flow with the total energy.
-    const Real scale = std::sqrt(2.0 * old[0] * old[4]);
-    Real momentum = 0.0;
-    for (int c = 1; c < 4; ++c)
-      momentum = std::max(momentum, std::abs(after[c] - old[c]) / scale);
-    Print() << printPrefix << "species " << i << " changed from " << text
-            << ". Relative change of mass " << std::setprecision(3)
-            << after[0] / old[0] - 1.0 << ", momentum " << momentum
-            << ", energy " << after[4] / old[4] - 1.0 << std::endl;
-  };
-  for (int i : toFluid)
-    report(i, "particles to a fluid");
-  for (int i : toParticles)
-    report(i, "a fluid to particles");
+  for (const auto& list : { toFluid, toParticles })
+    for (int i : list) {
+      report_species_change(i, before[i]);
+      // The number of particles changes, but not the mass.
+      if (!logCount0_.empty())
+        logCount0_[i] = -1.0;
+    }
   if (!has_particle_species())
     check_moment_fluid_charge();
   Print() << printPrefix << "largest error of the charge density after the "
@@ -663,6 +701,26 @@ void Pic::advance_particles_and_interface() {
           " next to the PIC region. Reduce the time step or use more particles "
           "per cell.");
   fluid.accept();
+}
+
+//==========================================================
+Real Pic::sum_moments_with_fluid(int i) {
+  const int iFluid = fluid_index(i);
+  MultiFab& sumMF = nodePlasma[i][0];
+  if (!has_particles(i))
+    return momentFluid->fill_node_moments(iFluid, nodeB[0], sumMF);
+  Real energy = parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt());
+  if (iFluid < 0)
+    return energy;
+  // Add the fluid outside the PIC region to the moments of the particles, which
+  // are not converted yet.
+  MultiFab fluidMF(sumMF.boxArray(), sumMF.DistributionMap(), sumMF.nComp(),
+                   sumMF.nGrow());
+  energy += momentFluid->fill_node_moments(iFluid, nodeB[0], fluidMF, true);
+  const Real sign = parts[i]->get_charge() < 0.0 ? -1.0 : 1.0;
+  fluidMF.mult(sign / parts[i]->get_mass(), fluidMF.nGrow());
+  MultiFab::Add(sumMF, fluidMF, 0, 0, sumMF.nComp(), sumMF.nGrow());
+  return energy;
 }
 
 //==========================================================
