@@ -1219,24 +1219,25 @@ void Pic::smooth_moments() {
   const Real coefSmooth =
       (useExplicitPIC && doSmoothJ) ? coefSmoothJ : coefSmoothMoments;
 
+  const int nActive = (useHybridPIC && !hasFullMoments_) ? 5 : nMoments;
+
   // Smooth the total plasma moments on the node grid.
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
-    MultiFab& moments = nodePlasma[nSpecies][iLev];
+    MultiFab moments(nodePlasma[nSpecies][iLev], make_alias, 0, nActive);
     moments.FillBoundary(Geom(iLev).periodicity());
     if (iLev > 0) {
       fill_fine_lev_bny_from_coarse(
           nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-          nodePlasma[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-          Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+          nActive, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
+          node_status(iLev), node_bilinear_interp);
     }
     for (int icount = 0; icount < nSmooth; ++icount) {
       smooth_multifab(moments, iLev, 1, coefSmooth);
       if (iLev > 0) {
         fill_fine_lev_bny_from_coarse(
             nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-            nodePlasma[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-            Geom(iLev - 1), Geom(iLev), node_status(iLev),
-            node_bilinear_interp);
+            nActive, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
+            node_status(iLev), node_bilinear_interp);
       }
     }
     moments.FillBoundary(Geom(iLev).periodicity());
@@ -1271,16 +1272,22 @@ void Pic::smooth_moments() {
               if (inValid) {
                 if (d == 0) {
                   arr(i, j, k, iMx_) = 0.0;
-                  arr(i, j, k, iPxy_) = 0.0;
-                  arr(i, j, k, iPxz_) = 0.0;
+                  if (nActive > iPxz_) {
+                    arr(i, j, k, iPxy_) = 0.0;
+                    arr(i, j, k, iPxz_) = 0.0;
+                  }
                 } else if (d == 1) {
                   arr(i, j, k, iMy_) = 0.0;
-                  arr(i, j, k, iPxy_) = 0.0;
-                  arr(i, j, k, iPyz_) = 0.0;
+                  if (nActive > iPyz_) {
+                    arr(i, j, k, iPxy_) = 0.0;
+                    arr(i, j, k, iPyz_) = 0.0;
+                  }
                 } else if (d == 2) {
                   arr(i, j, k, iMz_) = 0.0;
-                  arr(i, j, k, iPxz_) = 0.0;
-                  arr(i, j, k, iPyz_) = 0.0;
+                  if (nActive > iPyz_) {
+                    arr(i, j, k, iPxz_) = 0.0;
+                    arr(i, j, k, iPyz_) = 0.0;
+                  }
                 }
               }
             }
@@ -1298,8 +1305,8 @@ void Pic::smooth_moments() {
     for (int iLev = 1; iLev < n_lev(); ++iLev) {
       fill_fine_lev_bny_from_coarse(
           nodePlasma[nSpecies][iLev - 1], nodePlasma[nSpecies][iLev], 0,
-          nodePlasma[nSpecies][iLev].nComp(), refRatio(iLev - 1),
-          Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+          nActive, refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
+          node_status(iLev), node_bilinear_interp);
     }
   }
 }
