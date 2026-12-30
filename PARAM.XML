@@ -628,12 +628,7 @@ Pi is computed from the scalar ion pressure Tr(P_i)/3 in nodePlasma.
 </command>
 
 <command name="ELECTRONBODY" alias="ELECTRONBODY_FLEKS0,ELECTRONBODY_FLEKS1,ELECTRONBODY_FLEKS2" multiple="T">
-  <parameter name="bodyPeBC" type="string" default="neumann">
-    <option name="neumann" value="neumann"/>
-    <option name="zero_gradient" value="zero_gradient"/>
-    <option name="cold" value="cold"/>
-    <option name="dirichlet" value="dirichlet"/>
-  </parameter>
+  <parameter name="bodyPeBC" type="string" default="neumann"/>
   <if expr="$bodyPeBC eq 'cold' or $bodyPeBC eq 'dirichlet'">
     <parameter name="bodyTeEV" type="real" min="0" default="0.0"/>
     <parameter name="applyInPhotochemShell" type="logical" required="F" default="F"/>
