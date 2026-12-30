@@ -531,7 +531,8 @@ void MomentFluid::calc_relaxation(int s) {
 }
 
 //==========================================================
-void MomentFluid::transport(const MultiFab& nodeE, MultiFab& nodeJ) {
+void MomentFluid::transport(const MultiFab& nodeE, MultiFab& nodeJ,
+                            const MultiFab* nodeFlow) {
   timing_func("Fluid::transport");
   calc_B_change(nodeE);
 
@@ -544,7 +545,7 @@ void MomentFluid::transport(const MultiFab& nodeE, MultiFab& nodeJ) {
   amrex::FillBoundary(GetVecOfPtrs(midState), geom.periodicity());
 
   for (int s = 0; s < n_species(); ++s)
-    add_species_current(s, nodeJ);
+    add_species_current(s, nodeJ, nodeFlow);
 }
 
 //==========================================================
@@ -582,7 +583,8 @@ void MomentFluid::calc_B_change(const MultiFab& nodeE) {
 
 //==========================================================
 // Add the current of the midpoint state for E = 0 to the nodes.
-void MomentFluid::add_species_current(int s, MultiFab& nodeJ) const {
+void MomentFluid::add_species_current(int s, MultiFab& nodeJ,
+                                      const MultiFab* nodeFlow) const {
   const InvDx inv = invDx;
   const Real qom = species[s].qom;
   for (MFIter mfi(midState[s]); mfi.isValid(); ++mfi) {
@@ -595,9 +597,14 @@ void MomentFluid::add_species_current(int s, MultiFab& nodeJ) const {
     FArrayBox cellFab(gbox, 3, The_Async_Arena());
     const Array4<Real> cur = cellFab.array();
     const Array4<Real const> on = mask[mfi].const_array();
+    const Array4<Real const> flow =
+        nodeFlow ? (*nodeFlow)[mfi].const_array() : Array4<Real const>();
     parallel_for_omp(
         gbox, 3, [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
           cur(i, j, k, c) = qom * mass_flux(a, y, rs, i, j, k, c) * on(i, j, k);
+          if (flow)
+            cur(i, j, k, c) -=
+                qom * y(i, j, k, iR_) * corner_mean<0>(flow, i, j, k, c);
         });
     const Array4<Real const> cc = cellFab.const_array();
     const Array4<Real> out = nodeJ[mfi].array();

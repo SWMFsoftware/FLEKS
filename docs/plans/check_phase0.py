@@ -182,36 +182,73 @@ def check_anisotropy():
 
 
 def check_options():
-    """Existing #UPWINDE and #UPWINDB dissipation around the fluid step.
+    """#UPWINDE and #UPWINDB dissipation around the fluid step.
 
-    #UPWINDE damps E in the grid frame. That feeds the negative-energy waves
-    of a drifting fluid, so it must stay off with fluid cells.
+    The damping of all of E in the grid frame changes div(E) and feeds the
+    negative-energy waves of a drifting fluid. FLEKS damps only the part with a
+    curl in fluid cells.
     """
-    print("Fluid step with the existing field upwinding, spectral radius - 1")
+    print("Fluid step with field upwinding, spectral radius - 1")
     for moments in (5, 10):
-        for name, up_e, up_b in [("E", 1, 0), ("B", 0, 1), ("E and B", 1, 1)]:
+        for name, up_e, up_b, curl_only in [
+            ("all of E", 1, 0, False),
+            ("curl of E", 1, 0, True),
+            ("B", 0, 1, True),
+            ("curl of E and B", 1, 1, True),
+        ]:
             for limit in (1.0, 0.3):
                 worst = 0.0
                 for k, u, b0 in lin.samples(3, 100):
                     for wp in (1.0, 10.0, 100.0):
-                        face = 4 * np.sin(k / 2) ** 2
-                        rate = limit * np.sum(abs(u) * face) / 2
-                        g = upwind_step(k, u, b0, wp, moments, up_e * rate, up_b * rate)
+                        rate = limit * upwind_rate(k, u)
+                        rates = up_e * rate, up_b * rate
+                        g = upwind_step(k, u, b0, wp, moments, *rates, curl_only)
                         worst = max(worst, lin.radius(g) - 1)
                 print(
                     f"  {moments:2} moments, upwind {name}, strength {limit}: {worst:.1e}"
                 )
+                assert (worst > 1e-3) == (name == "all of E")
 
 
-def upwind_step(k, drift, b0, wp, moments, damp_e, damp_b):
+def check_upwind_b():
+    """The curl type of #UPWINDB with the old or the new B, five moments."""
+    print("Upwind diffusion of the old or the new B, spectral radius - 1")
+    print("   u/c  c h/dx   old B    new B")
+    for flow in (0.003, 0.03, 0.1, 0.3):
+        for light in (0.5, 1.0, 2.0, 5.0, 10.0):
+            worst = [0.0, 0.0]
+            for k, u, b0 in lin.samples(3, 100):
+                u = u * min(flow * light / lin.SPEED, 1.0)
+                for wp in (0.01, 1.0, 10.0, 100.0):
+                    for i in range(2):
+                        g = upwind_step(
+                            k, u, b0, wp, 5, 0, upwind_rate(k, u), light=light, old_b=i == 0
+                        )
+                        worst[i] = max(worst[i], lin.radius(g) - 1)
+            print(f"  {flow:5} {light:5} {worst[0]:9.1e} {worst[1]:8.1e}")
+            assert worst[1] < {0.003: 1e-9, 0.03: 1e-5, 0.1: 2e-4, 0.3: 3e-3}[flow]
+
+
+def upwind_rate(k, drift):
+    """Damping per step of the upwind diffusion without a limiter."""
+    return np.sum(abs(drift) * 4 * np.sin(k / 2) ** 2) / 2
+
+
+def upwind_step(
+    k, drift, b0, wp, moments, damp_e, damp_b, curl_only=False, light=LIGHT, old_b=False
+):
     """lin.moment_step without dissipation, with damped E solve and B update."""
     blocks, curl = lin.moment_blocks(k, drift, b0, wp, moments=moments)
     n = len(blocks[0][0])
     eye, one = np.eye(2 * n + 6, dtype=complex), np.eye(n)
     e, b = eye[2 * n : 2 * n + 3], eye[2 * n + 3 :]
-    left, right, parts = np.eye(3) * (1 + damp_e / 2), e, []
-    left = left + LIGHT**2 / 4 * curl @ curl
-    right = right + LIGHT**2 * curl @ b / 2
+    part = np.eye(3)
+    grad = lin.symbols(k)[1]
+    if curl_only and grad @ grad > 1e-12:
+        part = part - np.outer(grad, grad) / (grad @ grad)
+    left, right, parts = np.eye(3) + damp_e / 2 * part, e, []
+    left = left + light**2 / 4 * curl @ curl
+    right = right + light**2 * curl @ b / 2
     for j, (move, local, to_e, to_b, current) in enumerate(blocks):
         old = eye[j * n : j * n + n]
         inverse = np.linalg.inv(one - (local + move) / 2)
@@ -221,7 +258,9 @@ def upwind_step(k, drift, b0, wp, moments, damp_e, damp_b):
         parts.append((old, y0, y1))
     mid = np.linalg.solve(left, right)
     new = [2 * (y0 + y1 @ mid) - old for old, y0, y1 in parts]
-    return np.vstack(new + [2 * mid - e, (1 - damp_b) * (b - curl @ mid)])
+    new_b = b - curl @ mid
+    new_b = new_b - damp_b * (b if old_b else new_b)
+    return np.vstack(new + [2 * mid - e, new_b])
 
 
 TESTS = {k[6:]: v for k, v in list(globals().items()) if k.startswith("check_")}

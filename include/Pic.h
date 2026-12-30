@@ -535,6 +535,9 @@ private:
   // The particle containers then stay empty.
   MomentFluidParam momentFluidParam;
   std::unique_ptr<MomentFluid> momentFluid;
+  // #UPWINDE with fluids: the coefficients of curl(E) in the cells, and 1 on
+  // the nodes that touch only PIC cells. See calc_fluid_upwind_E().
+  amrex::MultiFab fluidUpwindE, picUpwindNode;
   // Changes of the dynamic PIC region since the last report.
   struct RegionReport {
     amrex::Long nEntered = 0, nLeft = 0;
@@ -1430,9 +1433,21 @@ public:
   amrex::Real solve_moment_fluid_passes(const amrex::MultiFab &rhsMF, int iLev);
   void check_moment_fluid_residual(amrex::Real norm, amrex::Real tolerance);
   void set_interface_flux();
+  // The velocity of the comoving frame if #COMOVING leaves the current of the
+  // net charge out in all cells, otherwise null.
+  const amrex::MultiFab *comoving_flow(int iLev) const {
+    const bool useFrame =
+        solveFieldInCoMov && has_particle_species() && !has_pic_region();
+    return useFrame ? &uBg[iLev] : nullptr;
+  }
   amrex::Real load_moment_fluid_rhs(const amrex::MultiFab &rhsMF, int iLev);
   void calc_moment_fluid_residual(const amrex::MultiFab &rhsMF,
                                   amrex::MultiFab &residual, int iLev);
+  // Upwind diffusion of E and B with fluids (src/PicFluidUpwind.cpp).
+  void calc_fluid_upwind_E(int iLev);
+  void add_fluid_upwind_E(const amrex::MultiFab &vecMF,
+                          amrex::MultiFab &matvecMF, int iLev) const;
+  void add_fluid_upwind_B(int iLev);
 
   //-------------Electric field solver begin-------------
   // The part of update_E_M_dot_E() that belongs to the particles.

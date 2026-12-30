@@ -153,10 +153,13 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
   tolerance; mass and Gauss's law to round-off.
 - Refuses AMR, non-periodic boundaries, bodies, sources, SWMF coupling and
   several field options. `Pic::check_moment_fluid_options` has the list.
+- `#COMOVING`, `#UPWINDE` and `#UPWINDB` work in every mix of particles and fluids
+  (`src/PicFluidUpwind.cpp`). In fluid cells the diffusion of E must not change div(E).
 - **Constraint:** the fluid adapts to PIC. Do not change the mover, the deposits,
   the time levels or the Gauss's law correction for it. Without the command,
   results must stay identical.
 - Key files: `src/MomentFluid*.cpp`, `src/PicMomentFluid.cpp`,
+  `src/PicFluidUpwind.cpp`,
   `src/ParticlesInterface.cpp`, `src/ParticlesFluid.cpp`, `src/PicRegionMap.cpp`,
   `src/PicDynamicRegion.cpp`;
   algorithm in `doc/Algorithm.tex`; design and results in

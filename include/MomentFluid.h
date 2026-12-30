@@ -124,8 +124,11 @@ public:
   void prepare();
 
   // One pass: transport with the last state and the magnetic field change of
-  // nodeE, then add the current for E = 0 to nodeJ.
-  void transport(const amrex::MultiFab& nodeE, amrex::MultiFab& nodeJ);
+  // nodeE, then add the current for E = 0 to nodeJ. nodeFlow is the velocity of
+  // the comoving frame (#COMOVING). If given, the current is the one in this
+  // frame, without the charge density times nodeFlow.
+  void transport(const amrex::MultiFab& nodeE, amrex::MultiFab& nodeJ,
+                 const amrex::MultiFab* nodeFlow = nullptr);
   // Add coef * (current caused by the electric field nodeE) to outMF.
   void add_response(const amrex::MultiFab& nodeE, amrex::MultiFab& outMF,
                     amrex::Real coef) const;
@@ -236,7 +239,8 @@ public:
   template <int nP> void predict_density(int iSpecies);
   void calc_B_change(const amrex::MultiFab& nodeE);
   template <int nP> void transport_species(int iSpecies);
-  void add_species_current(int iSpecies, amrex::MultiFab& nodeJ) const;
+  void add_species_current(int iSpecies, amrex::MultiFab& nodeJ,
+                           const amrex::MultiFab* nodeFlow) const;
   template <int nP>
   void candidate_velocity(int iSpecies, const amrex::MultiFab& nodeE);
   template <int nP> void accept_species(int iSpecies);

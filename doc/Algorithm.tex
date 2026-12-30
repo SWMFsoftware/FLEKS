@@ -325,6 +325,7 @@ In simulations featuring high-speed plasma flows, shocks, and sharp boundary lay
 \end{enumerate}
 
 \subsection{Comoving frame field solving}
+\label{sec:comoving}
 
 When plasmas possess large bulk drift velocities (such as in the supersonic solar wind), solving fields in the stationary laboratory frame Doppler-shifts high-frequency wave modes and requires resolving fast advection. FLEKS provides the option to solve the electromagnetic fields in the frame comoving with the plasma bulk flow:
 
@@ -885,7 +886,7 @@ Before the step is accepted, the residual of the final $\bar{\mathbf{E}}$ is com
 where $\mathbf{r}$ is the final residual. This has the following consequences.
 \begin{itemize}
   \item \emph{Charge.} The mass flux that moves the charge is also the one in Amp\`ere's law. The scheme keeps $\nabla\cdot\mathbf{E} - 4\pi\rho_c$ constant to roundoff for any solver tolerance, so the initial state must satisfy Gauss's law.
-  \item \emph{Energy.} Fluid plus field energy is conserved up to the solver tolerance. \texttt{\#UPWINDB} breaks this: it removes magnetic energy without heating the plasma.
+  \item \emph{Energy.} Fluid plus field energy is conserved up to the solver tolerance. The options of Section~\ref{sec:fluid_upwind} break this.
   \item \emph{Momentum.} The total momentum of fluids and fields is not conserved exactly.
 \end{itemize}
 
@@ -941,6 +942,7 @@ With \texttt{\#PICREGION} all species are particles in the cells of a region and
   \item The original mover pushes the particles. A particle that ends in a fluid cell is removed. Its mass, momentum and energy go to the fluid cell at the last face of the region on its straight path.
   \item The mass flux of a species on a node at the interface is its flux in Amp\`ere's law,
 \begin{equation}
+\label{eq:interface_flux}
 \mathbf{M}_g = \frac{1}{2^D}\sum_{\text{fluid cells}}\mathbf{M}_c + \frac1V\sum_p m_p W_{pg}\bar{\mathbf{v}}_p,
 \end{equation}
   where $\bar{\mathbf{v}}_p$ is the velocity of the particle in the implicit current. The mass that enters through a face of area $A$ is $h A\,\mathbf{n}\cdot\langle\mathbf{M}_g\rangle$, averaged over the corners of the face, plus the mass of the particles that left through this face.
@@ -1015,6 +1017,59 @@ The code finds the new edge of the region and the nodes with the additional diff
 \subsubsection{Choice of the parameters}
 
 In reconnection runs with $m_i/m_e = 25$ and 100 particles per cell, the triggers \texttt{maxDrift} $= 0.3$ and \texttt{maxTe} of 1.5 times the inflow value gave a mean reconnection rate that differs from full PIC by less than 1\%, with 25\% PIC cells. Limits twice as high, 0.6 and 2 times the inflow value, also met the criteria of 5\% for the rate and 0.05 for the share of the electrons in the heating, with 20\% to 22\% PIC cells. The drift trigger is needed: with the temperature alone, the reconnection started among fluids and the rate was 29\% too low. The script \texttt{replay\_pic\_region.py} in the folder \texttt{tools} shows the region for the plots of a finished run.
+
+\subsection{Comoving frame and upwind diffusion with fluids}
+\label{sec:fluid_upwind}
+
+The implicit PIC method heats particles that drift fast across $\mathbf{B}$. \texttt{\#COMOVING} together with \texttt{\#UPWINDB} controls this (Sections~\ref{sec:comoving}--\ref{sec:upwind_B}), and \texttt{\#UPWINDE} adds more diffusion. The fluids of this section do not have this heating, but the options must also work if only some species or cells have particles. The charge of a fluid moves only with its own current, and no correction repairs its Gauss's law. This excludes the original form of two of the options. The particles keep the scheme of full PIC: if all cells are PIC cells, the result with a lagged limiter and the scalar type of \texttt{\#UPWINDB} is that of full PIC.
+
+\subsubsection{Comoving frame}
+
+In the frame of $\mathbf{U}_0$, the current in Amp\`ere's law does not contain $\rho_c\mathbf{U}_0$, the current of the net charge. What follows depends on where the particles are.
+\begin{itemize}
+  \item \emph{Only fluids.} The option has no effect.
+  \item \emph{Particles and fluids in the same cells.} The noise of the particle density makes $\rho_c$, and the fluid must take part in it. The current of a fluid cell becomes $a_s(\mathbf{M}_{c,s} - \bar\rho_s\langle\mathbf{U}_0\rangle_c)$. Without the second term, the particles would leave out the current of their whole charge instead of the net charge. The fluid still moves with $\mathbf{M}_{c,s}$, and the correction of the particle positions restores Gauss's law, as in full PIC.
+  \item \emph{A PIC region.} The fluid cells use their whole current, and only the PIC cells leave out $\rho_c\mathbf{U}_0$. The charge that crosses the interface must be the one in Amp\`ere's law. So the mass flux of the lightest species in eq.~\eqref{eq:interface_flux} becomes
+\begin{equation}
+\mathbf{M}_{g,e} \leftarrow \mathbf{M}_{g,e} - \frac{1}{a_e}\sum_s\frac{a_s}{V}\sum_p m_p W_{pg}\bar{\mathbf{v}}'_p,
+\end{equation}
+  where $\bar{\mathbf{v}}'_p$ is $\bar{\mathbf{v}}_p$ for a particle with the velocity $\mathbf{U}_0$ in the field $-\mathbf{U}_0\times\mathbf{B}^n$. In a uniform flow $\bar{\mathbf{v}}'_p = \mathbf{U}_0$. The electrons follow the noise in the density of the ions with this term.
+\end{itemize}
+
+\subsubsection{Upwind diffusion of $\mathbf{E}$}
+
+The original term diffuses all components of $\mathbf{E}$ along all directions and changes $\nabla\cdot\mathbf{E}$. In a drifting fluid the longitudinal waves then grow by up to 4\% per step. Next to and in the fluid cells, FLEKS keeps only the part of the term without a divergence,
+\begin{equation}
+\Delta\mathcal{A}(\mathbf{E}) = \theta h\,\nabla\times(\kappa\,\nabla\times\mathbf{E}),
+\end{equation}
+with the curl from nodes to cells and its adjoint from cells to nodes. For a wave along an axis this equals the original diffusion of the transverse components. A component $n$ of the curl contains the two gradients $\partial_d E_c$ and $\partial_c E_d$, and its coefficient is their weighted mean:
+\begin{equation}
+\kappa_n = \frac{|\partial_d E_c|\,\kappa_{dc} + |\partial_c E_d|\,\kappa_{cd}}{|\partial_d E_c| + |\partial_c E_d|}, \qquad
+\kappa_{dc} = \tfrac12\left[1 - \phi(r_{dc})\right]|\langle U_{0,d}\rangle_c|\,\Delta x_d .
+\end{equation}
+So a flow along $d$ only diffuses what changes along $d$. The limiter uses $\mathbf{E}^n$. The operator is symmetric and cannot increase the field energy. The original term acts between two neighboring nodes if both touch only PIC cells.
+
+\subsubsection{Upwind diffusion of $\mathbf{B}$}
+
+Faraday's law is the same in both materials, so the scalar type needs no change. It acts on the new field. The curl type of full PIC calculates the diffusion from $\mathbf{B}^n$. A light wave with $ch \gg \Delta x$ changes its sign in every step for $\theta = 1/2$, so this diffusion adds to it. With fluids the curl type therefore also uses the field after Faraday's law.
+
+\subsubsection{Stability}
+
+Table~\ref{tab:fluid_upwind} shows the largest growth of Fourier modes in a uniform drift with random directions. It can be repeated with \texttt{docs/plans/check\_phase0.py options upwind\_b}. Both diffusions damp the waves in the frame of the grid, which gives a slow growth of waves that the drift carries. It is negligible if the flow is much slower than light.
+\begin{table}[h]
+\centering
+\begin{tabular}{llcc}
+Diffusion & Parameters & Original & With fluids \\ \hline
+$\mathbf{E}$ & $Uh/\Delta x = 0.3$, $\omega_{pe}h = 1$ to 100 & $4\times10^{-2}$ & $6\times10^{-6}$ \\
+$\mathbf{B}$, curl type & $U/c = 0.003$, $ch/\Delta x = 0.5$ to 10 & $3\times10^{-2}$ & $< 10^{-10}$ \\
+$\mathbf{B}$, curl type & $U/c = 0.03$, $ch/\Delta x = 0.5$ to 10 & $4\times10^{-1}$ & $2\times10^{-6}$ \\
+$\mathbf{B}$, curl type & $U/c = 0.1$, $ch/\Delta x = 0.5$ to 10 & $4\times10^{-1}$ & $8\times10^{-5}$
+\end{tabular}
+\caption{Largest growth per step of five-moment fluids with the original upwind diffusion and with the one for fluids, without a limiter.}
+\label{tab:fluid_upwind}
+\end{table}
+
+The total energy is not conserved with these options, as in full PIC. The diffusion removes field energy and does not heat the plasma.
 
 \section{Miscellaneous}
 \subsection{Calculate total pressure tensor from sub groups}

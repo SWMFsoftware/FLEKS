@@ -33,6 +33,9 @@ ENERGY_TOL = {
     "sheet10": 1e-7,
     "region_edge": 1e-10,
     "region_trigger": 1e-9,
+    # The upwind diffusion and the comoving frame do not conserve the total energy.
+    "mixed_upwind": 1e-3,
+    "region_upwind": 1e-3,
 }
 
 # Decks with particles: number of particles after the last step of each session.
@@ -56,7 +59,7 @@ PARTICLES = {
 N_GHOST = 2
 
 # Decks with a PIC region.
-REGIONS = ("region", "region_cross", "region_move", "region3d")
+REGIONS = ("region", "region_cross", "region_upwind", "region_move", "region3d")
 
 
 class CheckError(Exception):
@@ -69,12 +72,14 @@ def _check_finite(rows, what):
         raise CheckError(f"{what} contains NaN or Inf")
 
 
+def _deck():
+    with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
+        return f.read()
+
+
 def _deck_values(name):
     """Values of a parameter in all sessions."""
-    with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
-        return [
-            int(v) for v in re.findall(rf"^(\S+)\s+{name}\b", f.read(), flags=re.M)
-        ]
+    return [int(v) for v in re.findall(rf"^(\S+)\s+{name}\b", _deck(), flags=re.M)]
 
 
 def set_run_dir(run_dir):
@@ -563,7 +568,99 @@ def _check_cross(plots, text):
     half = len(waves) // 2
     growth = max(waves[half:]) / max(waves[:half])
     text += f", Ey fluctuation {max(waves):.1e}, ratio of the halves {growth:.2f}"
-    return bool(growth < 0.95), text
+    if not growth < 0.95:
+        return False, text
+
+    # #UPWINDE must not change div(E) in a fluid. Otherwise the wave would grow by a few
+    # percent per step. Gauss's law still holds and the field energy of the drift stays.
+    upwind = "#UPWINDE\nT\t\tuseUpwindE\n0.0\t\tlimiterThetaE\n\n#STOP\n"
+    _, rows = _rerun({}, edit=lambda deck: deck.replace("#STOP\n", upwind))
+    change = max(abs(r["Ee"] / rows[0]["Ee"] - 1.0) for r in rows)
+    text += f", field energy with #UPWINDE within {change:.0e}"
+    return change < 1e-5, text
+
+
+def _heating(rows):
+    """Largest relative change of the electron energy."""
+    return max(abs(r["Epart0"] / rows[0]["Epart0"] - 1.0) for r in rows)
+
+
+def _gauss_error(rows):
+    """Largest error of Gauss's law after the start, relative to the electron charge."""
+    volume = np.prod([n * dx for n, _, dx in _grid(_deck())[:2]])
+    error = max(
+        np.abs(p["divec"] / (4 * math.pi) - p["qc"]).max() for p in _read_plots()[1:]
+    )
+    return error * volume / rows[0]["Mpart1"]
+
+
+def _check_mixed_upwind(rows, text):
+    """Particles that drift across B in the same cells as a fluid do not heat up."""
+    text += f", electron energy within {_heating(rows):.3f}, Gauss error {_gauss_error(rows):.0e}"
+    if not (_heating(rows) < 0.05 and _gauss_error(rows) < 0.01):
+        return False, text
+
+    def ions(deck):
+        """The ions as particles and the electrons as the fluid."""
+        return re.sub(r"(?m)^(0 +nMoment\n)(5 +nMoment\n)", r"\2\1", deck)
+
+    for name, edit in (
+        ("ions as particles", ions),
+        ("the curl type", lambda deck: deck.replace("scalar", "curl")),
+    ):
+        _, again = _rerun({}, edit=edit)
+        text += f", {_heating(again):.3f} with {name}"
+        if not _heating(again) < 0.05:
+            return False, text
+    return True, text
+
+
+def _check_region_upwind(rows, text):
+    """The particles in the region do not heat up, and the options are those of full PIC."""
+    text += f", electron energy within {_heating(rows):.3f}"
+    if not _heating(rows) < 0.05:
+        return False, text
+
+    def scalar(deck):
+        return deck.replace("curl ", "scalar ")
+
+    # All blocks with at least one cell in the box, which moves by 0.2 cells per step.
+    dynamic = "#DYNAMICREGION\nT\t\tuse\n4\t\tnCellBlock\n5\t\tdnCheck\n"
+    dynamic += (
+        5 * "0\t\tno buffer, no hold time and no triggers\n"
+        + "0\t\tux\n{}\t\tuy\n0\t\tuz\n\n"
+    )
+
+    def move(deck):
+        return deck.replace("#STOP\n", dynamic.format(2) + "#STOP\n")
+
+    for name, edit in (("the scalar type", scalar), ("a moving region", move)):
+        _, again = _rerun({}, edit=edit)
+        text += f", {_heating(again):.3f} with {name}"
+        if not _heating(again) < 0.05:
+            return False, text
+
+    # If all cells are PIC, the run is full PIC with the limiter of the last step.
+    def lagged(deck):
+        return scalar(deck).replace(
+            "#STOP\n", "#LAGGEDLIMITER\nT\t\tuseLagged\n\n#STOP\n"
+        )
+
+    def everywhere(deck):
+        deck = re.sub(r"(?m)^(-?)8.0( +[xy]M)", r"\g<1>16.0\2", lagged(deck))
+        return deck.replace("#STOP\n", dynamic.format(0) + "#STOP\n")
+
+    def full(deck):
+        for name in ("MOMENTFLUID", "REGION", "PICREGION"):
+            deck = re.sub(rf"(?ms)^#{name}\n.*?\n\n", "", deck)
+        return lagged(deck)
+
+    short = {"MaxIter": 10, "EFieldTol": 1e-9}
+    (_, a), (_, b) = (_rerun(short, edit=e) for e in (everywhere, full))
+    keys = ("Ee", "Eb", "Epart0", "Epart1")
+    change = max(abs(x[k] - y[k]) / y["Epart"] for x, y in zip(a, b) for k in keys)
+    text += f", {change:.0e} from full PIC if all cells are PIC"
+    return len(a) == len(b) == 11 and change < 1e-10, text
 
 
 def _check_mirror(plots, text):
@@ -810,14 +907,15 @@ def _pic_cells(deck, step=0):
     return cells
 
 
-def _check_region(rows, text):
-    """PIC region: conservation, Gauss's law and the state of the plasma."""
+def _check_region(rows, text, limit=1e-9):
+    """PIC region: conservation, Gauss's law and the state of the plasma. The total
+    energy may change by limit times the energy of the plasma."""
     with open(os.path.join(RUN_DIR, "PARAM.in")) as f:
         deck = f.read()
     first, last = rows[0], rows[-1]
     change = max(abs(r["Etot"] - first["Etot"]) for r in rows) / first["Epart"]
     text += f", {change:.1e} of the plasma energy"
-    if not change < 1e-9:
+    if not change < limit:
         return False, text
 
     # Particles fill the region at the start and stay there. New ones have the
@@ -1244,6 +1342,21 @@ def _check_region_move_3d(text):
     if not (entered > 500 and left > 500 and change < 1e-9):
         return False, text
 
+    # The same with the comoving frame and the upwind diffusion, which take some energy.
+    options = "#COMOVING\nT\t\tuse\n5\t\tnSmooth\n\n#UPWINDE\nT\t\tuse\n1.0\t\ttheta\n\n"
+    options += "#UPWINDB\nT\t\tuse\n1.0\t\ttheta\n0.0\t\tspeed\ncurl\t\ttype\n\n"
+    out, rows = _rerun(
+        {}, edit=lambda deck: deck.replace("#STOP\n", options + move + "\n#STOP\n")
+    )
+    loss = 1.0 - rows[-1]["Etot"] / rows[0]["Etot"]
+    change = max(
+        max(abs(rows[-1][f"Mpart{s}"] / rows[0][f"Mpart{s}"] - 1.0) for s in (0, 1)),
+        _region_reports(out)[3],
+    )
+    text += f", {loss:.0e} of the energy lost with upwind diffusion"
+    if not (0.0 < loss < 1e-3 and change < 1e-9):
+        return False, text
+
     # The way of the electrons between two checks does not count a direction with one cell,
     # however thin it is. The temperature trigger fires in all blocks.
     hot = "#DYNAMICREGION\nT\t\tuse\n3\t\tnCellBlock\n5\t\tdnCheck\n1\t\tnBuffer\n9\t\tnHold\n"
@@ -1422,14 +1535,19 @@ def _validate(pic_diags, test_name):
     text = f"energy change {change:.1e}"
     if case in PARTICLES:
         return _check_particles(case, pic_diags, text)
+    if case == "mixed_upwind":
+        return _check_mixed_upwind(pic_diags, text)
     if case == "region_trigger":
         return _check_region_trigger(pic_diags, text)
     if case in REGIONS:
-        is_good, text = _check_region(pic_diags, text)
+        limit = 1e-3 if case == "region_upwind" else 1e-9
+        is_good, text = _check_region(pic_diags, text, limit)
         if is_good and case == "region":
             is_good, text = _check_region_six(text)
             if is_good:
                 is_good, text = _check_region_split(text)
+        elif is_good and case == "region_upwind":
+            is_good, text = _check_region_upwind(pic_diags, text)
         elif is_good and case == "region_move":
             is_good, text = _check_region_schedule(text)
             if is_good:

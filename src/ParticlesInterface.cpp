@@ -270,7 +270,7 @@ bool trace_back(Array4<Real const> const& fluid, const Real x[nDim],
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::add_interface_flux(
     MultiFab& nodeFlux, const MultiFab& isFluid, const MultiFab& nodeEMF,
-    const MultiFab& nodeBMF, Real dt, int iLev) {
+    const MultiFab& nodeBMF, Real dt, int iLev, const MultiFab* flowMF) {
   timing_func("Pts::add_interface_flux");
   const Real coef = qomSign * mass * invVol[iLev];
   const Real qdto2mc = charge / mass * 0.5 * dt;
@@ -284,6 +284,8 @@ void Particles<NStructReal, NStructInt>::add_interface_flux(
       return;
     const Array4<Real const> eArr = nodeEMF[item.grid].const_array();
     const Array4<Real const> bArr = nodeBMF[item.grid].const_array();
+    const Array4<Real const> flow =
+        flowMF ? (*flowMF)[item.grid].const_array() : Array4<Real const>();
     const Array4<Real> out = nodeFlux[item.grid].array();
     for (const auto& p : item.ptile->GetArrayOfStructs()) {
       if (p.id() < 0)
@@ -293,6 +295,9 @@ void Particles<NStructReal, NStructInt>::add_interface_flux(
       Real w[2][2][2];
       find_node_interpolation(p.pos(), plo[iLev].begin(), invDx[iLev].begin(),
                               loIdx, dShift, w);
+      Real v[3] = { p.rdata(iup_), p.rdata(ivp_), p.rdata(iwp_) };
+      if (flow)
+        interpolate_vector_field(flow, loIdx, w, lo, hi, v);
       Real e[3], om[3];
       interpolate_vector_field(eArr, loIdx, w, lo, hi, e);
       interpolate_vector_field(bArr, loIdx, w, lo, hi, om);
@@ -301,7 +306,7 @@ void Particles<NStructReal, NStructInt>::add_interface_flux(
       Real u[3], dot = 0.0, square = 1.0;
       for (int c = 0; c < 3; ++c) {
         om[c] *= qdto2mc;
-        u[c] = p.rdata(iup_ + c) + qdto2mc * e[c];
+        u[c] = v[c] + qdto2mc * e[c];
         dot += u[c] * om[c];
         square += om[c] * om[c];
       }
@@ -510,7 +515,7 @@ void Particles<NStructReal, NStructInt>::inject_at_interface(
 #define INSTANTIATE_PARTICLES_INTERFACE(T)                                     \
   template void T::add_interface_flux(MultiFab&, const MultiFab&,              \
                                       const MultiFab&, const MultiFab&, Real,  \
-                                      int);                                    \
+                                      int, const MultiFab*);                   \
   template void T::absorb_at_interface(const MultiFab&, Real, MultiFab&,       \
                                        MultiFab&, int);                        \
   template void T::inject_at_interface(                                        \

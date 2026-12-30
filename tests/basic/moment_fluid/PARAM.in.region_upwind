@@ -1,0 +1,138 @@
+#DESCRIPTION
+The drift of PARAM.in.mixed_upwind through a fixed PIC region, with five-moment electrons
+and ten-moment ions outside. The flow crosses two edges and follows the other two. Without
+the options the electrons in the region heat up until the run stops after about 35 steps.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-16.0                   xMin
+16.0                    xMax
+-16.0                   yMin
+16.0                    yMax
+-0.5                    zMin
+0.5                     zMax
+
+#NCELL
+32                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+0.0                     closureK0
+T                       useDissipation
+5                       nMoment
+10                      nMoment
+1.0                     limiterRate
+
+#REGION
+box                     regionName
+box                     shape
+-8.0                    xMin
+8.0                     xMax
+-8.0                    yMin
+8.0                     yMax
+-9.0                    zMin
+9.0                     zMax
+
+#PICREGION
++box                    regionStr
+
+#PLASMA
+2                       nSpecies
+0.01                    mass
+-1.0                    charge
+1.0                     mass
+1.0                     charge
+
+mi/me = 100, wpe*dt = 10, Omega_e/wpe = 0.2, U*dt/dx = 0.3, vthe*dt/dx = 0.1.
+#UNIFORMSTATE
+0.051852                rho [/cc]
+3.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+1.21146                 T [K]
+0.051852                rho [/cc]
+3.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+1.21146                 T [K]
+0.0                     bx [T]
+0.0                     by [T]
+2.08780e-11             bz [T]
+0.0                     ex [V/m]
+6.26340e-08             ey [V/m]
+0.0                     ez [V/m]
+
+#TIMESTEPPING
+T                       useFixedDt
+10.0                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#COMOVING
+T                       solveFieldInCoMov
+5                       nSmoothBackGroundU
+
+#UPWINDE
+T                       useUpwindE
+1.0                     limiterThetaE
+
+#UPWINDB
+T                       useUpwindB
+1.0                     limiterThetaB
+0.0                     fixedUpwindVel
+curl                    typeUpwindB
+
+#EFIELDSOLVER
+1e-6                    EFieldTol
+400                     EFieldIter
+
+#MONITOR
+200                     dnReport
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var real8 pic       plotString
+50                      dn
+-1.0                    dt
+1                       dx
+qc divEc rhoS0 rhoS1 uxS0 uxS1 pS0 pS1 varName
+
+#PARTICLES
+10                      nParticle per cell in X
+10                      nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#RESAMPLING
+F                       doReSampling
+
+#STOP
+100                     MaxIter
+-1.0                    TimeMax

@@ -399,9 +399,27 @@ The original PIC algorithm stays as it is, so treat this as a limit on where and
 
 - Run full PIC with the intended settings first. Use a mixed run only where that PIC run has acceptable heating.
 - Compare every mixed run with full PIC at the same settings. The PIC region must not heat more than it does in full PIC.
-- The existing comoving, upwinding, and smoothing options control the heating in these runs. **`#UPWINDE` cannot be used with a drifting fluid.** It makes the fluid grow by up to 0.04 per step, so the code refuses it. `#UPWINDB` is stable, with growth below 2e-7 per step, and is allowed. `#UPWINDB` removes magnetic energy without heating the plasma, so the total energy is not conserved. `#COMOVING` is accepted and has no effect on the fluids. `#SMOOTHE` and `#SMOOTHJ` are refused because they are untested with fluids.
-- **The comoving frame together with `#UPWINDB` is enough to control the heating here.** Neither works alone, and `#UPWINDE` is not needed. The fluid current does not depend on the frame, so only the particles use the background field $-\mathbf U_0\times\mathbf B$. Fluid runs with and without `#COMOVING` agree bitwise.
+- The existing comoving, upwinding, and smoothing options control the heating in these runs. **The comoving frame together with `#UPWINDB` is enough.** Neither works alone, and `#UPWINDE` is not needed.
+- `#COMOVING`, `#UPWINDE` and `#UPWINDB` work in mixed runs and with a PIC region, see the next paragraphs. `#SMOOTHE` and `#SMOOTHJ` are refused because they are untested with fluids. None of the options conserves the total energy.
 - Reducing the time step helps slowly. Heating was still about nine times the thermal energy at $\omega_{pe}h=1$.
+
+**The options in PIC–fluid runs.** [Algorithm.tex](../../doc/Algorithm.tex) describes the changes, which only act in runs with fluids.
+
+- `#UPWINDE` in its original form changes $\nabla\cdot\mathbf E$ and makes drifting fluids grow by up to 0.04 per step. In and next to fluid cells only the part $\nabla\times(\kappa\nabla\times\mathbf E)$ is used, with growth below 6e-6.
+- `#COMOVING` leaves out the current of the net charge of all species. An earlier version left out $\rho_s\mathbf U_0$ of the particles only, which made the heating worse. At the edge of a PIC region the electrons that enter are reduced by the same current.
+- The curl type of `#UPWINDB` acts on the new $B$. The original one acts on the old $B$ and is unstable for $ch\gg\Delta x$ with $\theta=1/2$, also in full PIC.
+
+The runs below have the drift of the table with $\theta=0.5$, GL on, and 32 × 4 cells. The numbers are the peak gain in electron energy relative to the initial thermal energy. In the last column half of the cells are PIC cells.
+
+| Options | Full PIC | Particle electrons, fluid ions | Fluid electrons, particle ions | PIC region |
+|---|---:|---:|---:|---:|
+| None | 332 | 337 | 4.1 | stops at step 75 |
+| `#UPWINDE` | 274 | 321 | 3.5 | stops at step 75 |
+| `#COMOVING` | 34 | 15 | −0.015 | 14 |
+| `#COMOVING`, `#UPWINDB` | 0.08 | −0.10 | −0.010 | −0.09 |
+| `#COMOVING`, `#UPWINDB`, `#UPWINDE` | −0.08 | −0.10 | −0.010 | −0.08 |
+
+A second comparison is the drifting double current sheet of `PARAM.in.region_trigger`, 200 steps. With all three options, the total energy falls by 2.97% in full PIC and 2.99% with the dynamic region, and the magnetic energy by 4.0% and 4.1%.
 
 The prototype couples each fluid model to the original PIC algorithm, with each species split equally between the two in every cell. Heating is measured over 600 steps with $\omega_{pe}h=10$. The energy error comes from a separate 200-step wave test at rest.
 
@@ -669,7 +687,7 @@ Phase 1 implements all steps except the PIC ones.
 
 **Start and restart.** Set the fluid state, $E$, and $B$ at the same time level. Make $E$ satisfy the discrete Gauss's law for the initial charge, because the scheme preserves any initial error. A restart needs only $(\rho,\mathbf m,p\text{ or }P)$, $E$, $B$, and the particles.
 
-**Scope.** This is a complete algorithm for a periodic, uniform, single-level grid. The code refuses anything else with a message. Inflow, outflow, and wall boundaries, coupling to the MHD model, the PIC–fluid interface, mesh refinement, and the existing comoving, upwinding, and smoothing options still need their own design.
+**Scope.** This is a complete algorithm for a periodic, uniform, single-level grid. The code refuses anything else with a message. Inflow, outflow, and wall boundaries, coupling to the MHD model, the PIC–fluid interface, mesh refinement, and the existing smoothing options still need their own design.
 
 ### 2.11 Six moments: parallel and perpendicular pressure (implemented)
 
@@ -1147,9 +1165,9 @@ Results of [the Phase 0A checks](check_phase0.py), which run in seconds:
 | Phase speeds at 26 cells per wavelength | Errors up to 1.0% |
 | Anisotropic ten moments at rest | Same growth as the ten-moment equations |
 | Firehose threshold | Unstable for $\beta_\parallel-\beta_\perp$ between 1.95 and 2.05. Theory gives 2 |
-| Existing field upwinding with drifting fluids | `#UPWINDE` unstable, up to 0.04 per step. `#UPWINDB` below 2e-7 |
+| Field upwinding with drifting fluids | `#UPWINDE` unstable in its original form, up to 0.04 per step. Below 6e-6 if only the part with a curl is damped. `#UPWINDB` below 2e-7 |
 
-**Open.** Measure the PIC heating with the intended production settings, and test the fluid with the comoving option (Section 2.8). The rest of this section is the original task list.
+**Open.** Measure the PIC heating with the intended production settings. The rest of this section is the original task list.
 
 Use the failures in Sections 3.2, 3.3, 3.6, and 3.7 as regression controls. Keep the averaged-B centered midpoint as the reference. Make the scheme of Sections 2.6–2.10 the lead candidate for both moment models. Its solver structure, work identity, uniform-drift stability, one constant-pressure drifting equilibrium, and coupling to the original PIC algorithm in shared cells at rest are done in the prototype. Test differential drift, magnetic force balance, low-frequency phase speeds, and anisotropic ten-moment backgrounds next.
 

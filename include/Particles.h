@@ -1452,12 +1452,13 @@ public:
 
   // ------------- PIC region (src/ParticlesInterface.cpp) -------------
   // Add the mass flux of the next push with E at the midpoint to the nodes at
-  // the interface. Call SumBoundary() afterwards.
+  // the interface. Call SumBoundary() afterwards. With flowMF all particles
+  // have the velocity of this flow instead of their own.
   void add_interface_flux(amrex::MultiFab& nodeFlux,
                           const amrex::MultiFab& isFluid,
                           const amrex::MultiFab& nodeEMF,
                           const amrex::MultiFab& nodeBMF, amrex::Real dt,
-                          int iLev);
+                          int iLev, const amrex::MultiFab* flowMF = nullptr);
   // Remove the particles in the fluid cells. dtMove is the time step of their
   // positions. lostMF: mass for every face (x-, x+, y-, ...) of the PIC cell
   // that they left. gainMF: their momentum and energy density in the fluid cell

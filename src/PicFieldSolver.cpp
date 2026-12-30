@@ -780,7 +780,9 @@ void Pic::update_E_matvec(const MultiFab& vecIn, MultiFab& matvecMF, int iLev,
   Real delt2 = pow(fsolver.theta * tc->get_dt(), 2);
   mf_mult(matvecMF, -delt2, 0, matvecMF.nComp(), 0);
 
-  if (useUpwindE)
+  if (useUpwindE && momentFluid)
+    add_fluid_upwind_E(vecMF, matvecMF, iLev);
+  else if (useUpwindE)
     add_upwind_E_matvec(vecMF, matvecMF, iLev);
 
   { // grad(divE)
@@ -1124,8 +1126,8 @@ void Pic::update_E_rhs(MultiFab& temp2Node, int iLev) {
   MultiFab::Add(temp2Node, nodeE[iLev], 0, 0, nodeE[iLev].nComp(),
                 temp2Node.nGrow());
 
-  // The background field is part of the particle current only. The current of
-  // the moment fluids does not depend on the frame.
+  // The background field is part of the particle current only. The response of
+  // the moment fluids uses E itself. See also comoving_flow().
   if (solveFieldInCoMov && has_particle_species()) {
     tempNode.setVal(0.0);
     apply_mass_matrix(eBg[iLev], tempNode, iLev);
@@ -1692,7 +1694,7 @@ void Pic::update_B() {
   // a synchronized Faraday EMF (nodeEmf) and optionally add the upwind
   // dissipation EMF: E_upwind = sum_d (a_d/2) e_d x jump(B), keeping nodeE and
   // nodeEth unmodified on coarse-fine interfaces.
-  const bool doCurlUpwind = useCurlUpwindB && !useHybridPIC;
+  const bool doCurlUpwind = useCurlUpwindB && !useHybridPIC && !momentFluid;
   if (doCurlUpwind) {
     if (useUpwindB) {
       prepare_curl_upwind_vac_speed();
@@ -1745,6 +1747,8 @@ void Pic::update_B() {
                     centerB[iLev].nComp(), centerB[iLev].nGrow());
 
     centerB[iLev].FillBoundary(Geom(iLev).periodicity());
+    if (momentFluid && useUpwindB && useCurlUpwindB)
+      add_fluid_upwind_B(iLev);
   }
 
   // Divergence-free relaxation of covered coarse B toward fine average.

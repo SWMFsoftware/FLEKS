@@ -1260,10 +1260,11 @@ With useDissipation=F it is not repeated. If a pressure is still too low, intern
 energy is moved from the surrounding cells. The code stops if this does not help or
 if a density is not positive.
 
-The total energy is conserved up to the tolerance of #EFIELDSOLVER, unless #UPWINDB
-is used. #UPWINDB removes magnetic energy and does not heat the plasma. The code stops
-if the residual of the last field solve exceeds 100 times this tolerance. Mass and
-Gauss's law are conserved to roundoff. The transport is explicit, so the flow
+The total energy is conserved up to the tolerance of #EFIELDSOLVER, unless #UPWINDE,
+#UPWINDB or, with particles, #COMOVING is used. #UPWINDE and #UPWINDB remove field
+energy and do not heat the plasma. The code stops if the residual of the last field
+solve exceeds 100 times this tolerance. Mass and Gauss's law are conserved to roundoff.
+The transport is explicit, so the flow
 plus the fastest thermal wave (the electrons in most cases) should not cross more
 than one cell per step. The code calculates this number for every cell, and an upper bound
 with the extreme values of the neighbor cells, which is often twice as large. With
@@ -1278,11 +1279,24 @@ not limit the step.
 This command needs #SOLVEEM T, periodic boundaries and a single level. EFieldTol
 in #EFIELDSOLVER must be between 0 and 1, and EFieldIter at least 1.
 #DISCRETIZATION must have theta=0.5 and ratioDivC2C=0, which are the defaults
-with this command. #COMOVING acts on the particles only, because the current of a
-fluid does not depend on the frame. #UPWINDE, #SMOOTHE, #SMOOTHJ, #BODY, sources, an intrinsic magnetic field, the coupling with SWMF and the AMReX E solver are
-refused. #UPWINDE would make drifting fluids unstable. The initial density and
+with this command. #SMOOTHE, #SMOOTHJ, #BODY, sources, an intrinsic magnetic field, the
+coupling with SWMF and the AMReX E solver are refused. The initial density and
 temperature must be positive. The code warns if the initial div(E) does not match the
 net charge, because the difference never decays without particles.
+
+#COMOVING, #UPWINDE and #UPWINDB control the numerical heating of particles that drift
+fast across the magnetic field. They also work if only some species or cells have
+particles. Use #COMOVING together with #UPWINDB, because one of them alone is not
+enough. Fluids do not need these commands. They work as in full PIC with these additions:
+
+- #COMOVING leaves out the current of the net charge of all species, also of the fluids.
+  If all species are fluids, its only effect is that nSmoothBackGroundU smooths the
+  velocity that #UPWINDE and #UPWINDB use.
+- #UPWINDE only diffuses the part of E that has a curl in and next to fluid cells. The
+  diffusion of div(E) makes drifting fluids unstable. The limiter always uses the
+  electric field at the start of the step, as with #LAGGEDLIMITER T.
+- #UPWINDB of the type curl uses the magnetic field after the step instead of the old
+  one, because the light waves that the time step does not resolve would grow.
 
 In a later session nPass, closureK0 and limiterRate can change. A species can also
 change from particles to a fluid or back, with nMoment or useMomentFluid. A fluid
@@ -1359,8 +1373,7 @@ conserves the mass, momentum and energy at the edge and the charge in Gauss's la
 output variables contain the particles and the fluids.
 
 This command needs #MOMENTFLUID with useDissipation=T and an nMoment that is not 0 for
-every species, and #DIVE with the correction switched on. #COMOVING is refused, and so
-are GPUs. The
+every species, and #DIVE with the correction switched on. GPUs are refused. The
 region and the species cannot change in a later session. A restart needs the same region.
 
 The time step times the largest gyrofrequency should stay below 5. Above this limit the
@@ -1720,6 +1733,9 @@ F                         useUpwindB
 Similar to the #UPWINDE command, but for the magnetic field equation. Optional
 fixedUpwindVel overrides the upwind reconstruction velocity with a constant;
 default 0.0 keeps the normal plasma-background-velocity reconstruction.
+An optional fourth line typeUpwindB selects "scalar" (default), which diffuses every
+component of B and switches on the hyperbolic cleaning of div(B), or "curl", which does
+not change div(B).
 
 </command>
 

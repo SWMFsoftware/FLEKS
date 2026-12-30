@@ -55,6 +55,9 @@ smoke_3d = true
 [cases.mixed10]
 description = "Electrons as a ten-moment fluid and ions as particles in the same cells."
 
+[cases.mixed_upwind]
+description = "Drift across B with #COMOVING, #UPWINDE and #UPWINDB, particles and a fluid in the same cells."
+
 [cases.convert]
 description = "Species change between particles and fluids in later sessions."
 smoke_3d = true
@@ -69,6 +72,9 @@ smoke_3d = true
 
 [cases.region_cross]
 description = "Drift across B through a fixed PIC region at the periodic boundaries."
+
+[cases.region_upwind]
+description = "Drift across B through a PIC region with #COMOVING, #UPWINDE and #UPWINDB."
 
 [cases.region_edge]
 description = "Noise at the edges of PIC regions in a plasma at rest, ten-moment fluids."

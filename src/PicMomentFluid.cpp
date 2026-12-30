@@ -25,8 +25,6 @@ void Pic::check_moment_fluid_options() const {
   reject(fi->is_init_from_swmf(), "the coupling with SWMF");
   reject(source != nullptr || stateOH != nullptr, "source terms");
   reject(ionoEmission.use || bodyReservoir.use, "particle sources");
-  // Damping E in the grid frame feeds the waves of a drifting fluid.
-  reject(useUpwindE, "#UPWINDE");
   reject(doSmoothE, "#SMOOTHE");
   reject(doSmoothJ, "#SMOOTHJ");
   reject(fsolver.solverBackend != ESolverBackend::LegacyGMRES,
@@ -62,8 +60,6 @@ void Pic::check_pic_region_options() const {
     Abort("#PICREGION cannot start in a later session.");
   if (!momentFluidParam.useDissipation)
     Abort("#PICREGION needs useDissipation = T in #MOMENTFLUID.");
-  if (solveFieldInCoMov)
-    Abort("#PICREGION does not support #COMOVING.");
   if (!doCorrectDivE)
     Abort("#PICREGION needs the correction of div(E) (#DIVE).");
   const int nPart = product(pInfo.nPartPerCell);
@@ -449,6 +445,7 @@ void Pic::update_moment_fluid() {
       check_transport_number(fluid.begin_step(nodeB[iLev], dt));
   if (hasRegion && doReport)
     check_gyration_number();
+  calc_fluid_upwind_E(iLev);
 
   // Right-hand side of the field equation with the current of the particles
   // only. The passes use jHat for the current of the fluids.
@@ -634,14 +631,37 @@ void Pic::check_moment_fluid_residual(Real norm, Real tolerance) {
 void Pic::set_interface_flux() {
   const int iLev = 0;
   MomentFluid& fluid = *momentFluid;
-  for (int s = 0; s < fluid.n_species(); ++s) {
+  auto get_flux = [&](int s, const MultiFab& field, const MultiFab* flow) {
     MultiFab nodeFlux(nodeE[iLev].boxArray(), nodeE[iLev].DistributionMap(),
                       nDim3, 1);
     nodeFlux.setVal(0.0);
     parts[fluid.species_id(s)]->add_interface_flux(nodeFlux, fluid.fluid_mask(),
-                                                   nodeEth[iLev], nodeB[iLev],
-                                                   tc->get_dt(), iLev);
+                                                   field, nodeB[iLev],
+                                                   tc->get_dt(), iLev, flow);
     nodeFlux.SumBoundary(Geom(iLev).periodicity());
+    return nodeFlux;
+  };
+
+  // #COMOVING leaves the current of the net charge at the speed of the plasma
+  // out of the field equation. Then this charge must not cross the interface
+  // either. The electrons, as the lightest species, make up for it: they enter
+  // and leave together with the noise in the density of the ions.
+  const int iElectron = fluid.neutralizer();
+  MultiFab skippedFlux;
+  if (solveFieldInCoMov) {
+    skippedFlux.define(nodeE[iLev].boxArray(), nodeE[iLev].DistributionMap(),
+                       nDim3, 1);
+    skippedFlux.setVal(0.0);
+    for (int s = 0; s < fluid.n_species(); ++s)
+      MultiFab::Saxpy(skippedFlux, fluid.charge_per_mass(s),
+                      get_flux(s, eBg[iLev], &uBg[iLev]), 0, 0, nDim3, 1);
+    skippedFlux.mult(1.0 / fluid.charge_per_mass(iElectron), 1);
+  }
+
+  for (int s = 0; s < fluid.n_species(); ++s) {
+    MultiFab nodeFlux = get_flux(s, nodeEth[iLev], nullptr);
+    if (solveFieldInCoMov && s == iElectron)
+      MultiFab::Subtract(nodeFlux, skippedFlux, 0, 0, nDim3, 1);
     fluid.set_particle_flux(s, nodeFlux);
   }
 }
@@ -806,7 +826,7 @@ Real Pic::solve_moment_fluid_passes(const MultiFab& rhsMF, int iLev) {
   constexpr Real eps = std::numeric_limits<Real>::epsilon();
   for (int iPass = 0; iPass < momentFluidParam.nPass; ++iPass) {
     jHat[iLev].setVal(0.0);
-    momentFluid->transport(nodeEmid, jHat[iLev]);
+    momentFluid->transport(nodeEmid, jHat[iLev], comoving_flow(iLev));
     sums[iCurrent] = load_moment_fluid_rhs(jHat[iLev], iLev);
     MultiFab& residual = solverRhsNode1[iLev];
     calc_moment_fluid_residual(rhsMF, residual, iLev);
