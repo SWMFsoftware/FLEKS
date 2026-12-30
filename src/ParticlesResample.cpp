@@ -1225,6 +1225,7 @@ void apply_merge_level_gpu(
     const Real uBulk0 = sRed[0] * invCnt;
     const Real uBulk1 = sRed[nThreads] * invCnt;
     const Real uBulk2 = sRed[2 * nThreads] * invCnt;
+    gpu_block_sync();
 
     // Parallel thermal speed reduction.
     Real sth2 = Real(0);
@@ -1403,6 +1404,19 @@ void apply_merge_level_gpu(
           if constexpr (!FastMerge) {
             if (m >= nCombCfg) {
               Real* const d2Arr = sDist2 + sBeg;
+              // Sort bin indices ascending before accumulating the centroid so
+              // floating-point summation is independent of atomic scatter order
+              // (matches CPU pid push_back order for run-to-run
+              // reproducibility).
+              for (int i = 1; i < m; ++i) {
+                const int key = pIdx[i];
+                int j = i;
+                while (j > 0 && pIdx[j - 1] > key) {
+                  pIdx[j] = pIdx[j - 1];
+                  --j;
+                }
+                pIdx[j] = key;
+              }
               // Accurate 6 -> 5 merge.
               Real midX = Real(0), midY = Real(0), midZ = Real(0);
               Real midU = Real(0), midV = Real(0), midW = Real(0);
@@ -1669,13 +1683,47 @@ void apply_merge_level_gpu(
                 }
               }
 
+              // Center and isotropically scale candidate velocities so the
+              // 5x5 Schur matrix stays well-conditioned in cold, drifting cells
+              // while spanning the exact same {1, u, v, w, |v|^2} conservation
+              // subspace.
+              Real uRef = Real(0.0), vRef = Real(0.0), wRef = Real(0.0);
+              for (int ip = 0; ip < nNewCfg; ++ip) {
+                const MergeParticle& p = sP[idxI[ip]];
+                uRef += p.u;
+                vRef += p.v;
+                wRef += p.w;
+              }
+              const Real invNNew = Real(1.0) / static_cast<Real>(nNewCfg);
+              uRef *= invNNew;
+              vRef *= invNNew;
+              wRef *= invNNew;
+
+              Real v2Max = Real(0.0);
+              for (int ip = 0; ip < nNewCfg; ++ip) {
+                const MergeParticle& p = sP[idxI[ip]];
+                const Real du = p.u - uRef;
+                const Real dvp = p.v - vRef;
+                const Real dw = p.w - wRef;
+                const Real d2 = du * du + dvp * dvp + dw * dw;
+                if (d2 > v2Max)
+                  v2Max = d2;
+              }
+              const Real uRef2 = uRef * uRef + vRef * vRef + wRef * wRef;
+              if (!(v2Max > Real(1e-24) * uRef2) || !(v2Max > Real(1e-60)))
+                continue;
+              const Real invS = Real(1.0) / sqrt(v2Max);
+
               for (int t = 0; t < 30; ++t)
                 mat[t] = Real(0.0);
               for (int ip = 0; ip < nNewCfg; ++ip) {
                 const MergeParticle& p = sP[idxI[ip]];
                 const Real q = p.q;
-                const Real e = Real(0.5) * (p.u * p.u + p.v * p.v + p.w * p.w);
-                const Real c[5] = { Real(1.0), p.u, p.v, p.w, e };
+                const Real uh = (p.u - uRef) * invS;
+                const Real vh = (p.v - vRef) * invS;
+                const Real wh = (p.w - wRef) * invS;
+                const Real eh = Real(0.5) * (uh * uh + vh * vh + wh * wh);
+                const Real c[5] = { Real(1.0), uh, vh, wh, eh };
                 for (int a = 0; a < 5; ++a) {
                   const Real qa = q * c[a];
                   for (int b = a; b < 5; ++b) {
@@ -1691,12 +1739,15 @@ void apply_merge_level_gpu(
               for (int ip = nNewCfg; ip < nOld; ++ip) {
                 const MergeParticle& p = sP[idxI[ip]];
                 const Real q = p.q;
-                const Real e = Real(0.5) * (p.u * p.u + p.v * p.v + p.w * p.w);
+                const Real uh = (p.u - uRef) * invS;
+                const Real vh = (p.v - vRef) * invS;
+                const Real wh = (p.w - wRef) * invS;
+                const Real eh = Real(0.5) * (uh * uh + vh * vh + wh * wh);
                 mat[0 * 6 + 5] += q;
-                mat[1 * 6 + 5] += q * p.u;
-                mat[2 * 6 + 5] += q * p.v;
-                mat[3 * 6 + 5] += q * p.w;
-                mat[4 * 6 + 5] += q * e;
+                mat[1 * 6 + 5] += q * uh;
+                mat[2 * 6 + 5] += q * vh;
+                mat[3 * 6 + 5] += q * wh;
+                mat[4 * 6 + 5] += q * eh;
               }
               constexpr Real csmall = Real(1e-9);
               const Real s00 = amrex::Math::abs(mat[0]);
@@ -1707,10 +1758,12 @@ void apply_merge_level_gpu(
               if (gauss_elimination_5x6_dev(mat, mu, ref)) {
                 for (int ip = 0; ip < nNewCfg; ++ip) {
                   const MergeParticle& p = sP[idxI[ip]];
-                  const Real e =
-                      Real(0.5) * (p.u * p.u + p.v * p.v + p.w * p.w);
-                  xOut[ip] = p.q * (Real(1.0) + mu[0] + p.u * mu[1] +
-                                    p.v * mu[2] + p.w * mu[3] + e * mu[4]);
+                  const Real uh = (p.u - uRef) * invS;
+                  const Real vh = (p.v - vRef) * invS;
+                  const Real wh = (p.w - wRef) * invS;
+                  const Real eh = Real(0.5) * (uh * uh + vh * vh + wh * wh);
+                  xOut[ip] = p.q * (Real(1.0) + mu[0] + uh * mu[1] +
+                                    vh * mu[2] + wh * mu[3] + eh * mu[4]);
                 }
                 if (validate_merged_weights_dev(sP, idxI, xOut, nOld, nNewCfg,
                                                 ratioMaxCfg)) {
