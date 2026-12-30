@@ -271,9 +271,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
     const auto arrBAll =
         inlineB ? Eout.const_arrays() : nodeBstage[iLev].const_arrays();
     const auto momentsAll = hybrid_moments(iLev).const_arrays();
-    const auto momentsPrevAll =
-        usePrevMoments ? nodeHybridMomentsPrev[iLev].const_arrays()
-                       : momentsAll;
+    const auto momentsPrevAll = usePrevMoments
+                                    ? nodeHybridMomentsPrev[iLev].const_arrays()
+                                    : momentsAll;
     const int iRhoMComp = useSeparateHybridMoments_ ? iRhoM_ : iRhoQ_;
     const auto arrJAll =
         (needJ && !inlineJ) ? nodeJ[iLev].const_arrays() : Eout.const_arrays();
@@ -522,9 +522,9 @@ void Pic::assemble_ohm_E(const MultiFab& centerBin,
           if (usePrevMoments) {
             rhoM += wPrevRho * momentsPrev(i, j, k, iRhoMComp);
           }
-          const Real invRhoMEff =
-              (rhoM > 0.0) ? (1.0 / amrex::max(rhoM, rhoMinOhmLocal))
-                           : invRhoEff;
+          const Real invRhoMEff = (rhoM > 0.0)
+                                      ? (1.0 / amrex::max(rhoM, rhoMinOhmLocal))
+                                      : invRhoEff;
           const Real rhoQOverRhoM =
               (rhoM > 0.0 && rhoM != rho) ? (rho / rhoM) : Real(1.0);
           cFast = std::sqrt(b2 * invRhoMEff * invFourPI + cs2Up * rhoQOverRhoM);
@@ -1143,8 +1143,7 @@ void Pic::compute_ambipolar_E(int iLev, MultiFab* centerBOverride) {
        ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrEambi = nodeEambi[iLev][mfi].array();
-    const Array4<Real const>& moments =
-        hybrid_moments(iLev)[mfi].const_array();
+    const Array4<Real const>& moments = hybrid_moments(iLev)[mfi].const_array();
 
     const Real rhoMinOhmLocal = rhoMinOhm;
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
@@ -4212,37 +4211,35 @@ void Pic::update_B_hybrid() {
       auto redTuple = ParReduce(
           TypeList<ReduceOpMin, ReduceOpMax, ReduceOpMax>{},
           TypeList<Real, Real, Real>{}, hybMom, IntVect(0),
-          [=] AMREX_GPU_DEVICE(int nb, int i, int j,
-                               int k) noexcept -> GpuTuple<Real, Real, Real> {
-            if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j, k,
-                                    hasBody, hasFiner))
-              return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rQCur = rhoArrays[nb](i, j, k, iRhoQ_);
-            const Real rQPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoQ_) : rQCur;
-            const Real rQ = min_positive_stage_rho(rQCur, rQPrev,
-                                                   hasPrevMoments, isPC,
-                                                   minSubW);
-            if (rQ >= std::numeric_limits<Real>::max())
-              return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rMCur = rhoArrays[nb](i, j, k, iRhoMComp);
-            const Real rMPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoMComp) : rMCur;
-            const Real rM = min_positive_stage_rho(rMCur, rMPrev,
-                                                   hasPrevMoments, isPC,
-                                                   minSubW);
-            Array4<Real const> const& nbArr = nbArrays[nb];
-            const Real bNode =
-                std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
-                          nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
-                          nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
-            const Real rQEff = amrex::max(rQ, rhoFloor);
-            const Real rMEff =
-                (rM < std::numeric_limits<Real>::max())
-                    ? amrex::max(rM, rhoFloor)
-                    : rQEff;
-            return { rQ, bNode / rQEff, bNode / std::sqrt(rMEff) };
-          });
+          [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+              noexcept -> GpuTuple<Real, Real, Real> {
+                if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
+                                        k, hasBody, hasFiner))
+                  return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+                const Real rQCur = rhoArrays[nb](i, j, k, iRhoQ_);
+                const Real rQPrev =
+                    hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoQ_) : rQCur;
+                const Real rQ = min_positive_stage_rho(
+                    rQCur, rQPrev, hasPrevMoments, isPC, minSubW);
+                if (rQ >= std::numeric_limits<Real>::max())
+                  return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+                const Real rMCur = rhoArrays[nb](i, j, k, iRhoMComp);
+                const Real rMPrev = hasPrevMoments
+                                        ? rhoPrevArrays[nb](i, j, k, iRhoMComp)
+                                        : rMCur;
+                const Real rM = min_positive_stage_rho(
+                    rMCur, rMPrev, hasPrevMoments, isPC, minSubW);
+                Array4<Real const> const& nbArr = nbArrays[nb];
+                const Real bNode =
+                    std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
+                              nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
+                              nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
+                const Real rQEff = amrex::max(rQ, rhoFloor);
+                const Real rMEff = (rM < std::numeric_limits<Real>::max())
+                                       ? amrex::max(rM, rhoFloor)
+                                       : rQEff;
+                return { rQ, bNode / rQEff, bNode / std::sqrt(rMEff) };
+              });
       Real rhoPosMin = amrex::get<0>(redTuple);
       bOverRhoMax = amrex::get<1>(redTuple);
       bOverSqrtRhoMax = amrex::get<2>(redTuple);
@@ -4992,37 +4989,35 @@ void Pic::calc_hybrid_dt_and_subcycle(Real& dtNext, int& nSubNext,
       auto redTuple = ParReduce(
           TypeList<ReduceOpMin, ReduceOpMax, ReduceOpMax>{},
           TypeList<Real, Real, Real>{}, hybMom, IntVect(0),
-          [=] AMREX_GPU_DEVICE(int nb, int i, int j,
-                               int k) noexcept -> GpuTuple<Real, Real, Real> {
-            if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j, k,
-                                    hasBody, hasFiner))
-              return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rQCur = rhoArrays[nb](i, j, k, iRhoQ_);
-            const Real rQPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoQ_) : rQCur;
-            const Real rQ = min_positive_stage_rho(rQCur, rQPrev,
-                                                   hasPrevMoments, isPC,
-                                                   minSubW);
-            if (rQ >= std::numeric_limits<Real>::max())
-              return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
-            const Real rMCur = rhoArrays[nb](i, j, k, iRhoMComp);
-            const Real rMPrev =
-                hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoMComp) : rMCur;
-            const Real rM = min_positive_stage_rho(rMCur, rMPrev,
-                                                   hasPrevMoments, isPC,
-                                                   minSubW);
-            Array4<Real const> const& nbArr = nbArrays[nb];
-            const Real bNode =
-                std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
-                          nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
-                          nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
-            const Real rQEff = amrex::max(rQ, rhoFloor);
-            const Real rMEff =
-                (rM < std::numeric_limits<Real>::max())
-                    ? amrex::max(rM, rhoFloor)
-                    : rQEff;
-            return { rQ, bNode / rQEff, bNode / std::sqrt(rMEff) };
-          });
+          [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+              noexcept -> GpuTuple<Real, Real, Real> {
+                if (!is_active_cfl_node(cStatArrays[nb], nStatArrays[nb], i, j,
+                                        k, hasBody, hasFiner))
+                  return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+                const Real rQCur = rhoArrays[nb](i, j, k, iRhoQ_);
+                const Real rQPrev =
+                    hasPrevMoments ? rhoPrevArrays[nb](i, j, k, iRhoQ_) : rQCur;
+                const Real rQ = min_positive_stage_rho(
+                    rQCur, rQPrev, hasPrevMoments, isPC, minSubW);
+                if (rQ >= std::numeric_limits<Real>::max())
+                  return { std::numeric_limits<Real>::max(), 0.0, 0.0 };
+                const Real rMCur = rhoArrays[nb](i, j, k, iRhoMComp);
+                const Real rMPrev = hasPrevMoments
+                                        ? rhoPrevArrays[nb](i, j, k, iRhoMComp)
+                                        : rMCur;
+                const Real rM = min_positive_stage_rho(
+                    rMCur, rMPrev, hasPrevMoments, isPC, minSubW);
+                Array4<Real const> const& nbArr = nbArrays[nb];
+                const Real bNode =
+                    std::sqrt(nbArr(i, j, k, ix_) * nbArr(i, j, k, ix_) +
+                              nbArr(i, j, k, iy_) * nbArr(i, j, k, iy_) +
+                              nbArr(i, j, k, iz_) * nbArr(i, j, k, iz_));
+                const Real rQEff = amrex::max(rQ, rhoFloor);
+                const Real rMEff = (rM < std::numeric_limits<Real>::max())
+                                       ? amrex::max(rM, rhoFloor)
+                                       : rQEff;
+                return { rQ, bNode / rQEff, bNode / std::sqrt(rMEff) };
+              });
       Real rhoPosMin = amrex::get<0>(redTuple);
       Real bOverRhoMax = amrex::get<1>(redTuple);
       Real bOverSqrtRhoMax = amrex::get<2>(redTuple);
