@@ -75,10 +75,11 @@ void Pic::fill_new_cells() {
     // beam bulk override or the hybrid-wave Alfven velocity kick) is routed
     // through the InitialCondition plugin during fill_particles().
     fill_particles();
-    // Seed nodePlasmaPrev inside sum_moments before calc_hybrid_dt_and_subcycle
-    // evaluates min_positive_stage_rho(), so topology regrids after step 1 do
-    // not blend fresh rCur with unseeded zero rPrev (artificially halving rMid
-    // and doubling the whistler subcycle estimate).
+    // Seed nodeHybridMomentsPrev inside sum_moments before
+    // calc_hybrid_dt_and_subcycle evaluates min_positive_stage_rho(), so
+    // topology regrids after step 1 do not blend fresh rCur with unseeded zero
+    // rPrev (artificially halving rMid and doubling the whistler subcycle
+    // estimate).
     sum_moments(true, useHybridPIC);
     if (useHybridPIC) {
       for (int iLev = 0; iLev < n_lev(); ++iLev) {
@@ -371,12 +372,6 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
     }
 
     if (usePIC && useHybridPIC) {
-      // Previous-step moments for the Ohm's-law interpolation.
-      if (nodePlasmaPrev.empty()) {
-        nodePlasmaPrev.resize(nSpecies + 1);
-      }
-    }
-    if (usePIC && useHybridPIC) {
       // Hyper-resistivity scratch: centerLapB = Laplacian(B); nodeHyperE
       // node-centered.
       distribute_FabArray(centerLapB[iLev], boxArray(iLev),
@@ -454,14 +449,24 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
       }
     }
     if (usePIC && useHybridPIC) {
-      // Node-grid previous-step moments (J^{n-1/2}), slim layout.
-      for (auto& pl : nodePlasmaPrev) {
-        if (pl.empty())
-          pl.resize(n_lev_max());
-        distribute_FabArray(pl[iLev], node_box_array(iLev),
+      // Only allocate dedicated 5-comp (rho_q, J_i, rho_m) buffers when at
+      // least one kinetic ion species has q_s/m_s != 1; for pure unit-q/m
+      // plasmas (e.g. single-species H+), alias nodePlasma[nSpecies] and keep
+      // a slim 4-comp previous-step buffer to avoid extra memory and ghost
+      // exchanges.
+      useSeparateHybridMoments_ = needs_separate_hybrid_moments();
+      const int nHybComp = useSeparateHybridMoments_ ? nHybridMomentsComps
+                                                     : nHybridUnitMomentsComps;
+      if (useSeparateHybridMoments_) {
+        distribute_FabArray(nodeHybridMoments[iLev], node_box_array(iLev),
                             DistributionMap(iLev), nHybridMomentsComps,
                             get_n_ghost(), copyMoments, 0.0);
+      } else {
+        nodeHybridMoments[iLev].clear();
       }
+      distribute_FabArray(nodeHybridMomentsPrev[iLev], node_box_array(iLev),
+                          DistributionMap(iLev), nHybComp, get_n_ghost(),
+                          copyMoments, 0.0);
     }
     if (hasPicSolverEM) {
       distribute_FabArray(dBdt[iLev], node_box_array(iLev),
@@ -2520,8 +2525,12 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev, bool fullMoments) {
   }
 
   auto convert_and_sum_moments = [&]() {
+    const bool buildSepHybrid = useHybridPIC && useSeparateHybridMoments_;
     for (int iLev = 0; iLev < n_lev(); iLev++) {
       nodePlasma[nSpecies][iLev].setVal(0.0);
+      if (buildSepHybrid) {
+        nodeHybridMoments[iLev].setVal(0.0);
+      }
     }
 
     for (int i = 0; i < nSpecies; ++i) {
@@ -2529,18 +2538,30 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev, bool fullMoments) {
     }
 
     for (int i : kineticSpecies_) {
+      const Real qom = buildSepHybrid ? species_charge_to_mass(i) : 0.0;
       for (int iLev = 0; iLev < n_lev(); iLev++) {
-        // nodePlasma[nSpecies] holds the sum of all kinetic species.
-        // In semi-implicit full PIC, kineticSpecies_ excludes the (implicit
-        // fluid) electron.
+        // nodePlasma[nSpecies] holds the mass-weighted sum of all kinetic
+        // species. In semi-implicit full PIC, kineticSpecies_ excludes the
+        // (implicit fluid) electron.
         MultiFab::Add(nodePlasma[nSpecies][iLev], nodePlasma[i][iLev], 0, 0,
                       nActive, get_n_ghost());
+        if (buildSepHybrid && qom != 0.0) {
+          // nodeHybridMoments stores charge-weighted (rho_q, J_i) alongside
+          // total charged-ion mass density rho_m for hybrid Ohm's law & CFL.
+          MultiFab::Saxpy(nodeHybridMoments[iLev], qom, nodePlasma[i][iLev],
+                          iRho_, iRhoQ_, 4, get_n_ghost());
+          MultiFab::Add(nodeHybridMoments[iLev], nodePlasma[i][iLev], iRho_,
+                        iRhoM_, 1, get_n_ghost());
+        }
       }
     }
 
     for (int iLev = 0; iLev < n_lev(); iLev++) {
       MultiFab momAlias(nodePlasma[nSpecies][iLev], make_alias, 0, nActive);
       momAlias.FillBoundary(Geom(iLev).periodicity());
+      if (buildSepHybrid) {
+        nodeHybridMoments[iLev].FillBoundary(Geom(iLev).periodicity());
+      }
     }
 
     if (finestLevel() > 0) {
@@ -2551,12 +2572,17 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev, bool fullMoments) {
             node_status(iLev), node_bilinear_interp);
 
         if (useHybridPIC) {
-          fill_fine_lev_bny_from_coarse(nodePlasmaPrev[nSpecies][iLev - 1],
-                                        nodePlasmaPrev[nSpecies][iLev], 0,
-                                        nodePlasmaPrev[nSpecies][iLev].nComp(),
-                                        refRatio(iLev - 1), Geom(iLev - 1),
-                                        Geom(iLev), node_status(iLev),
-                                        node_bilinear_interp);
+          if (buildSepHybrid) {
+            fill_fine_lev_bny_from_coarse(
+                nodeHybridMoments[iLev - 1], nodeHybridMoments[iLev], 0,
+                nHybridMomentsComps, refRatio(iLev - 1), Geom(iLev - 1),
+                Geom(iLev), node_status(iLev), node_bilinear_interp);
+          }
+          fill_fine_lev_bny_from_coarse(
+              nodeHybridMomentsPrev[iLev - 1], nodeHybridMomentsPrev[iLev], 0,
+              nodeHybridMomentsPrev[iLev].nComp(), refRatio(iLev - 1),
+              Geom(iLev - 1), Geom(iLev), node_status(iLev),
+              node_bilinear_interp);
         }
       }
     }
@@ -2951,8 +2977,8 @@ void Pic::update(bool doReportIn) {
       advance_particles_and_sources(0);
 
       // Deposit the fresh ion moments (J^{n+1/2}) AFTER the particle push. The
-      // previous deposit (J^{n-1/2}) is first saved into nodePlasmaPrev so the
-      // Ohm's law can time-interpolate between the two (hstep scheme).
+      // previous deposit (J^{n-1/2}) is first saved into nodeHybridMomentsPrev
+      // so Ohm's law can time-interpolate between the two (hstep scheme).
       save_current_moments_to_prev();
       sum_moments(false, false, false);
       smooth_moments();
