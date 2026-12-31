@@ -44,11 +44,17 @@ MAX_DIVB_TOL = 1e-10
 MAX_DGHOST_RATIO = 0.25
 MAX_DGHOST_RATIO_SHOCK = 0.10
 
+_FLOAT_TOK = (
+    r"[+-]?(?:inf|infinity|nan|"
+    r"[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|"
+    r"\.[0-9]+(?:[eE][+-]?[0-9]+)?)"
+)
 _DIVB_LINE_RE = re.compile(r"divB-AMR\s+n=(\d+)\s+(.*)")
 _LEVEL_BUCKET_RE = re.compile(
-    r"L(\d+)\s+if(?:/cv)?/in=([0-9.eE+-]+)/(?:([0-9.eE+-]+)/)?([0-9.eE+-]+)/dom=([0-9.eE+-]+)"
+    rf"L(\d+)\s+if(?:/cv)?/in=({_FLOAT_TOK})/(?:({_FLOAT_TOK})/)?({_FLOAT_TOK})/dom=({_FLOAT_TOK})",
+    re.IGNORECASE,
 )
-_DGHOST_RE = re.compile(r"dGhost=([0-9.eE+-]+)\s*\|B\|=([0-9.eE+-]+)")
+_DGHOST_RE = re.compile(rf"dGhost=({_FLOAT_TOK})\s*\|B\|=({_FLOAT_TOK})", re.IGNORECASE)
 
 
 def _load_frame(path):
@@ -85,7 +91,8 @@ def validate_log(pic_diags=None, test_name=None):
 
     e0 = pic_diags[0].get("Etot", 0.0)
     eb0 = pic_diags[0].get("Eb", 0.0)
-    is_open_inflow = bool(test_name and "ghost_drift" in test_name)
+    tname_lower = (test_name or "").lower()
+    is_open_inflow = "ghost_drift" in tname_lower
     max_drift = 0.05  # 5% max energy drift for closed periodic decks
 
     for r in pic_diags:
@@ -108,6 +115,15 @@ def validate_log(pic_diags=None, test_name=None):
 
         if eb0 > 0 and eb > eb0 * 3.0:
             return False, f"Magnetic energy blew up at cycle {cyc}: Eb={eb:.3e} vs Eb0={eb0:.3e}"
+
+    ok, msg = validate_divb(test_name=test_name)
+    if not ok:
+        return False, msg
+
+    if "loadbalance" in tname_lower:
+        ok, msg = validate_loadbalance(test_name=test_name, pic_diags=pic_diags)
+        if not ok:
+            return False, msg
 
     final_drift = abs(pic_diags[-1].get("Etot", 0.0) - e0) / e0
     if is_open_inflow:
@@ -132,7 +148,12 @@ def validate_divb(run_dir=None, test_name=None):
             stdout_path = c
             break
 
+    tname_lower = (test_name or "").lower()
+    is_hybrid = "hybrid" in tname_lower
+
     if not stdout_path:
+        if is_hybrid:
+            return False, f"No stdout log found in {rd}"
         logger.debug("  [INFO] No stdout log found in %s; skipping div(B) check.", rd)
         return True, "No stdout log found"
 
@@ -141,6 +162,8 @@ def validate_divb(run_dir=None, test_name=None):
 
     lines = [ln.strip() for ln in content.splitlines() if "divB-AMR" in ln]
     if not lines:
+        if is_hybrid:
+            return False, f"No divB-AMR lines found in {stdout_path}"
         logger.debug("  [INFO] No divB-AMR lines found in %s (Full PIC); skipping div(B) check.", rd)
         return True, "No divB-AMR lines found (Full PIC)"
 
@@ -148,7 +171,7 @@ def validate_divb(run_dir=None, test_name=None):
     max_dghost_ratio = 0.0
     dghost_tol = (
         MAX_DGHOST_RATIO_SHOCK
-        if (test_name and "ghost_drift" in test_name)
+        if "ghost_drift" in tname_lower
         else MAX_DGHOST_RATIO
     )
     for ln in lines:
@@ -171,8 +194,10 @@ def validate_divb(run_dir=None, test_name=None):
                 if val > MAX_DIVB_TOL:
                     return False, f"div(B) exceeded {MAX_DIVB_TOL} at cycle {cycle} L{lev} {bname}={val:.2e}"
 
-        gm = _DGHOST_RE.search(rest)
-        if gm:
+        if "dGhost=" in rest:
+            gm = _DGHOST_RE.search(rest)
+            if not gm:
+                return False, f"Malformed dGhost/|B| at cycle {cycle}"
             dghost = float(gm.group(1))
             bscale = float(gm.group(2))
             if not (math.isfinite(dghost) and math.isfinite(bscale)):
@@ -282,18 +307,17 @@ def validate(run_dir=None, test_name=None, pic_diags=None, **kwargs):
         ok, msg = validate_log(pic_diags, test_name)
         if not ok:
             return False, msg
-
-    ok, msg = validate_divb(run_dir, test_name=test_name)
-    if not ok:
-        return False, msg
+    else:
+        ok, msg = validate_divb(run_dir, test_name=test_name)
+        if not ok:
+            return False, msg
+        if test_name and "loadbalance" in test_name.lower():
+            ok, msg = validate_loadbalance(run_dir=run_dir, test_name=test_name, pic_diags=pic_diags)
+            if not ok:
+                return False, msg
 
     ok, msg = validate_plot(run_dir)
     if not ok:
         return False, msg
-
-    if test_name and "loadbalance" in test_name:
-        ok, msg = validate_loadbalance(run_dir=run_dir, test_name=test_name, pic_diags=pic_diags)
-        if not ok:
-            return False, msg
 
     return True, "3D AMR wave test passed"
