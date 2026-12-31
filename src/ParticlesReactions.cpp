@@ -504,7 +504,7 @@ void Particles<NStructReal, NStructInt>::charge_exchange(
 
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::apply_loss(
-    const SourceInterface* source, Real dt) {
+    const SourceInterface* source, Real dt, Vector<MultiFab>* recombStats) {
   std::string nameFunc = "Pts::apply_loss";
   timing_func(nameFunc);
 
@@ -542,6 +542,11 @@ void Particles<NStructReal, NStructInt>::apply_loss(
       const auto tppc = isTargetPPCDefined && !isFake2D
                             ? target_PPC(iLev)[pti].const_array()
                             : Array4<int const>();
+      const bool recordRecomb = (recombStats != nullptr &&
+                                 iLev < static_cast<int>(recombStats->size()) &&
+                                 !(*recombStats)[iLev].empty());
+      const Array4<Real> recArr =
+          recordRecomb ? (*recombStats)[iLev][pti].array() : Array4<Real>();
 
       for (int ip = 0; ip < np; ++ip) {
         ParticleType& p = particles[ip];
@@ -558,6 +563,30 @@ void Particles<NStructReal, NStructInt>::apply_loss(
         // (UserSource::set_source) even when reaction rates vary spatially.
         const Real decay =
             source->get_loss_decay(pti, xyz, speciesID, dt, iLev);
+
+        if (recordRecomb) {
+          IntVect ijk;
+          for (int iDim = 0; iDim < nDim; ++iDim) {
+            ijk[iDim] =
+                amrex::min(amrex::max(fastfloor((xyz[iDim] - plo[iLev][iDim]) *
+                                                invDx[iLev][iDim]),
+                                      tbx.smallEnd(iDim)),
+                           tbx.bigEnd(iDim));
+          }
+          const Real wPre = std::abs(p.rdata(iqp_));
+          recArr(ijk, 0) += wPre;
+          if (decay < 1.0 && source->has_recomb_frac(iLev)) {
+            const Real maxLossFrac = (decay <= std::exp(-maxLossNuDt))
+                                         ? Real(1.0)
+                                         : (Real(1.0) - decay);
+            const Real fRec = amrex::min(
+                amrex::max(source->get_recomb_frac(pti, xyz, speciesID, iLev),
+                           Real(0.0)),
+                maxLossFrac);
+            recArr(ijk, 1) += wPre * fRec;
+          }
+        }
+
         if (decay >= 1.0)
           continue;
 
@@ -607,7 +636,7 @@ void Particles<NStructReal, NStructInt>::apply_loss(
   template void T::charge_exchange(                                            \
       Real, FluidInterface*, FluidInterface*, SourceInterface*, bool,          \
       Vector<std::unique_ptr<PicParticles> >&, bool, int, Real&);              \
-  template void T::apply_loss(const SourceInterface*, Real);
+  template void T::apply_loss(const SourceInterface*, Real, Vector<MultiFab>*);
 
 INSTANTIATE_PARTICLES_REACTIONS(PicParticles)
 #undef INSTANTIATE_PARTICLES_REACTIONS

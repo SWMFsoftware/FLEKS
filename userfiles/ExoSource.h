@@ -247,9 +247,9 @@ public:
   // plus the fraction of the dual cell outside the inner body. The profiles
   // are static, so the averages are computed once per grid.
   amrex::Real innerRadiusSI = 0.0; // radius of the inner body [m]
-  // #INNERBOUNDARY photochemical: below this radius [m] the ions are produced and
-  // lost in local photochemical equilibrium, so the ionization there does not
-  // feed the plasma (0: no such boundary).
+  // #INNERBOUNDARY photochemical: below this radius [m] the ions are produced
+  // and lost in local photochemical equilibrium, so the ionization there does
+  // not feed the plasma (0: no such boundary).
   amrex::Real photochemRadiusSI = 0.0;
   // Per node: [ext_c, extProdAtt_c, extProd_c, frac], see
   // build_neutral_average().
@@ -526,6 +526,20 @@ public:
       }
       build_neutral_average(iLev);
     }
+  }
+
+  void ensure_neutral_average() override {
+    if (nExoComponent > 0)
+      update_neutral_average();
+  }
+
+  bool has_neutral_density(int iLev) const override {
+    return nExoComponent > 0 && iLev >= 0 &&
+           iLev < static_cast<int>(neuAvg.size()) && !neuAvg[iLev].empty();
+  }
+
+  const amrex::MultiFab* get_node_neutral_density(int iLev) const override {
+    return has_neutral_density(iLev) ? &neuAvg[iLev] : nullptr;
   }
 
   // ---- Exosphere density profiles ----
@@ -1117,6 +1131,8 @@ public:
     timing_func("UserSource::set_source");
     set_node_fluid(other);
     set_node_loss_fluid_to_zero();
+    set_node_recomb_frac_to_zero();
+    set_node_electron_pe_src_to_zero();
 
     const amrex::Box gbx = convert(Geom(0).Domain(), { AMREX_D_DECL(1, 1, 1) });
 
@@ -1126,6 +1142,8 @@ public:
     const bool doRecomb = useRecombination;
     const bool doChem = useChemistry;
     const bool doLoss = use_loss_source();
+    const bool doRecombFrac = use_recombination_loss();
+    const bool doElecPeSrc = use_electron_pe_source();
 
     const amrex::Real rhoNormPerT = get_Si2NoRho() / get_Si2NoT();
     const amrex::Real pNormPerT = get_Si2NoP() / get_Si2NoT();
@@ -1149,6 +1167,16 @@ public:
           amrex::Array4<amrex::Real> lossArr;
           if (doLoss) {
             lossArr = nodeLossFluid[iLev][mfi].array();
+          }
+
+          amrex::Array4<amrex::Real> recombFracArr;
+          if (doRecombFrac && has_recomb_frac(iLev)) {
+            recombFracArr = nodeRecombFrac[iLev][mfi].array();
+          }
+
+          amrex::Array4<amrex::Real> elecPeSrcArr;
+          if (doElecPeSrc && has_electron_pe_src(iLev)) {
+            elecPeSrcArr = nodeElectronPeSrc[iLev][mfi].array();
           }
 
           // Source accumulators in SI units.
@@ -1419,6 +1447,10 @@ public:
                 if (useMhdPe && iPe > 0 && srcP[0] > 0)
                   arr(i, j, k, iPe) = srcP[0] * pNormPerT;
 
+                if (elecPeSrcArr && srcP[0] > 0.0) {
+                  elecPeSrcArr(i, j, k) = srcP[0] * pNormPerT;
+                }
+
                 // ---- Loss frequencies [code units of 1/time] ----
                 // apply_loss() multiplies every particle weight by
                 // exp(-nu*dt), so the stored value must be a frequency, not
@@ -1430,6 +1462,10 @@ public:
                   amrex::Real recombSI = 0.0;
                   for (int iSp = 1; iSp <= nIonS; ++iSp) {
                     lossArr(i, j, k, iSp) = nuLoss[iSp] / get_Si2NoT();
+                    if (recombFracArr && nuRecomb[iSp] > 0.0 && dtSI > 0.0) {
+                      recombFracArr(i, j, k, iSp) = std::min(
+                          nuRecomb[iSp] * stiff[iSp] * dtSI, amrex::Real(1.0));
+                    }
                     if (nuRecomb[iSp] > 0.0) {
                       const amrex::Real ni =
                           species_number_density_si(other, mfi, idx, iLev, iSp);

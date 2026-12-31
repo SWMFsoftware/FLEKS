@@ -1,0 +1,163 @@
+#DESCRIPTION
+Evolved electron pressure: #IONOSPHEREEMISSION Pe source coupling test.
+Warm tenuous background (n0 = 0.1 /cc O+, Te0 = 10.0 eV, kappa0 = 0) with cold
+ionospheric emission at r = 1.4e5 m (Te_emit = 1.0 eV = 11604.5 K). Verifies
+that emitted electrons add Delta n * Te_emit to Pe so shell Pe rises above Pe0
+and shell Te relaxes toward 1.0 eV (not uncoupled dilution).
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-3.2                    xMin
+ 3.2                    xMax
+-3.2                    yMin
+ 3.2                    yMax
+-0.5                    zMin  dz = 1.0 so 2D and 3D cell volumes match
+ 0.5                    zMax
+
+#NCELL
+32                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+F                       isPeriodicY
+T                       isPeriodicZ
+
+#FIELDBOXBOUNDARY
+outflow                 x-
+outflow                 x+
+outflow                 y-
+outflow                 y+
+periodic                z-
+periodic                z+
+
+#PARTICLEBOXBOUNDARY
+outflow                 x-
+outflow                 x+
+outflow                 y-
+outflow                 y+
+periodic                z-
+periodic                z+
+
+#NORMALIZATION
+1.0e5                   lNormSI   [m]
+1.0e5                   uNormSI   [m/s]
+
+#BODY
+sphere                  type
+1.0                     radius [code units]
+0.0                     center x
+0.0                     center y
+0.0                     center z
+
+#BODYBOUNDARY
+absorb                  particleBoundary
+insulating              fieldBoundary
+
+#FIELDSOLVER
+hybrid
+
+#HALLTERM
+F                       useHallTerm
+
+#FIELDINTEGRATOR
+rk4                     fieldIntegrator
+
+#FIELDSUBCYCLE
+1                       nSubcycle
+
+#MINIMUMDENSITY
+1.0e-4                  rhoMinOhm
+
+#RESISTIVITY
+0.0                     etaResistivity
+
+#ELECTRONTEMPERATURE
+10.0                    electronTemperature [eV]
+1.6666666666666667      electronGamma
+0.1                     electronDensity0 [/cc]
+
+#ELECTRONPRESSURE
+T                       useElectronPressureEq
+0.0                     heatCondKappa0SI
+20.0                    coulombLog
+T                       fieldAlignedConduction
+1.0                     fieldAlignedFraction
+1.0e-15                 fieldAlignedBMinSI
+0.0                     heatFluxLimiter
+1.0e-8                  peMin
+T                       ambipolarInStages
+
+#PLASMA
+2                       nSpecies
+0.0625                  mass        Species 0: fluid electron slot
+-1.0                    charge
+16.0                    mass        Species 1: O+
+1.0                     charge
+
+#UNIFORMSTATE
+0.1                     rho [/cc]   Species 0: electrons
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+1000.0                  T [K]
+0.1                     rho [/cc]   Species 1: O+
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+1000.0                  T [K]
+0.0                     bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#IONOSPHEREEMISSION
+1.4e5                   radius [m] = 1.4 code units
+1.0                     solarDirX
+0.0                     solarDirY
+0.0                     solarDirZ
+1.0                     noon
+1.0                     night
+4                       particlesPerCell
+0.0                     totalRate [#/s]  Species 0: electron (balanced)
+11604.5                 T [K]            = 1.0 eV
+1.0e22                  totalRate [#/s]  Species 1: O+
+1000.0                  T [K]
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt [s]
+
+#PARTICLES
+4                       npcelx
+4                       npcely
+1                       npcelz
+
+#MONITOR
+10                      dnReport
+
+#SAVELOG
+5                       dnSavePic
+5                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var ascii pic       plotString
+-1                      dn
+0.4                     dt
+1                       dx
+body bodysurf bodyint Pe Te rhoS1   plotVar
+
+#STOP
+-1                      MaxIter
+0.4                     TimeMax [s]

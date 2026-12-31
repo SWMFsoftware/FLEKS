@@ -712,7 +712,9 @@ public:
       bool outwardVel, amrex::Real ionChargeFrac,
       const std::vector<Particles<NStructReal, NStructInt>*>& electrons = {},
       const std::vector<amrex::Real>& elecVth = {},
-      const std::vector<amrex::Real>& elecFrac = {});
+      const std::vector<amrex::Real>& elecFrac = {},
+      amrex::Vector<amrex::MultiFab>* injectedPe = nullptr,
+      amrex::Real pePerNumberDensity = 0.0);
 
   void add_particles_source(const FluidInterface* interface,
                             const FluidInterface* const stateOH = nullptr,
@@ -801,7 +803,8 @@ public:
   /// weights proportionally.  Reads per-ion loss rates from
   /// source->nodeLossFluid and reduces each particle's weight by
   /// fraction = min(lossRate * dt / rhoExisting, 1).
-  void apply_loss(const SourceInterface* source, amrex::Real dt);
+  void apply_loss(const SourceInterface* source, amrex::Real dt,
+                  amrex::Vector<amrex::MultiFab>* recombStats = nullptr);
 
   std::unique_ptr<amrex::ParticleContainer<NStructReal, NStructInt> >
       backupContainer_ = nullptr;

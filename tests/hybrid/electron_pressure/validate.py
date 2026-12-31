@@ -82,10 +82,13 @@ def _load_columns(out_file, names):
         if len(parts) < min_cols:
             continue
         try:
-            for w, name in want.items():
-                cols[name].append(float(parts[vidx[w]]))
+            parsed = {name: float(parts[vidx[w]]) for w, name in want.items()}
         except ValueError:
             continue
+        if not all(math.isfinite(v) for v in parsed.values()):
+            return None
+        for name, val in parsed.items():
+            cols[name].append(val)
 
     return cols if cols[names[0]] else None
 
@@ -685,13 +688,512 @@ def _check_le2009():
     return True, "Passed"
 
 
+def _check_body_bc(test_name):
+    """Verify inner-body Pe BC, absorbing u_e outflow, and Te body masking."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if not plots:
+        return False, "No plot files found"
+    cols = _load_columns(
+        plots[-1], ["X", "Y", "body", "bodysurf", "bodyint", "Pe", "Te", "Ex", "rhoS0"]
+    )
+    if not cols:
+        return False, f"Missing required columns in {os.path.basename(plots[-1])}"
+
+    xs = cols["X"]
+    ys = cols["Y"]
+    bodies = [1.0 if (s + i) > 0.5 else 0.0 for s, i in zip(cols["bodysurf"], cols["bodyint"])]
+    pes = cols["Pe"]
+    tes = cols["Te"]
+    exs = cols["Ex"]
+    rhos = cols["rhoS0"]
+
+    body_te = [t for b, t in zip(bodies, tes) if b > 0.5]
+    if not body_te:
+        return False, "Expected body interior cells (body > 0.5)"
+    max_body_te = max(abs(t) for t in body_te)
+    if max_body_te > 1e-12:
+        return False, f"Expected Te == 0 inside body, got max |Te| = {max_body_te:.3e}"
+
+    # Upstream reference (x < -2.4, outside body) and populated exterior
+    # cells (rho > 0.04, well above rhoMinOhm = 0.02; empty vacuum wake cells
+    # with rho ~ 0 are excluded because #HALLTERM F still evaluates J/rhoMinOhm
+    # inside electron_velocity_at_nodes()).
+    up_pe = [p for x, b, p in zip(xs, bodies, pes) if b < 0.5 and x < -2.4]
+    up_te = [t for x, b, t in zip(xs, bodies, tes) if b < 0.5 and x < -2.4]
+    ext_pe = [p for b, p, r in zip(bodies, pes, rhos) if b < 0.5 and r > 0.04]
+    ext_ex = [abs(e) for b, e, r in zip(bodies, exs, rhos) if b < 0.5 and r > 0.04]
+    if not up_pe or not up_te or not ext_pe:
+        return False, "Missing upstream or exterior cells"
+
+    pe_up_mean = sum(up_pe) / len(up_pe)
+    te_up_mean = sum(up_te) / len(up_te)
+    pe_ratio = max(ext_pe) / max(pe_up_mean, 1e-30)
+    max_ex = max(ext_ex)
+
+    if pe_ratio > 3.0:
+        return False, (
+            f"Unexpected body-wall Pe compression spike: max(Pe)/Pe_up = {pe_ratio:.3f} (> 3.0)"
+        )
+    if not math.isfinite(max_ex):
+        return False, "Non-finite Ex outside body"
+
+    if test_name == "electron_pressure_body_cold":
+        # bodyTeEV = 0.5 eV, uNormSI = 1e5 m/s -> T_code = e*0.5 / (m_p * uNorm^2)
+        e_charge = 1.602176634e-19
+        m_proton = 1.67262192369e-27
+        u_norm = 1.0e5
+        te_body_code = 0.5 * e_charge / (m_proton * u_norm * u_norm)
+        te_up_code = 20.0 * e_charge / (m_proton * u_norm * u_norm)
+
+        # Compare cell-center photochemical shell cells well above rhoMinOhm
+        # (in the near-vacuum wake, Te output divides Pe by rhoMinOhm = 0.02).
+        # Plot X, Y are cell LoEdge coordinates (dx = 0.2).
+        shell_te = [
+            t
+            for x, y, b, t, r in zip(xs, ys, bodies, tes, rhos)
+            if b < 0.5 and r > 0.04 and math.hypot(x + 0.1, y + 0.1) < 1.5
+        ]
+        if not shell_te:
+            return False, "No well-populated exterior cells found inside photochemical shell (r < 1.5)"
+        shell_err = max(abs(t - te_body_code) / te_body_code for t in shell_te)
+        logger.info(
+            "%s: pe_ratio=%.3f, max|Ex|=%.3e, te_shell_err=%.3e, te_up=%.4f (exp %.4f)",
+            test_name,
+            pe_ratio,
+            max_ex,
+            shell_err,
+            te_up_mean,
+            te_up_code,
+        )
+        if shell_err > 0.05:
+            return False, (
+                f"Photochemical shell Te mismatch: max rel err = {shell_err:.3e} (> 0.05)"
+            )
+        if te_up_mean < 0.8 * te_up_code:
+            return False, (
+                f"Upstream electrons unexpectedly cooled: mean Te = {te_up_mean:.4f} "
+                f"(< 0.8 * {te_up_code:.4f})"
+            )
+    else:
+        logger.info(
+            "%s: pe_ratio=%.3f, max|Ex|=%.3e, max_body_te=%.3e, te_up=%.4f",
+            test_name,
+            pe_ratio,
+            max_ex,
+            max_body_te,
+            te_up_mean,
+        )
+
+    return True, "Passed"
+
+
 def validate_log(pic_diags=None, test_name=None):
     """Stability / conservation checks shared with the other hybrid tests."""
     return validate_hybrid(pic_diags=pic_diags, test_name=test_name)
 
 
+def _check_source_dilution():
+    """Verify photoionization Pe source coupling matches analytic n(t), Pe(t), Te(t)."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if len(plots) < 2:
+        return False, "Expected t=0 and final plot files"
+    c0 = _load_columns(plots[0], ["Pe", "Te", "rhoS1"])
+    c1 = _load_columns(plots[-1], ["Pe", "Te", "rhoS1"])
+    if not c0 or not c1:
+        return False, "Missing Pe/Te/rhoS1 columns"
+
+    n0 = sum(c0["rhoS1"]) / len(c0["rhoS1"]) / 16.0
+    pe0 = sum(c0["Pe"]) / len(c0["Pe"])
+    te0 = sum(c0["Te"]) / len(c0["Te"])
+    n1 = sum(c1["rhoS1"]) / len(c1["rhoS1"]) / 16.0
+    pe1 = sum(c1["Pe"]) / len(c1["Pe"])
+    te1 = sum(c1["Te"]) / len(c1["Te"])
+    if not (n0 > 0.0 and pe0 > 0.0 and te0 > 0.0):
+        return False, "Non-positive initial mean n0/Pe0/Te0 in source_dilution"
+
+    # n0 = 2.0 /cc, S = 2.0 /cc/s, t = 2.0 s -> n1/n0 = 3.0.
+    # Te0 = 10.0 eV, Te_new = 2.0 eV -> Te1/Te0 = (2*10 + 4*2)/(6*10) = 28/60.
+    exp_n_ratio = 3.0
+    exp_pe_ratio = 28.0 / 20.0
+    exp_te_ratio = 28.0 / 60.0
+
+    err_n = abs(n1 / n0 - exp_n_ratio) / exp_n_ratio
+    err_pe = abs(pe1 / pe0 - exp_pe_ratio) / exp_pe_ratio
+    err_te = abs(te1 / te0 - exp_te_ratio) / exp_te_ratio
+    logger.info(
+        "source_dilution: n/n0=%.4f (exp %.4f, err %.3e), "
+        "Pe/Pe0=%.4f (exp %.4f, err %.3e), Te/Te0=%.4f (exp %.4f, err %.3e)",
+        n1 / n0,
+        exp_n_ratio,
+        err_n,
+        pe1 / pe0,
+        exp_pe_ratio,
+        err_pe,
+        te1 / te0,
+        exp_te_ratio,
+        err_te,
+    )
+    if not all(math.isfinite(e) for e in (err_n, err_pe, err_te)):
+        return False, "Non-finite error metric in source_dilution"
+    if max(err_n, err_pe, err_te) > 0.03:
+        return False, (
+            f"source_dilution mismatch: err_n={err_n:.3e}, "
+            f"err_pe={err_pe:.3e}, err_te={err_te:.3e} (> 0.03)"
+        )
+    return True, "Passed"
+
+
+def _check_recomb_sink():
+    """Verify recombination sink reduces Pe proportionally to n, keeping Te constant."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if len(plots) < 2:
+        return False, "Expected t=0 and final plot files"
+    c0 = _load_columns(plots[0], ["Pe", "Te", "rhoS1"])
+    c1 = _load_columns(plots[-1], ["Pe", "Te", "rhoS1"])
+    if not c0 or not c1:
+        return False, "Missing Pe/Te/rhoS1 columns"
+
+    n0 = sum(c0["rhoS1"]) / len(c0["rhoS1"]) / 32.0
+    pe0 = sum(c0["Pe"]) / len(c0["Pe"])
+    te0 = sum(c0["Te"]) / len(c0["Te"])
+    n1 = sum(c1["rhoS1"]) / len(c1["rhoS1"]) / 32.0
+    pe1 = sum(c1["Pe"]) / len(c1["Pe"])
+    te1 = sum(c1["Te"]) / len(c1["Te"])
+    if not (n0 > 0.0 and pe0 > 0.0 and te0 > 0.0):
+        return False, "Non-positive initial mean n0/Pe0/Te0 in recomb_sink"
+
+    # n0 = 5.0 /cc, k = 0.2 cm^3/s at Te0 = 1e4 K, t = 2.0 s -> n1/n0 = 1/3.
+    exp_ratio = 1.0 / 3.0
+    err_n = abs(n1 / n0 - exp_ratio) / exp_ratio
+    err_pe = abs(pe1 / pe0 - exp_ratio) / exp_ratio
+    err_te = abs(te1 / te0 - 1.0)
+    logger.info(
+        "recomb_sink: n/n0=%.4f (exp %.4f, err %.3e), "
+        "Pe/Pe0=%.4f (exp %.4f, err %.3e), Te/Te0=%.4f (exp 1.0000, err %.3e)",
+        n1 / n0,
+        exp_ratio,
+        err_n,
+        pe1 / pe0,
+        exp_ratio,
+        err_pe,
+        te1 / te0,
+        err_te,
+    )
+    if not all(math.isfinite(e) for e in (err_n, err_pe, err_te)):
+        return False, "Non-finite error metric in recomb_sink"
+    if max(err_n, err_pe, err_te) > 0.03:
+        return False, (
+            f"recomb_sink mismatch: err_n={err_n:.3e}, "
+            f"err_pe={err_pe:.3e}, err_te={err_te:.3e} (> 0.03)"
+        )
+    return True, "Passed"
+
+
+def _check_body_source_coupling(test_name):
+    """Verify #IONOSPHEREEMISSION or #BODYRESERVOIR couples Pe and Te properly."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if len(plots) < 2:
+        return False, "Expected t=0 and final plot files"
+    c0 = _load_columns(
+        plots[0], ["X", "Y", "bodysurf", "bodyint", "Pe", "Te", "rhoS1"]
+    )
+    c1 = _load_columns(
+        plots[-1], ["X", "Y", "bodysurf", "bodyint", "Pe", "Te", "rhoS1"]
+    )
+    if not c0 or not c1:
+        return False, "Missing required columns"
+
+    bodies1 = [
+        1.0 if (s + i) > 0.5 else 0.0
+        for s, i in zip(c1["bodysurf"], c1["bodyint"])
+    ]
+    body_te = [t for b, t in zip(bodies1, c1["Te"]) if b > 0.5]
+    if not body_te:
+        return False, "Expected body interior cells"
+    max_body_te = max(abs(t) for t in body_te)
+    if max_body_te > 1e-12:
+        return False, f"Expected Te == 0 inside body, got max |Te| = {max_body_te:.3e}"
+
+    # Exclude body cells AND the outer nodal ghost strip (x == 3.2 or y == 3.2),
+    # where n_e = 0 gives Te = Pe / rhoMinOhm ~ 1.5.
+    valid0 = [
+        (r / 16.0, p, t)
+        for x, y, s, i, r, p, t in zip(
+            c0["X"], c0["Y"], c0["bodysurf"], c0["bodyint"], c0["rhoS1"], c0["Pe"], c0["Te"]
+        )
+        if (s + i) < 0.5 and x < 3.19 and y < 3.19
+    ]
+    valid1 = [
+        (x, y, r / 16.0, p, t)
+        for x, y, s, i, r, p, t in zip(
+            c1["X"], c1["Y"], c1["bodysurf"], c1["bodyint"], c1["rhoS1"], c1["Pe"], c1["Te"]
+        )
+        if (s + i) < 0.5 and x < 3.19 and y < 3.19
+    ]
+    if not valid0 or not valid1:
+        return False, "No valid exterior cells found"
+
+    n0 = sum(n for n, _, _ in valid0) / len(valid0)
+    pe0 = sum(p for _, p, _ in valid0) / len(valid0)
+    if not (n0 > 0.0 and pe0 > 0.0):
+        return False, "Non-positive initial mean n0/Pe0"
+
+    e_charge = 1.602176634e-19
+    m_proton = 1.67262192369e-27
+    u_norm = 1.0e5
+    te0_code = 10.0 * e_charge / (m_proton * u_norm * u_norm)
+    te_inj_code = 1.0 * e_charge / (m_proton * u_norm * u_norm)
+
+    d_n = sum(n for _, _, n, _, _ in valid1) - sum(n for n, _, _ in valid0)
+    d_pe = sum(p for _, _, _, p, _ in valid1) - sum(p for _, p, _ in valid0)
+    if d_n <= 0.0:
+        return False, f"Expected positive global particle injection dN, got {d_n:.3e}"
+    eff_te_inj = d_pe / d_n
+    eff_ratio = eff_te_inj / te_inj_code
+
+    r_lo, r_hi = (1.25, 1.55) if test_name == "electron_pressure_body_emission" else (1.05, 1.65)
+    shell = [
+        (n, p, t)
+        for x, y, n, p, t in valid1
+        if r_lo <= math.hypot(x + 0.1, y + 0.1) <= r_hi and n > 2.0 * n0
+    ]
+    if not shell:
+        return False, f"No active shell cells found in r in [{r_lo}, {r_hi}] with n > 2*n0"
+
+    n_shell = sum(n for n, _, _ in shell) / len(shell)
+    pe_shell = sum(p for _, p, _ in shell) / len(shell)
+    te_shell = sum(t for _, _, t in shell) / len(shell)
+    if not (n_shell > 0.0):
+        return False, "Non-positive shell density"
+    pe_ratio = pe_shell / pe0
+    te_exp = (n0 * te0_code + (n_shell - n0) * te_inj_code) / n_shell
+    te_uncoupled = n0 * te0_code / n_shell
+    if not (te_exp > 0.0 and te_uncoupled > 0.0):
+        return False, "Non-positive expected shell temperature"
+    te_err = abs(te_shell - te_exp) / te_exp
+    if not all(
+        math.isfinite(v)
+        for v in (eff_ratio, pe_ratio, te_shell, te_exp, te_uncoupled, te_err)
+    ):
+        return False, f"Non-finite diagnostic in {test_name}"
+
+    logger.info(
+        "%s: n_shell=%d, n/n0=%.2f, Pe_shell/Pe0=%.3f, dPe/dN=%.4f "
+        "(%.3fx te_inj), Te_shell=%.5f (exp %.5f, err %.3e, uncoupled %.5f), max_body_te=%.3e",
+        test_name,
+        len(shell),
+        n_shell / n0,
+        pe_ratio,
+        eff_te_inj,
+        eff_ratio,
+        te_shell,
+        te_exp,
+        te_err,
+        te_uncoupled,
+        max_body_te,
+    )
+    if not (0.5 <= eff_ratio <= 1.3):
+        return False, (
+            f"Global dPe/dN out of expected range: {eff_ratio:.3f}x te_inj (expected [0.5, 1.3])"
+        )
+    if pe_ratio < 1.5:
+        return False, (
+            f"Expected Pe source injection to raise Pe_shell/Pe0 >= 1.5, got {pe_ratio:.3f}"
+        )
+    if te_err > 0.25:
+        return False, (
+            f"Shell Te deviates from mixed Te_exp: rel err = {te_err:.3e} (> 0.25)"
+        )
+    if te_shell <= 1.4 * te_uncoupled:
+        return False, (
+            f"Shell Te ({te_shell:.5f}) not clearly above uncoupled dilution ({te_uncoupled:.5f})"
+        )
+    return True, "Passed"
+
+
+def _en_cooling_psi(e_k, te_k, tn_k):
+    """Numerically stable (1 - exp(-e_k*(Te-Tn)/(Te*Tn))) / (Te-Tn)."""
+    te_safe = max(te_k, 1.0)
+    tn_safe = max(tn_k, 1.0)
+    dt = te_safe - tn_safe
+    inv_prod = e_k / (te_safe * tn_safe)
+    x = inv_prod * dt
+    if abs(x) < 1.0e-6:
+        return inv_prod * (1.0 - 0.5 * x + x * x / 6.0)
+    x_exp = max(-50.0, min(50.0, x))
+    return -math.expm1(-x_exp) / dt
+
+
+def _en_cooling_rate_si(species, n_cc, te_k, tn_k, include_inelastic=True):
+    """Mirror Pic::add_electron_neutral_cooling() rate [1/s] for ODE checks."""
+    e_over_kb = 1.602176634e-19 / 1.380649e-23
+    me_over_mp = 9.1093837015e-31 / 1.67262192369e-27
+    gamma_m1 = GAMMA_E - 1.0
+    te_safe = max(te_k, 10.0)
+    te_el = min(te_safe, 5000.0)
+    te_in = min(te_safe, 18000.0)
+    if species == "CO2":
+        mass_amu = 44.0
+        nu_en = 3.68e-8 * n_cc * (1.0 + 4.1e-11 * abs(4500.0 - te_el) ** 2.93)
+    elif species == "O":
+        mass_amu = 16.0
+        nu_en = 8.9e-11 * n_cc * (1.0 + 5.7e-4 * te_el) * math.sqrt(te_el)
+    else:
+        raise ValueError(f"Unsupported species {species}")
+    nu = gamma_m1 * 3.0 * (me_over_mp / mass_amu) * nu_en
+    if include_inelastic:
+        if species == "CO2":
+            lam = (
+                5.8e-14 / math.sqrt(te_safe)
+                + 2.4e-10 * math.exp(-960.0 / te_in) * _en_cooling_psi(960.0, te_safe, tn_k)
+                + 1.0e-9 * math.exp(-3380.0 / te_in) * _en_cooling_psi(3380.0, te_safe, tn_k)
+            )
+        else:
+            denom_o = 5.0 + math.exp(-326.6 / tn_k) + 3.0 * math.exp(-227.7 / tn_k)
+            s10 = 8.249e-16 * (te_in ** 0.6) * math.exp(-227.7 / tn_k)
+            f_struct = (
+                s10 * _en_cooling_psi(98.9, te_safe, tn_k)
+                + 1.191e-11 * _en_cooling_psi(326.6, te_safe, tn_k)
+                + 1.863e-11 * _en_cooling_psi(227.7, te_safe, tn_k)
+            ) / denom_o
+            d_exc = (
+                2.4e4
+                + 0.3 * (te_in - 1500.0)
+                - 1.947e-5 * (te_in - 1500.0) * (te_in - 4000.0)
+            )
+            arg_exc = max(-80.0, min(20.0, d_exc * (te_in - 3000.0) / (3000.0 * te_in)))
+            o1d = 1.57e-12 * math.exp(arg_exc) * _en_cooling_psi(22713.0, te_safe, tn_k)
+            lam = f_struct + o1d
+        nu += gamma_m1 * e_over_kb * n_cc * lam
+    return nu
+
+
+def _check_en_cooling():
+    """Verify #ELECTRONNEUTRALCOOLING matches Schunk & Nagy ODE (CO2 + O)."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if len(plots) < 2:
+        return False, "Expected >= 2 plot frames for en_cooling"
+
+    ev_to_k = 1.602176634e-19 / 1.380649e-23
+    times, te_vals, pe_vals, n_vals = [], [], [], []
+    for path in plots:
+        t = _frame_time(path)
+        cols = _load_columns(path, ["Pe", "Te", "rhoS1"])
+        if t is None or not cols:
+            return False, f"Missing time or Pe/Te/rhoS1 in {path}"
+        times.append(t)
+        pe_vals.append(sum(cols["Pe"]) / len(cols["Pe"]))
+        te_vals.append(sum(cols["Te"]) / len(cols["Te"]))
+        n_vals.append(sum(cols["rhoS1"]) / len(cols["rhoS1"]) / 32.0)
+
+    # Convert plot Te (code units, where Te0 = 0.25852 eV = 3000 K) to K using
+    # the initial frame, matching PARAM.in.en_cooling normalization.
+    te0_k = 0.25852 * ev_to_k
+    tn_k = 200.0
+    if te_vals[0] <= 0.0 or pe_vals[0] <= 0.0:
+        return False, "Non-positive initial Te/Pe in en_cooling"
+
+    te_ode = te0_k
+    n_sub = 2000
+    dt_sub = (times[-1] - times[0]) / n_sub
+    for _ in range(n_sub):
+        nu = (
+            _en_cooling_rate_si("CO2", 3.0e8, te_ode, tn_k)
+            + _en_cooling_rate_si("O", 3.0e9, te_ode, tn_k)
+        )
+        te_ode = (te_ode + dt_sub * nu * tn_k) / (1.0 + dt_sub * nu)
+
+    te_end_k = te0_k * (te_vals[-1] / te_vals[0])
+    pe_ratio = pe_vals[-1] / pe_vals[0]
+    te_ratio = te_vals[-1] / te_vals[0]
+    exp_ratio = te_ode / te0_k
+    err_te = abs(te_ratio - exp_ratio) / exp_ratio
+    err_pe = abs(pe_ratio - exp_ratio) / exp_ratio
+    n_drift = abs(n_vals[-1] - n_vals[0]) / n_vals[0]
+    drop_frac = 1.0 - te_ratio
+    logger.info(
+        "en_cooling: Te %.1f -> %.1f K (ODE %.1f K, drop %.1f%%, err_te %.3e, err_pe %.3e, n_drift %.3e)",
+        te0_k,
+        te_end_k,
+        te_ode,
+        100.0 * drop_frac,
+        err_te,
+        err_pe,
+        n_drift,
+    )
+    if not all(math.isfinite(v) for v in (err_te, err_pe, n_drift, drop_frac)):
+        return False, "Non-finite metric in en_cooling"
+    if drop_frac < 0.25:
+        return False, f"Insufficient electron-neutral cooling drop ({drop_frac:.3f} < 0.25)"
+    if max(err_te, err_pe) > 0.02:
+        return False, (
+            f"en_cooling ODE mismatch: err_te={err_te:.3e}, err_pe={err_pe:.3e} (> 0.02)"
+        )
+    if n_drift > 1e-3:
+        return False, f"Unexpected density drift in en_cooling: {n_drift:.3e}"
+    return True, "Passed"
+
+
+def _check_en_cooling_stiff():
+    """Verify stiff point-implicit cooling relaxes monotonically to Tn without undershoot."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if len(plots) < 2:
+        return False, "Expected >= 2 plot frames for en_cooling_stiff"
+
+    ev_to_k = 1.602176634e-19 / 1.380649e-23
+    te0_k = 1.0 * ev_to_k
+    tn_k = 200.0
+    te_vals = []
+    for path in plots:
+        cols = _load_columns(path, ["Te", "Pe"])
+        if not cols:
+            return False, f"Missing Te/Pe in {path}"
+        te_vals.append(sum(cols["Te"]) / len(cols["Te"]))
+
+    if te_vals[0] <= 0.0:
+        return False, "Non-positive initial Te in en_cooling_stiff"
+    te_k = [te0_k * (v / te_vals[0]) for v in te_vals]
+
+    for i in range(1, len(te_k)):
+        if te_k[i] > te_k[i - 1] * (1.0 + 1e-6):
+            return False, (
+                f"Non-monotonic Te in en_cooling_stiff: frame {i - 1}={te_k[i - 1]:.3f} K "
+                f"-> frame {i}={te_k[i]:.3f} K"
+            )
+    min_te = min(te_k)
+    final_err = abs(te_k[-1] - tn_k) / tn_k
+    logger.info(
+        "en_cooling_stiff: Te %.1f -> %.4f K (Tn=%.1f K, min=%.4f K, err=%.3e)",
+        te_k[0],
+        te_k[-1],
+        tn_k,
+        min_te,
+        final_err,
+    )
+    if min_te < 0.99 * tn_k:
+        return False, f"Stiff cooling undershot Tn: min Te={min_te:.4f} K (< 0.99*{tn_k})"
+    if final_err > 0.01:
+        return False, f"Stiff cooling did not reach Tn: err={final_err:.3e} (> 0.01)"
+    return True, "Passed"
+
+
 def validate_plot(test_name):
     """Verify evolved electron pressure physics for each variant."""
+    if test_name == "electron_pressure_en_cooling":
+        return _check_en_cooling()
+    if test_name == "electron_pressure_en_cooling_stiff":
+        return _check_en_cooling_stiff()
+    if test_name == "electron_pressure_source_dilution":
+        return _check_source_dilution()
+    if test_name == "electron_pressure_recomb_sink":
+        return _check_recomb_sink()
+    if test_name in (
+        "electron_pressure_body_emission",
+        "electron_pressure_body_reservoir",
+    ):
+        return _check_body_source_coupling(test_name)
+    if test_name in ("electron_pressure_body_neumann", "electron_pressure_body_cold"):
+        return _check_body_bc(test_name)
     if test_name == "electron_pressure_conduction_rkl2":
         return _check_conduction_rkl2()
     if test_name in ("electron_pressure_ohmic", "electron_pressure_pc"):

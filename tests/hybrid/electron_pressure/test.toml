@@ -23,6 +23,18 @@ description = "Anisotropic electron pressure (CGL): whistler/mirror marginal-sta
 [cases.biermann_2d]
 description = "Evolved electron pressure: 2D Biermann-battery and anisotropic conduction test."
 
+[cases.body_cold]
+description = "Evolved electron pressure: absorbing inner body with cold #ELECTRONBODY and photochemical shell BC."
+
+[cases.body_emission]
+description = "Evolved electron pressure: #IONOSPHEREEMISSION electron pressure source coupling."
+
+[cases.body_neumann]
+description = "Evolved electron pressure: absorbing inner body with default Neumann Pe BC and u_e outflow."
+
+[cases.body_reservoir]
+description = "Evolved electron pressure: #BODYRESERVOIR electron pressure source coupling."
+
 [cases.cgl_compression]
 description = "Anisotropic electron pressure (CGL): parallel compression without conduction"
 
@@ -38,6 +50,13 @@ description = "Evolved electron pressure: conservative RKL2 heat conduction test
 [cases.crossfield]
 description = "Evolved electron pressure: FIELD-ALIGNED conduction across the gradient. Same"
 
+[cases.en_cooling]
+description = "Evolved electron pressure: Schunk & Nagy electron-neutral cooling (CO2 + O)."
+requires = ["exo"]
+
+[cases.en_cooling_stiff]
+description = "Evolved electron pressure: stiff point-implicit electron-neutral cooling to Tn."
+
 [cases.le2009]
 description = "Anisotropic electron pressure (Le et al. 2009 trapped-passing EOS): algebraic"
 
@@ -46,3 +65,11 @@ description = "Evolved electron pressure: resistive Ohmic heating test."
 
 [cases.pc]
 description = "Evolved electron pressure: Predictor-Corrector (ssprk3-pc) Ohmic heating test."
+
+[cases.recomb_sink]
+description = "Evolved electron pressure: dissociative recombination sink keeps Te constant."
+requires = ["exo"]
+
+[cases.source_dilution]
+description = "Evolved electron pressure: photoionization Pe source dilution matches analytic Te(t)."
+requires = ["exo"]

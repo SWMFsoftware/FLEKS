@@ -23,8 +23,8 @@ bool Domain::find_parameter_owner(const std::string &command,
     "#BODY", "#BODYBOUNDARY", "#BODYRESERVOIR", "#INNERBOUNDARY", "#BSUBCYCLE", "#CMAXE", "#COIL", "#COILWAVEFORM", "#COMOVING",
     "#CONSTANTPPV", "#CRUSTALFIELD", "#CRUSTALORIENTATION", "#DIPOLE", "#DISCONTINUITY", "#DISCRETIZATION",
     "#DISCRETIZE", "#DIVB", "#DIVE", "#DYNAMICREGION", "#EFIELDSOLVER", "#ELECTRON",
-    "#ELECTRONADVECTION", "#ELECTRONANISO", "#ELECTRONCOLLISION",
-    "#ELECTRONCONDUCTION", "#ELECTRONHEATING", "#ELECTRONPRESSURE",
+    "#ELECTRONADVECTION", "#ELECTRONANISO", "#ELECTRONBODY", "#ELECTRONCOLLISION",
+    "#ELECTRONCONDUCTION", "#ELECTRONHEATING", "#ELECTRONNEUTRALCOOLING", "#ELECTRONPRESSURE",
     "#ELECTRONTEMPERATURE", "#FADEEVIC", "#FASTMERGE",
     "#FIELDBOXBOUNDARY", "#FIELDINTEGRATOR", "#FIELDSUBCYCLE", "#FIXEDUMAX",
     "#FORCEFREEIC", "#GEMIC", "#HALLTERM", "#HYBRIDUPWIND", "#HYPERRESISTIVITY",
@@ -602,6 +602,8 @@ void Domain::refresh_source(const FluidInterface &state) {
   source->convert_moment_to_velocity(true, false);
   source->fill_boundary();
   source->fill_loss_boundary();
+  source->fill_recomb_frac_boundary();
+  source->fill_electron_pe_src_boundary();
 }
 
 //========================================================

@@ -262,8 +262,35 @@ private:
   bool useHeatExchange = false;
   amrex::Real collisionFactor = 1.0;
   amrex::Real collisionCoefEi = 0.0; // code units
+  // Electron-neutral collisional cooling (#ELECTRONNEUTRALCOOLING)
+  static constexpr int kMaxCoolingSpecies = 16;
+  enum class NeutralCoolingSpecies : int {
+    None = 0,
+    CO2 = 1,
+    O = 2,
+    H = 3,
+    H2O = 4
+  };
+  bool useElectronNeutralCooling = false;
+  bool hasElectronNeutralCooling_ = false;
+  amrex::Real enCoolingFactor = 1.0;
+  bool enCoolingIncludeInelastic = true;
+  int nEnCoolingSpecies = 0;
+  amrex::GpuArray<int, kMaxCoolingSpecies> enCoolingSpeciesTag_ = {};
+  amrex::GpuArray<amrex::Real, kMaxCoolingSpecies> enCoolingTnK_ = {};
+  amrex::GpuArray<amrex::Real, kMaxCoolingSpecies> enCoolingTnCode_ = {};
+  bool hasActiveEnCoolingSpecies_ = false;
   // Resistive Ohmic heating (#ELECTRONHEATING)
   bool useOhmicHeating = true;
+  // Inner-body electron pressure BC (#ELECTRONBODY)
+  enum class ElectronBodyBC { Neumann, Cold };
+  ElectronBodyBC bodyPeBC_ = ElectronBodyBC::Neumann;
+  bool hasElectronBody_ = false;
+  amrex::Real bodyElectronTempEV = 0.0; // [eV]
+  amrex::Real bodyElectronTemp = 0.0;   // [code units]
+  bool bodyPeApplyPhotochem = false;
+  amrex::Real bodyPePhotochemRelaxSI = 0.0; // [s]; 0 = instant two-sided reset
+  amrex::Real bodyPePhotochemRelax = 0.0;   // [code units]
   // ---- Anisotropic / gyrotropic electron pressure (#ELECTRONANISO) ----
   std::string electronAnisoModel = "none"; // "none", "cgl", "le2009"
   bool useAnisoPe = false;                 // true for "cgl" (Pe, PePar)
@@ -503,10 +530,19 @@ private:
                                                     // centers
   amrex::Vector<amrex::MultiFab> centerPeStateStar; // Predictor-corrector
                                                     // backup
-  amrex::Vector<amrex::MultiFab> centerPeTensor;    // 6-comp symmetric Pe
-                                                    // tensor
-  amrex::Vector<amrex::MultiFab> centerPeRho;       // n_e; read pointwise only
-                                                    // it carries no ghost BC
+  amrex::Vector<amrex::MultiFab> centerResDeltaPe;  // #BODYRESERVOIR dPe
+                                                    // increment (scratch)
+  amrex::Vector<amrex::MultiFab> centerRecombStats; // 2-comp pre-loss ion Q
+                                                    // & recombined Q (scratch)
+  amrex::Vector<amrex::MultiFab> centerNeutralDens; // neutral density [cm^-3]
+                                                    // cached per level
+  amrex::Vector<amrex::BoxArray> centerNeutralDensGrids;
+  amrex::Vector<amrex::DistributionMapping> centerNeutralDensDMs;
+  amrex::Vector<int> centerNeutralDensFromSource_;
+  amrex::Vector<amrex::MultiFab> centerPeTensor; // 6-comp symmetric Pe
+                                                 // tensor
+  amrex::Vector<amrex::MultiFab> centerPeRho;    // n_e; read pointwise only
+                                                 // it carries no ghost BC
   amrex::Vector<amrex::MultiFab> centerPeTe; // Te; conductivity scratch, NOT
                                              // the reported Te
   amrex::Vector<amrex::MultiFab> nodePeVec;  // u_e, then grad(Te), then q
@@ -1244,6 +1280,8 @@ public:
   void convert_electron_heat_conduction();
   void convert_electron_collision();
   void convert_electron_aniso();
+  void convert_electron_body();
+  void convert_electron_neutral_cooling();
   void convert_inflow_state();
   // Turn the SI input of #DIPOLE / #CRUSTALFIELD into code units and read the
   // spherical harmonic coefficients.
@@ -1698,6 +1736,8 @@ public:
   void electron_velocity_at_nodes(int iLev);
   // TVD/MUSCL advection of Pe plus the compression (pdV) term.
   void advect_electron_pressure(int iLev, amrex::Real dt);
+  // Couple ionization/emission/reservoir sources and recombination sink to Pe.
+  void apply_electron_pressure_sources(int iLev, amrex::Real dt);
   // Spitzer electron heat conduction; a no-op when heatCondKappa0 is 0.
   void apply_electron_heat_conduction(int iLev, amrex::Real dt);
   // Seed Pe from the algebraic polytropic closure using the current density.
@@ -1710,6 +1750,10 @@ public:
   // Zero-gradient ghosts, used by the pressure field and scratch.
   void apply_pe_zero_gradient_bc(int iLev, amrex::MultiFab &mf);
   void apply_centerPe_BC(int iLev);
+  void extrapolate_body_ue(int iLev);
+  void apply_centerPe_body_bc(int iLev, amrex::MultiFab &mf);
+  void apply_photochem_electron_bc(int iLev, amrex::Real dt,
+                                   bool instantReset = false);
   // Fake-2D (single z cell) ghost clamp for a cell-centered field (all comps).
   void apply_fake2d_k_clamp(amrex::MultiFab &mf);
   // Charge-to-mass ratio q_s/m_s of species s in proton units (used to weight
@@ -1746,6 +1790,11 @@ public:
   // Electron-ion collisional thermal equilibration (heat exchange) hook:
   // dPe/dt = (Pi - Pe) / tau_eq, point-implicit formulation.
   void add_electron_ion_heating(int iLev, amrex::Real dt);
+  // Build/refresh cached cell-centered neutral densities [cm^-3].
+  void ensure_center_neutral_density(int iLev);
+  // Electron-neutral collisional cooling (elastic + optional inelastic),
+  // point-implicit formulation.
+  void add_electron_neutral_cooling(int iLev, amrex::Real dt);
   // Marginal-stability & baseline isotropization for gyrotropic CGL electrons.
   void apply_electron_isotropization(int iLev, amrex::Real dt);
   // Auto-seed reference B0 for Le et al. (2009) closure from level-0 mean |B|.

@@ -767,7 +767,8 @@ void Particles<NStructReal, NStructInt>::inject_reservoir_shell(
     int targetPPC, const Real* center, Real rMin, Real rMax, bool outwardVel,
     Real ionChargeFrac,
     const std::vector<Particles<NStructReal, NStructInt>*>& electrons,
-    const std::vector<Real>& elecVth, const std::vector<Real>& elecFrac) {
+    const std::vector<Real>& elecVth, const std::vector<Real>& elecFrac,
+    Vector<MultiFab>* injectedPe, Real pePerNumberDensity) {
   timing_func("Pts::inject_reservoir_shell");
 
   if (nTarget <= 0.0 || relax <= 0.0)
@@ -797,6 +798,12 @@ void Particles<NStructReal, NStructInt>::inject_reservoir_shell(
 
     for (MFIter mfi = MakeMFIter(iLev, false); mfi.isValid(); ++mfi) {
       const auto frac = fracMF[iLev][mfi].const_array();
+      const bool recordPe =
+          (injectedPe != nullptr && pePerNumberDensity > 0.0 &&
+           iLev < static_cast<int>(injectedPe->size()) &&
+           !(*injectedPe)[iLev].empty());
+      const Array4<Real> injPeArr =
+          recordPe ? (*injectedPe)[iLev][mfi].array() : Array4<Real>();
       const Box& box = mfi.validbox();
       const auto lo = lbound(box);
       const auto hi = ubound(box);
@@ -851,6 +858,10 @@ void Particles<NStructReal, NStructInt>::inject_reservoir_shell(
             if (nInj < 1)
               continue;
             nInj = std::min(nInj, basePPC);
+
+            if (recordPe) {
+              injPeArr(i, j, k) += (dN / vol) * pePerNumberDensity;
+            }
 
             set_random_seed(iLev, ijk, IntVect(277));
             if (hasElectrons) {
@@ -977,7 +988,7 @@ void Particles<NStructReal, NStructInt>::inject_reservoir_shell(
   template void T::inject_reservoir_shell(                                     \
       const Vector<MultiFab>&, Real, Real, Real, int, const Real*, Real, Real, \
       bool, Real, const std::vector<T*>&, const std::vector<Real>&,            \
-      const std::vector<Real>&);                                               \
+      const std::vector<Real>&, Vector<MultiFab>*, Real);                      \
   template void T::add_particles_source(                                       \
       const FluidInterface*, const FluidInterface* const, Real, IntVect,       \
       const bool, const bool, const Real);                                     \

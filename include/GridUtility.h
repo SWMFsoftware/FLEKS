@@ -514,7 +514,7 @@ inline amrex::Real get_value_at_loc(const amrex::MultiFab& mf,
 
   amrex::Real interpX[2] = { dx[0], 1 - dx[0] };
   amrex::Real interpY[2] = { dx[1], 1 - dx[1] };
-  amrex::Real interpZ[2] = { nDim > 2 ? dx[2] : 1, nDim > 2 ? 1 - dx[2] : 1 };
+  amrex::Real interpZ[2] = { nDim > 2 ? dx[2] : 0, nDim > 2 ? 1 - dx[2] : 1 };
 
   const auto& arr = mf.array(mfi);
 
@@ -579,7 +579,7 @@ inline amrex::Real get_decay_at_loc(const amrex::MultiFab& mf,
 
   amrex::Real interpX[2] = { dx[0], 1 - dx[0] };
   amrex::Real interpY[2] = { dx[1], 1 - dx[1] };
-  amrex::Real interpZ[2] = { nDim > 2 ? dx[2] : 1, nDim > 2 ? 1 - dx[2] : 1 };
+  amrex::Real interpZ[2] = { nDim > 2 ? dx[2] : 0, nDim > 2 ? 1 - dx[2] : 1 };
 
   const auto& arr = mf.array(mfi);
 
