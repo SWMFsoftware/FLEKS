@@ -2572,6 +2572,13 @@ void Pic::apply_electron_pressure_sources(int iLev, Real dt) {
   const bool hasLoss = (source != nullptr && source->has_loss_array(iLev) &&
                         iElectron_ >= 0 && iElectron_ < source->get_nS() &&
                         source->get_node_loss_fluid(iLev).nComp() > iElectron_);
+  const bool hasRecombStats =
+      (source != nullptr && source->use_recombination_loss() &&
+       iLev < static_cast<int>(centerRecombStats.size()) &&
+       !centerRecombStats[iLev].empty() &&
+       centerRecombStats[iLev].boxArray() == centerPeState[iLev].boxArray() &&
+       centerRecombStats[iLev].DistributionMap() ==
+           centerPeState[iLev].DistributionMap());
 
   Real emitPeCoef = 0.0;
   const bool hasEmitWeight =
@@ -2611,7 +2618,7 @@ void Pic::apply_electron_pressure_sources(int iLev, Real dt) {
        centerResDeltaPe[iLev].DistributionMap() ==
            centerPeState[iLev].DistributionMap());
 
-  if (!hasPeSrc && !hasLoss && !hasEmit && !hasRes)
+  if (!hasPeSrc && !hasLoss && !hasRecombStats && !hasEmit && !hasRes)
     return;
 
   BL_PROFILE("Pic::apply_electron_pressure_sources");
@@ -2620,7 +2627,9 @@ void Pic::apply_electron_pressure_sources(int iLev, Real dt) {
   const int nComps = nPeComps_;
   const int iElecComp = iElectron_;
   const Real peMinLocal = peMin;
-  const int kMax = (nDim > 2 && !is_fake_2d()) ? 1 : 0;
+  // Use both z planes for all 3D builds (including 1-cell-z) to match
+  // get_decay_at_loc(), add_particles_source(), and average_node_to_center().
+  const int kMax = (nDim > 2) ? 1 : 0;
   const Real invCorners = (kMax > 0) ? Real(0.125) : Real(0.25);
   constexpr Real maxLossNuDt = 50.0;
 
@@ -2636,6 +2645,9 @@ void Pic::apply_electron_pressure_sources(int iLev, Real dt) {
     const Array4<Real const> arrLoss =
         hasLoss ? source->get_node_loss_fluid(iLev)[mfi].const_array()
                 : Array4<Real const>();
+    const Array4<Real const> arrRecomb =
+        hasRecombStats ? centerRecombStats[iLev][mfi].const_array()
+                       : Array4<Real const>();
     const Array4<Real const> arrEmitW =
         hasEmit ? ionoEmission.shell.weight[iLev][mfi].const_array()
                 : Array4<Real const>();
@@ -2648,7 +2660,13 @@ void Pic::apply_electron_pressure_sources(int iLev, Real dt) {
         return;
 
       Real decay = Real(1.0);
-      if (hasLoss) {
+      if (hasRecombStats && arrRecomb(i, j, k, 0) > Real(0.0)) {
+        const Real frac =
+            amrex::min(amrex::max(arrRecomb(i, j, k, 1) / arrRecomb(i, j, k, 0),
+                                  Real(0.0)),
+                       Real(1.0));
+        decay = Real(1.0) - frac;
+      } else if (hasLoss) {
         Real sumDecay = Real(0.0);
         for (int dk = 0; dk <= kMax; ++dk) {
           for (int dj = 0; dj <= 1; ++dj) {

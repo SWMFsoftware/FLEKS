@@ -70,6 +70,10 @@ protected:
   // regardless of whether the electron species has its own nodeFluid slot.
   amrex::Vector<amrex::MultiFab> nodeElectronPeSrc;
 
+  // Per-ion recombination loss fraction over the step dt at the nodes
+  // (nu_recomb * stiff(nu_loss * dt) * dt, in [0, 1]).
+  amrex::Vector<amrex::MultiFab> nodeRecombFrac;
+
   // Time step [s] the next set_source() is applied over. The stiff
   // reactions use it to keep the products consistent with the loss.
   amrex::Real dtSI = 0.0;
@@ -147,6 +151,7 @@ public:
     FluidInterface::post_regrid(); // distributes nodeFluid
     distribute_loss_arrays();
     distribute_electron_pe_src_arrays();
+    distribute_recomb_frac_arrays();
   }
 
   void distribute_loss_arrays() {
@@ -271,6 +276,57 @@ public:
     return use_electron_pe_source() &&
            iLev < static_cast<int>(nodeElectronPeSrc.size()) &&
            !nodeElectronPeSrc[iLev].empty();
+  }
+
+  // ---- Per-ion recombination fraction management (for evolved Pe) ----
+
+  bool use_recombination_loss() const {
+    return useRecombination || useChemistry;
+  }
+
+  void distribute_recomb_frac_arrays() {
+    if (!use_recombination_loss())
+      return;
+    if (nodeRecombFrac.empty())
+      nodeRecombFrac.resize(n_lev_max());
+    if (nS == 0)
+      return;
+    const bool doCopy = true;
+    for (int iLev = 0; iLev < n_lev(); iLev++) {
+      distribute_FabArray(nodeRecombFrac[iLev], grid.node_box_array(iLev),
+                          DistributionMap(iLev), nS, grid.get_n_ghost(),
+                          doCopy);
+    }
+  }
+
+  void set_node_recomb_frac_to_zero() {
+    if (!use_recombination_loss())
+      return;
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      if (!nodeRecombFrac[iLev].empty())
+        nodeRecombFrac[iLev].setVal(0.0);
+    }
+  }
+
+  void fill_recomb_frac_boundary() {
+    if (!use_recombination_loss())
+      return;
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      if (!nodeRecombFrac[iLev].empty())
+        nodeRecombFrac[iLev].FillBoundary(Geom(iLev).periodicity());
+    }
+  }
+
+  bool has_recomb_frac(int iLev) const {
+    return use_recombination_loss() &&
+           iLev < static_cast<int>(nodeRecombFrac.size()) &&
+           !nodeRecombFrac[iLev].empty();
+  }
+
+  amrex::Real get_recomb_frac(const amrex::MFIter& mfi,
+                              const amrex::RealVect& xyz, const int iSp,
+                              const int iLev = 0) const {
+    return get_value_at_loc(nodeRecombFrac[iLev], mfi, Geom(iLev), xyz, iSp);
   }
 };
 

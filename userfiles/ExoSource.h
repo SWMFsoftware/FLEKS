@@ -1117,6 +1117,7 @@ public:
     timing_func("UserSource::set_source");
     set_node_fluid(other);
     set_node_loss_fluid_to_zero();
+    set_node_recomb_frac_to_zero();
     set_node_electron_pe_src_to_zero();
 
     const amrex::Box gbx = convert(Geom(0).Domain(), { AMREX_D_DECL(1, 1, 1) });
@@ -1127,6 +1128,7 @@ public:
     const bool doRecomb = useRecombination;
     const bool doChem = useChemistry;
     const bool doLoss = use_loss_source();
+    const bool doRecombFrac = use_recombination_loss();
     const bool doElecPeSrc = use_electron_pe_source();
 
     const amrex::Real rhoNormPerT = get_Si2NoRho() / get_Si2NoT();
@@ -1151,6 +1153,11 @@ public:
           amrex::Array4<amrex::Real> lossArr;
           if (doLoss) {
             lossArr = nodeLossFluid[iLev][mfi].array();
+          }
+
+          amrex::Array4<amrex::Real> recombFracArr;
+          if (doRecombFrac && has_recomb_frac(iLev)) {
+            recombFracArr = nodeRecombFrac[iLev][mfi].array();
           }
 
           amrex::Array4<amrex::Real> elecPeSrcArr;
@@ -1441,6 +1448,10 @@ public:
                   amrex::Real recombSI = 0.0;
                   for (int iSp = 1; iSp <= nIonS; ++iSp) {
                     lossArr(i, j, k, iSp) = nuLoss[iSp] / get_Si2NoT();
+                    if (recombFracArr && nuRecomb[iSp] > 0.0 && dtSI > 0.0) {
+                      recombFracArr(i, j, k, iSp) = std::min(
+                          nuRecomb[iSp] * stiff[iSp] * dtSI, amrex::Real(1.0));
+                    }
                     if (nuRecomb[iSp] > 0.0) {
                       const amrex::Real ni =
                           species_number_density_si(other, mfi, idx, iLev, iSp);

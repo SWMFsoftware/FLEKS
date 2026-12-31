@@ -82,10 +82,13 @@ def _load_columns(out_file, names):
         if len(parts) < min_cols:
             continue
         try:
-            for w, name in want.items():
-                cols[name].append(float(parts[vidx[w]]))
+            parsed = {name: float(parts[vidx[w]]) for w, name in want.items()}
         except ValueError:
             continue
+        if not all(math.isfinite(v) for v in parsed.values()):
+            return None
+        for name, val in parsed.items():
+            cols[name].append(val)
 
     return cols if cols[names[0]] else None
 
@@ -805,6 +808,8 @@ def _check_source_dilution():
     n1 = sum(c1["rhoS1"]) / len(c1["rhoS1"]) / 16.0
     pe1 = sum(c1["Pe"]) / len(c1["Pe"])
     te1 = sum(c1["Te"]) / len(c1["Te"])
+    if not (n0 > 0.0 and pe0 > 0.0 and te0 > 0.0):
+        return False, "Non-positive initial mean n0/Pe0/Te0 in source_dilution"
 
     # n0 = 2.0 /cc, S = 2.0 /cc/s, t = 2.0 s -> n1/n0 = 3.0.
     # Te0 = 10.0 eV, Te_new = 2.0 eV -> Te1/Te0 = (2*10 + 4*2)/(6*10) = 28/60.
@@ -828,6 +833,8 @@ def _check_source_dilution():
         exp_te_ratio,
         err_te,
     )
+    if not all(math.isfinite(e) for e in (err_n, err_pe, err_te)):
+        return False, "Non-finite error metric in source_dilution"
     if max(err_n, err_pe, err_te) > 0.03:
         return False, (
             f"source_dilution mismatch: err_n={err_n:.3e}, "
@@ -852,6 +859,8 @@ def _check_recomb_sink():
     n1 = sum(c1["rhoS1"]) / len(c1["rhoS1"]) / 32.0
     pe1 = sum(c1["Pe"]) / len(c1["Pe"])
     te1 = sum(c1["Te"]) / len(c1["Te"])
+    if not (n0 > 0.0 and pe0 > 0.0 and te0 > 0.0):
+        return False, "Non-positive initial mean n0/Pe0/Te0 in recomb_sink"
 
     # n0 = 5.0 /cc, k = 0.2 cm^3/s at Te0 = 1e4 K, t = 2.0 s -> n1/n0 = 1/3.
     exp_ratio = 1.0 / 3.0
@@ -870,6 +879,8 @@ def _check_recomb_sink():
         te1 / te0,
         err_te,
     )
+    if not all(math.isfinite(e) for e in (err_n, err_pe, err_te)):
+        return False, "Non-finite error metric in recomb_sink"
     if max(err_n, err_pe, err_te) > 0.03:
         return False, (
             f"recomb_sink mismatch: err_n={err_n:.3e}, "
@@ -924,6 +935,8 @@ def _check_body_source_coupling(test_name):
 
     n0 = sum(n for n, _, _ in valid0) / len(valid0)
     pe0 = sum(p for _, p, _ in valid0) / len(valid0)
+    if not (n0 > 0.0 and pe0 > 0.0):
+        return False, "Non-positive initial mean n0/Pe0"
 
     e_charge = 1.602176634e-19
     m_proton = 1.67262192369e-27
@@ -950,10 +963,19 @@ def _check_body_source_coupling(test_name):
     n_shell = sum(n for n, _, _ in shell) / len(shell)
     pe_shell = sum(p for _, p, _ in shell) / len(shell)
     te_shell = sum(t for _, _, t in shell) / len(shell)
+    if not (n_shell > 0.0):
+        return False, "Non-positive shell density"
     pe_ratio = pe_shell / pe0
     te_exp = (n0 * te0_code + (n_shell - n0) * te_inj_code) / n_shell
     te_uncoupled = n0 * te0_code / n_shell
+    if not (te_exp > 0.0 and te_uncoupled > 0.0):
+        return False, "Non-positive expected shell temperature"
     te_err = abs(te_shell - te_exp) / te_exp
+    if not all(
+        math.isfinite(v)
+        for v in (eff_ratio, pe_ratio, te_shell, te_exp, te_uncoupled, te_err)
+    ):
+        return False, f"Non-finite diagnostic in {test_name}"
 
     logger.info(
         "%s: n_shell=%d, n/n0=%.2f, Pe_shell/Pe0=%.3f, dPe/dN=%.4f "

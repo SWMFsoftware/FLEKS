@@ -513,6 +513,8 @@ private:
                                                     // backup
   amrex::Vector<amrex::MultiFab> centerResDeltaPe;  // #BODYRESERVOIR dPe
                                                     // increment (scratch)
+  amrex::Vector<amrex::MultiFab> centerRecombStats; // 2-comp pre-loss ion Q
+                                                    // & recombined Q (scratch)
   amrex::Vector<amrex::MultiFab> centerPeTensor;    // 6-comp symmetric Pe
                                                     // tensor
   amrex::Vector<amrex::MultiFab> centerPeRho;       // n_e; read pointwise only

@@ -2887,8 +2887,27 @@ void Pic::finish_particle_push() {
   // weights.  Must come before fill_source_particles() so that loss
   // and source are applied in the correct order within one step.
   if (source && source->use_loss_source()) {
+    const bool trackRecombPe =
+        useElectronPressureEq && source->use_recombination_loss();
+    if (trackRecombPe) {
+      centerRecombStats.resize(n_lev());
+      for (int iLev = 0; iLev < n_lev(); ++iLev) {
+        const auto& cs = cell_status(iLev);
+        if (centerRecombStats[iLev].empty() ||
+            centerRecombStats[iLev].boxArray() != cs.boxArray() ||
+            centerRecombStats[iLev].DistributionMap() != cs.DistributionMap()) {
+          centerRecombStats[iLev].define(cs.boxArray(), cs.DistributionMap(), 2,
+                                         0);
+        }
+        centerRecombStats[iLev].setVal(0.0);
+      }
+      amrex::Gpu::streamSynchronize();
+    }
     for (int i = 0; i < nSpecies; ++i) {
-      parts[i]->apply_loss(source, tc->get_dt());
+      parts[i]->apply_loss(source, tc->get_dt(),
+                           (trackRecombPe && parts[i]->get_charge() > 0.0)
+                               ? &centerRecombStats
+                               : nullptr);
     }
   }
 

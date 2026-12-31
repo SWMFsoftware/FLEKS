@@ -801,7 +801,8 @@ public:
   /// weights proportionally.  Reads per-ion loss rates from
   /// source->nodeLossFluid and reduces each particle's weight by
   /// fraction = min(lossRate * dt / rhoExisting, 1).
-  void apply_loss(const SourceInterface* source, amrex::Real dt);
+  void apply_loss(const SourceInterface* source, amrex::Real dt,
+                  amrex::Vector<amrex::MultiFab>* recombStats = nullptr);
 
   std::unique_ptr<amrex::ParticleContainer<NStructReal, NStructInt> >
       backupContainer_ = nullptr;
