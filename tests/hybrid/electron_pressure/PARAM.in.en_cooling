@@ -1,0 +1,151 @@
+#DESCRIPTION
+Evolved electron pressure: electron-neutral collisional cooling test (CO2 + O).
+Uniform periodic hybrid plasma with evolved Pe (kappa0 = 0, eta = 0) and
+#SOURCE T supplying dual-cell neutral averages from #EXOSPHERE (Power-Law,
+k0 = 0). Initial Te0 = 3000 K cools toward Tn = 200 K via Schunk & Nagy
+elastic + inelastic channels (~57% drop over 2.0 s).
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+100.0                   xMin  [code units: 1 = lNormSI = 100 km]
+106.4                   xMax
+-0.05                   yMin
+ 0.05                   yMax
+-0.5                    zMin
+ 0.5                    zMax
+
+#NCELL
+16                      nCellX
+1                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+8                       maxBlockSizeX
+1                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+1.0e5                   lNormSI   [m]
+1.0e5                   uNormSI   [m/s]
+
+#PLANETRADIUS
+1.0                     radius [m]  far below the domain radius
+
+#FIELDSOLVER
+hybrid
+
+#HALLTERM
+F                       useHallTerm
+
+#FIELDINTEGRATOR
+rk4                     fieldIntegrator
+
+#FIELDSUBCYCLE
+1                       nSubcycle
+
+#RESISTIVITY
+0.0                     etaResistivity
+
+#ELECTRONTEMPERATURE
+0.25852                 electronTemperature [eV]  = 3000 K
+1.6666666666666667      electronGamma
+5.0                     electronDensity0 [/cc]
+
+#ELECTRONPRESSURE
+T                       useElectronPressureEq
+0.0                     heatCondKappa0SI
+20.0                    coulombLog
+T                       fieldAlignedConduction
+1.0                     fieldAlignedFraction
+1.0e-15                 fieldAlignedBMinSI
+0.0                     heatFluxLimiter
+1.0e-8                  peMin
+T                       ambipolarInStages
+
+#PLASMA
+2                       nSpecies
+0.0625                  mass        Species 0: fluid electron slot
+-1.0                    charge
+32.0                    mass        Species 1: O2+
+1.0                     charge
+
+#UNIFORMSTATE
+5.0                     rho [/cc]   Species 0: electrons
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+3000.0                  T [K]
+5.0                     rho [/cc]   Species 1: O2+
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+3000.0                  T [K]
+5.0e-9                  bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#EXOSPHERE
+Power-Law               typeProfile
+2                       nComponent
+3.0e14                  n0          CO2 [m^-3] = 3.0e8 cm^-3
+1.0e5                   H0          [m] (unused for Power-Law)
+200.0                   T0          [K]
+0.0                     k0          spatially uniform
+3.0e15                  n0          O [m^-3] = 3.0e9 cm^-3
+1.0e5                   H0          [m] (unused for Power-Law)
+200.0                   T0          [K]
+0.0                     k0          spatially uniform
+
+#ELECTRONNEUTRALCOOLING
+T                       useElectronNeutralCooling
+1.0                     enCoolingFactor
+T                       includeInelastic
+2                       nCoolingSpecies
+CO2                     neutralSpecies
+O                       neutralSpecies
+
+#SOURCE
+T                       useSource
+
+#TIMESTEPPING
+T                       useFixedDt
+0.05                    dt [s]
+
+#PARTICLES
+20                      npcelx
+1                       npcely
+1                       npcelz
+
+#SOURCEPARTICLES
+1                       npcelx
+1                       npcely
+1                       npcelz
+
+#MONITOR
+10                      dnReport
+
+#SAVELOG
+10                      dnSavePic
+10                      dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var ascii pic       plotString
+-1                      dn
+0.5                     dt
+1                       dx
+Pe Te rhoS1             plotVar
+
+#STOP
+-1                      MaxIter
+2.0                     TimeMax [s]

@@ -2488,6 +2488,379 @@ void Pic::add_electron_ion_heating(int iLev, Real dt) {
   }
 }
 
+namespace {
+// Numerically stable factor:
+//   psi(eK, Te, Tn) = (1 - exp(-eK * (Te - Tn) / (Te * Tn))) / (Te - Tn) > 0
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real en_cooling_psi(Real eK, Real teK,
+                                                             Real tnK) {
+  const Real teSafe = amrex::max(teK, Real(1.0));
+  const Real tnSafe = amrex::max(tnK, Real(1.0));
+  const Real invProd = eK / (teSafe * tnSafe);
+  const Real x =
+      std::clamp(invProd * (teSafe - tnSafe), Real(-50.0), Real(50.0));
+  if (std::abs(x) < Real(1.0e-6)) {
+    return invProd * (Real(1.0) - Real(0.5) * x + x * x / Real(6.0));
+  }
+  return invProd * (-std::expm1(-x) / x);
+}
+} // namespace
+
+//==========================================================
+// Populate/refresh cached cell-centered neutral density [cm^-3] on level iLev.
+// Prefers UserSource's sub-cell integrated dual-cell average when available;
+// falls back to evaluating #EXOSPHERE analytically at cell centers.
+void Pic::ensure_center_neutral_density(int iLev) {
+  if (!useElectronNeutralCooling || !hasActiveEnCoolingSpecies_ ||
+      nEnCoolingSpecies <= 0 ||
+      iLev >= static_cast<int>(centerPeState.size()) ||
+      centerPeState[iLev].empty()) {
+    return;
+  }
+
+  if (source != nullptr) {
+    source->ensure_neutral_average();
+  }
+
+  const bool useSourceNeu =
+      (source != nullptr && source->has_neutral_density(iLev) &&
+       source->get_node_neutral_density(iLev)->boxArray() ==
+           grid.node_box_array(iLev) &&
+       source->get_node_neutral_density(iLev)->DistributionMap() ==
+           centerPeState[iLev].DistributionMap() &&
+       source->get_node_neutral_density(iLev)->nComp() >=
+           3 * nEnCoolingSpecies + 1);
+
+  if (iLev < static_cast<int>(centerNeutralDens.size()) &&
+      !centerNeutralDens[iLev].empty() &&
+      centerNeutralDensGrids[iLev] == centerPeState[iLev].boxArray() &&
+      centerNeutralDensDMs[iLev] == centerPeState[iLev].DistributionMap() &&
+      centerNeutralDensFromSource_[iLev] == (useSourceNeu ? 1 : 0)) {
+    return;
+  }
+
+  BL_PROFILE("Pic::ensure_center_neutral_density");
+
+  centerNeutralDens[iLev].define(centerPeState[iLev].boxArray(),
+                                 centerPeState[iLev].DistributionMap(),
+                                 nEnCoolingSpecies, 0);
+  centerNeutralDensGrids[iLev] = centerPeState[iLev].boxArray();
+  centerNeutralDensDMs[iLev] = centerPeState[iLev].DistributionMap();
+  centerNeutralDensFromSource_[iLev] = useSourceNeu ? 1 : 0;
+
+  const int nC = nEnCoolingSpecies;
+  const bool hasBody = use_body() && !cell_status(iLev).empty();
+
+  if (useSourceNeu) {
+    const MultiFab& neuMF = *source->get_node_neutral_density(iLev);
+    const int fracComp = 3 * nC;
+    const int kMax = (nDim > 2) ? 1 : 0;
+
+    for (MFIter mfi(centerNeutralDens[iLev], stream_ordered_mfi());
+         mfi.isValid(); ++mfi) {
+      const Box& vBox = mfi.validbox();
+      const Array4<Real>& arrOut = centerNeutralDens[iLev][mfi].array();
+      const Array4<Real const>& arrNeu = neuMF[mfi].const_array();
+      const Array4<int const> cStat =
+          hasBody ? cell_status(iLev)[mfi].const_array() : Array4<int const>();
+
+      parallel_for_omp(
+          vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            if (hasBody && bit::is_body(cStat(i, j, k))) {
+              for (int iC = 0; iC < nC; ++iC) {
+                arrOut(i, j, k, iC) = Real(0.0);
+              }
+              return;
+            }
+            Real sumFrac = Real(0.0);
+            for (int dk = 0; dk <= kMax; ++dk) {
+              for (int dj = 0; dj <= 1; ++dj) {
+                for (int di = 0; di <= 1; ++di) {
+                  sumFrac += arrNeu(i + di, j + dj, k + dk, fracComp);
+                }
+              }
+            }
+            if (sumFrac > Real(0.0)) {
+              const Real scale = Real(1.0e-6) / sumFrac; // m^-3 -> cm^-3
+              for (int iC = 0; iC < nC; ++iC) {
+                Real sumExt = Real(0.0);
+                for (int dk = 0; dk <= kMax; ++dk) {
+                  for (int dj = 0; dj <= 1; ++dj) {
+                    for (int di = 0; di <= 1; ++di) {
+                      sumExt += arrNeu(i + di, j + dj, k + dk, iC);
+                    }
+                  }
+                }
+                arrOut(i, j, k, iC) = amrex::max(sumExt * scale, Real(0.0));
+              }
+            } else {
+              for (int iC = 0; iC < nC; ++iC) {
+                arrOut(i, j, k, iC) = Real(0.0);
+              }
+            }
+          });
+    }
+    return;
+  }
+
+  // Analytic #EXOSPHERE fallback when #SOURCE is disabled or non-Exo build.
+  GpuArray<int, kMaxCoolingSpecies> exoTypeCode = {};
+  GpuArray<Real, kMaxCoolingSpecies> exoN0Arr = {};
+  GpuArray<Real, kMaxCoolingSpecies> exoH0Arr = {};
+  GpuArray<Real, kMaxCoolingSpecies> exoK0Arr = {};
+  for (int iC = 0; iC < nC; ++iC) {
+    const std::string& tStr = fi->get_exo_type(iC);
+    if (tStr == "Exponential") {
+      exoTypeCode[iC] = 1;
+    } else if (tStr == "Power-Law") {
+      exoTypeCode[iC] = 2;
+    } else if (tStr == "Chamberlain") {
+      exoTypeCode[iC] = 3;
+    } else {
+      exoTypeCode[iC] = 0;
+    }
+    exoN0Arr[iC] = fi->get_exo_n0(iC);
+    exoH0Arr[iC] = fi->get_exo_H0(iC);
+    exoK0Arr[iC] = fi->get_exo_k0(iC);
+  }
+  const Real rPlanetSI = fi->get_rPlanet_SI();
+  const Real no2SiL = fi->get_No2SiL();
+  const Real* dxPtr = Geom(iLev).CellSize();
+  const auto ploRaw = Geom(iLev).ProbLo();
+  GpuArray<Real, 3> dx = { Real(0.0), Real(0.0), Real(0.0) };
+  GpuArray<Real, 3> plo = { Real(0.0), Real(0.0), Real(0.0) };
+  for (int d = 0; d < nDim; ++d) {
+    dx[d] = dxPtr[d];
+    plo[d] = ploRaw[d];
+  }
+  const int nDimF = nDim;
+
+  for (MFIter mfi(centerNeutralDens[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
+    const Box& vBox = mfi.validbox();
+    const Array4<Real>& arrOut = centerNeutralDens[iLev][mfi].array();
+    const Array4<int const> cStat =
+        hasBody ? cell_status(iLev)[mfi].const_array() : Array4<int const>();
+
+    parallel_for_omp(vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (hasBody && bit::is_body(cStat(i, j, k))) {
+        for (int iC = 0; iC < nC; ++iC) {
+          arrOut(i, j, k, iC) = Real(0.0);
+        }
+        return;
+      }
+      const Real cx = ((Real(i) + Real(0.5)) * dx[0] + plo[0]) * no2SiL;
+      const Real cy = ((Real(j) + Real(0.5)) * dx[1] + plo[1]) * no2SiL;
+      const Real cz = (nDimF > 2)
+                          ? ((Real(k) + Real(0.5)) * dx[2] + plo[2]) * no2SiL
+                          : Real(0.0);
+      const Real r = std::sqrt(cx * cx + cy * cy + cz * cz);
+      if (r < rPlanetSI) {
+        for (int iC = 0; iC < nC; ++iC) {
+          arrOut(i, j, k, iC) = Real(0.0);
+        }
+        return;
+      }
+      for (int iC = 0; iC < nC; ++iC) {
+        Real nSI = Real(0.0);
+        const int tCode = exoTypeCode[iC];
+        if (tCode == 1) {
+          if (exoH0Arr[iC] > Real(0.0)) {
+            nSI = exoN0Arr[iC] * std::exp(-(r - rPlanetSI) / exoH0Arr[iC]);
+          }
+        } else if (tCode == 2) {
+          if (r > Real(0.0)) {
+            nSI = exoN0Arr[iC] * std::pow(rPlanetSI / r, exoK0Arr[iC]);
+          }
+        } else if (tCode == 3) {
+          if (rPlanetSI > Real(0.0) && r > Real(0.0)) {
+            nSI = exoN0Arr[iC] *
+                  std::exp(-exoH0Arr[iC] *
+                           (Real(1.0) / rPlanetSI - Real(1.0) / r));
+          }
+        }
+        arrOut(i, j, k, iC) = amrex::max(nSI * Real(1.0e-6), Real(0.0));
+      }
+    });
+  }
+}
+
+//==========================================================
+// Electron-neutral collisional cooling (elastic + optional inelastic),
+// integrated point-implicitly toward the neutral species temperature T_n,c:
+//   Pe^{n+1} = max((Pe^n + dt * n_e * sum_c nu_c T_n,c) / (1 + dt * sum_c
+//   nu_c),
+//                  peMin)
+// Elastic momentum transfer rates follow Schunk & Nagy (2009) Table 4.6
+// (CO2, O, H) and Itikawa (1971/1983) for H2O. Inelastic rates cover CO2
+// rotational (Dalgarno 1969) and vibrational (bending 960 K + asymmetric
+// stretch 3380 K, Morrison & Greene 1978), O fine-structure 3P (Pavlov &
+// Berrington 1999; Schunk & Nagy 2009 Eq. 9.72) and O(1D) (Schunk & Nagy 2009
+// Eq. 9.74), and H2O rotational/vibrational (Cravens & Korosmezey 1987).
+void Pic::add_electron_neutral_cooling(int iLev, Real dt) {
+  if (!useElectronPressureEq || !useElectronNeutralCooling ||
+      !hasActiveEnCoolingSpecies_ || enCoolingFactor <= Real(0.0) ||
+      dt <= Real(0.0) || centerPeState[iLev].empty() ||
+      centerPeRho[iLev].empty()) {
+    return;
+  }
+
+  ensure_center_neutral_density(iLev);
+  if (iLev >= static_cast<int>(centerNeutralDens.size()) ||
+      centerNeutralDens[iLev].empty()) {
+    return;
+  }
+
+  BL_PROFILE("Pic::add_electron_neutral_cooling");
+
+  const int nC = nEnCoolingSpecies;
+  const auto tags = enCoolingSpeciesTag_;
+  const auto tnKArr = enCoolingTnK_;
+  const auto tnCodeArr = enCoolingTnCode_;
+  const Real factor = enCoolingFactor;
+  const bool doInel = enCoolingIncludeInelastic;
+  const Real gammaM1 = electronGamma - Real(1.0);
+  const Real peMinLocal = peMin;
+  const Real rhoFloor = rhoMinOhm;
+  const int nComps = nPeComps_;
+  const Real uNormSI = fi->get_unorm_si();
+  const Real codeTToK = (cProtonMassSI * uNormSI * uNormSI) / cBoltzmannSI;
+  const Real no2SiT = fi->get_No2SiT();
+  const Real meOverMp = cElectronMassSI / cProtonMassSI;
+  const Real eOverKb = cUnitChargeSI / cBoltzmannSI;
+  const bool hasBody = use_body() && !cell_status(iLev).empty();
+
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
+    const Box& vBox = mfi.validbox();
+    const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
+    const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].const_array();
+    const Array4<Real const>& arrNeu =
+        centerNeutralDens[iLev][mfi].const_array();
+    const Array4<int const> cStat =
+        hasBody ? cell_status(iLev)[mfi].const_array() : Array4<int const>();
+
+    parallel_for_omp(vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (hasBody && bit::is_body(cStat(i, j, k)))
+        return;
+
+      const Real ne = amrex::max(arrRho(i, j, k), rhoFloor);
+      const Real pe = amrex::max(arrPe(i, j, k, 0), peMinLocal);
+      const Real teK = (pe / ne) * codeTToK;
+      if (!(teK > Real(0.0)))
+        return;
+
+      const Real teSafe = amrex::max(teK, Real(10.0));
+      const Real teEl = amrex::min(teSafe, Real(5000.0));
+      const Real teInel = amrex::min(teSafe, Real(18000.0));
+      const Real sqrtTeEl = std::sqrt(teEl);
+      const Real sqrtTeSafe = std::sqrt(teSafe);
+
+      Real nuTot = Real(0.0);
+      Real rEq = Real(0.0);
+
+      for (int iC = 0; iC < nC; ++iC) {
+        const int tag = tags[iC];
+        if (tag == 0)
+          continue;
+        const Real nCC = arrNeu(i, j, k, iC);
+        if (!(nCC > Real(0.0)))
+          continue;
+        const Real tnK = tnKArr[iC];
+
+        Real massAmu = Real(1.0);
+        Real nuEn = Real(0.0);
+        if (tag == 1) {
+          // CO2
+          massAmu = Real(44.0);
+          nuEn = Real(3.68e-8) * nCC *
+                 (Real(1.0) +
+                  Real(4.1e-11) *
+                      std::pow(std::abs(Real(4500.0) - teEl), Real(2.93)));
+        } else if (tag == 2) {
+          // O
+          massAmu = Real(16.0);
+          nuEn = Real(8.9e-11) * nCC * (Real(1.0) + Real(5.7e-4) * teEl) *
+                 sqrtTeEl;
+        } else if (tag == 3) {
+          // H
+          massAmu = Real(1.0);
+          nuEn = Real(4.5e-9) * nCC *
+                 amrex::max(Real(1.0) - Real(1.35e-4) * teEl, Real(0.0)) *
+                 sqrtTeEl;
+        } else if (tag == 4) {
+          // H2O
+          massAmu = Real(18.0);
+          nuEn = Real(2.745e-5) * nCC * std::pow(teSafe, Real(-0.62));
+        }
+        Real nuCoolSI = gammaM1 * Real(3.0) * (meOverMp / massAmu) * nuEn;
+
+        if (doInel) {
+          Real lambdaOverDT = Real(0.0); // [eV cm^3 s^-1 K^-1]
+          if (tag == 1) {
+            // CO2 rotational + 2-mode vibrational (bending 960 K, asym 3380 K)
+            lambdaOverDT = Real(5.8e-14) / sqrtTeSafe +
+                           Real(2.4e-10) * std::exp(Real(-960.0) / teInel) *
+                               en_cooling_psi(Real(960.0), teSafe, tnK) +
+                           Real(1.0e-9) * std::exp(Real(-3380.0) / teInel) *
+                               en_cooling_psi(Real(3380.0), teSafe, tnK);
+          } else if (tag == 2) {
+            // O fine-structure 3P + O(1D) electronic excitation
+            const Real denomO = Real(5.0) + std::exp(Real(-326.6) / tnK) +
+                                Real(3.0) * std::exp(Real(-227.7) / tnK);
+            const Real s10 = Real(8.249e-16) * std::pow(teInel, Real(0.6)) *
+                             std::exp(Real(-227.7) / tnK);
+            const Real fStruct =
+                (s10 * en_cooling_psi(Real(98.9), teSafe, tnK) +
+                 Real(1.191e-11) * en_cooling_psi(Real(326.6), teSafe, tnK) +
+                 Real(1.863e-11) * en_cooling_psi(Real(227.7), teSafe, tnK)) /
+                denomO;
+            const Real dExc = Real(2.4e4) +
+                              Real(0.3) * (teInel - Real(1500.0)) -
+                              Real(1.947e-5) * (teInel - Real(1500.0)) *
+                                  (teInel - Real(4000.0));
+            const Real argExc = std::clamp(dExc * (teInel - Real(3000.0)) /
+                                               (Real(3000.0) * teInel),
+                                           Real(-80.0), Real(20.0));
+            const Real o1d = Real(1.57e-12) * std::exp(argExc) *
+                             en_cooling_psi(Real(22713.0), teSafe, tnK);
+            lambdaOverDT = fStruct + o1d;
+          } else if (tag == 4) {
+            // H2O rotational + vibrational (Cravens & Korosmezey 1987)
+            if (teSafe < Real(1.5) * tnK) {
+              lambdaOverDT = Real(4.5e-9) / (Real(0.5) * tnK);
+            } else {
+              const Real logTe = std::log(amrex::min(teSafe, Real(50000.0)));
+              const Real argVib =
+                  std::clamp(Real(-188.4701) + Real(33.2547) * logTe -
+                                 Real(2.0792) * logTe * logTe +
+                                 Real(0.0425) * logTe * logTe * logTe,
+                             Real(-80.0), Real(10.0));
+              lambdaOverDT = (std::exp(argVib) + Real(4.5e-9)) / (teSafe - tnK);
+            }
+          }
+          nuCoolSI += gammaM1 * eOverKb * nCC * lambdaOverDT;
+        }
+
+        const Real nuCoolCode =
+            factor * amrex::max(nuCoolSI, Real(0.0)) * no2SiT;
+        nuTot += nuCoolCode;
+        rEq += nuCoolCode * tnCodeArr[iC];
+      }
+
+      if (nuTot > Real(0.0)) {
+        const Real denom = Real(1.0) + dt * nuTot;
+        arrPe(i, j, k, 0) =
+            amrex::max((pe + dt * ne * rEq) / denom, peMinLocal);
+        if (nComps > 1) {
+          const Real pePar = amrex::max(arrPe(i, j, k, 1), peMinLocal);
+          arrPe(i, j, k, 1) =
+              amrex::max((pePar + dt * ne * rEq) / denom, peMinLocal);
+        }
+      }
+    });
+  }
+}
+
 //==========================================================
 void Pic::update_Pe_hybrid() {
   if (!useElectronPressureEq)
@@ -2524,11 +2897,12 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
   //--------------------------------------------------------------------
   // Operator-split advance of the electron pressure on one level:
   //   dPe/dt + div(u_e Pe) + (gamma_e-1) Pe div(u_e)
-  //       = (gamma_e-1) [ eta |J|^2 + div(kappa_hat . grad(Te)) + H_ei ]
+  //       = (gamma_e-1) [ eta |J|^2 + div(kappa_hat . grad(Te)) + H_ei + Q_en ]
   //         + S_Pe - L_rec Pe
   // where S_Pe couples #PHOTOIONIZATION, #ELECTRONIMPACT, #CHEMISTRY,
-  // #IONOSPHEREEMISSION, and #BODYRESERVOIR, and L_rec couples
-  // #RECOMBINATION / #CHEMISTRY electron loss.
+  // #IONOSPHEREEMISSION, and #BODYRESERVOIR, L_rec couples
+  // #RECOMBINATION / #CHEMISTRY electron loss, and Q_en couples
+  // #ELECTRONNEUTRALCOOLING.
   //--------------------------------------------------------------------
 
   electron_velocity_at_nodes(iLev);
@@ -2546,6 +2920,7 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
   // A no-op each when heatCondKappa0 is 0 / #ELECTRONCOLLISION is absent.
   apply_electron_heat_conduction(iLev, dt);
   add_electron_ion_heating(iLev, dt);
+  add_electron_neutral_cooling(iLev, dt);
   if (useAnisoPe) {
     apply_electron_isotropization(iLev, dt);
   }

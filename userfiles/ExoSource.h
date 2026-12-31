@@ -528,6 +528,20 @@ public:
     }
   }
 
+  void ensure_neutral_average() override {
+    if (nExoComponent > 0)
+      update_neutral_average();
+  }
+
+  bool has_neutral_density(int iLev) const override {
+    return nExoComponent > 0 && iLev >= 0 &&
+           iLev < static_cast<int>(neuAvg.size()) && !neuAvg[iLev].empty();
+  }
+
+  const amrex::MultiFab* get_node_neutral_density(int iLev) const override {
+    return has_neutral_density(iLev) ? &neuAvg[iLev] : nullptr;
+  }
+
   // ---- Exosphere density profiles ----
 
   amrex::Real get_exosphere_density(amrex::Real r) const override {
