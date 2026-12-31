@@ -1386,6 +1386,10 @@ void Pic::post_process_param() {
     nodePeRho.resize(n_lev_max());
     nodePeAux.resize(n_lev_max());
     maxEvolvedTe_.assign(n_lev_max(), 0.0);
+    centerNeutralDens.clear();
+    centerNeutralDensGrids.clear();
+    centerNeutralDensDMs.clear();
+    centerNeutralDensFromSource_.clear();
     if (useElectronNeutralCooling) {
       centerNeutralDens.resize(n_lev_max());
       centerNeutralDensGrids.resize(n_lev_max());
@@ -2180,6 +2184,17 @@ void Pic::convert_electron_neutral_cooling() {
     }
   }
   spSummary += "]";
+
+  // Drop any cached neutral densities from a prior #RUN session so edits to
+  // #EXOSPHERE or #ELECTRONNEUTRALCOOLING on an unchanged mesh take effect.
+  centerNeutralDens.clear();
+  centerNeutralDensGrids.clear();
+  centerNeutralDensDMs.clear();
+  centerNeutralDensFromSource_.clear();
+  centerNeutralDens.resize(n_lev_max());
+  centerNeutralDensGrids.resize(n_lev_max());
+  centerNeutralDensDMs.resize(n_lev_max());
+  centerNeutralDensFromSource_.assign(n_lev_max(), 0);
 
   Print() << "  #ELECTRONNEUTRALCOOLING: factor = " << enCoolingFactor
           << ", includeInelastic = " << (enCoolingIncludeInelastic ? "T" : "F")

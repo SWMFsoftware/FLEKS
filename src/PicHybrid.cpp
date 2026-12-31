@@ -2495,13 +2495,14 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real en_cooling_psi(Real eK, Real teK,
                                                              Real tnK) {
   const Real teSafe = amrex::max(teK, Real(1.0));
   const Real tnSafe = amrex::max(tnK, Real(1.0));
+  const Real dT = teSafe - tnSafe;
   const Real invProd = eK / (teSafe * tnSafe);
-  const Real x =
-      std::clamp(invProd * (teSafe - tnSafe), Real(-50.0), Real(50.0));
+  const Real x = invProd * dT;
   if (std::abs(x) < Real(1.0e-6)) {
     return invProd * (Real(1.0) - Real(0.5) * x + x * x / Real(6.0));
   }
-  return invProd * (-std::expm1(-x) / x);
+  const Real xExp = std::clamp(x, Real(-50.0), Real(50.0));
+  return -std::expm1(-xExp) / dT;
 }
 } // namespace
 
@@ -2532,6 +2533,7 @@ void Pic::ensure_center_neutral_density(int iLev) {
 
   if (iLev < static_cast<int>(centerNeutralDens.size()) &&
       !centerNeutralDens[iLev].empty() &&
+      centerNeutralDens[iLev].nComp() == nEnCoolingSpecies &&
       centerNeutralDensGrids[iLev] == centerPeState[iLev].boxArray() &&
       centerNeutralDensDMs[iLev] == centerPeState[iLev].DistributionMap() &&
       centerNeutralDensFromSource_[iLev] == (useSourceNeu ? 1 : 0)) {
@@ -2632,7 +2634,7 @@ void Pic::ensure_center_neutral_density(int iLev) {
     dx[d] = dxPtr[d];
     plo[d] = ploRaw[d];
   }
-  const int nDimF = nDim;
+  const int nDimF = fi ? fi->get_fluid_dimension() : nDim;
 
   for (MFIter mfi(centerNeutralDens[iLev], stream_ordered_mfi()); mfi.isValid();
        ++mfi) {

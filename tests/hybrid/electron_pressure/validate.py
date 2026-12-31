@@ -1015,11 +1015,13 @@ def _en_cooling_psi(e_k, te_k, tn_k):
     """Numerically stable (1 - exp(-e_k*(Te-Tn)/(Te*Tn))) / (Te-Tn)."""
     te_safe = max(te_k, 1.0)
     tn_safe = max(tn_k, 1.0)
+    dt = te_safe - tn_safe
     inv_prod = e_k / (te_safe * tn_safe)
-    x = max(-50.0, min(50.0, inv_prod * (te_safe - tn_safe)))
+    x = inv_prod * dt
     if abs(x) < 1.0e-6:
         return inv_prod * (1.0 - 0.5 * x + x * x / 6.0)
-    return inv_prod * (-math.expm1(-x) / x)
+    x_exp = max(-50.0, min(50.0, x))
+    return -math.expm1(-x_exp) / dt
 
 
 def _en_cooling_rate_si(species, n_cc, te_k, tn_k, include_inelastic=True):
