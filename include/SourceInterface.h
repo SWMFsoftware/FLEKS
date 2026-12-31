@@ -65,6 +65,11 @@ protected:
   // Loss frequency [code units of 1/time] of every species at the nodes.
   amrex::Vector<amrex::MultiFab> nodeLossFluid;
 
+  // Electron pressure source [code units of P / time] at the nodes,
+  // populated by UserSource::set_source() for evolved-Pe hybrid coupling
+  // regardless of whether the electron species has its own nodeFluid slot.
+  amrex::Vector<amrex::MultiFab> nodeElectronPeSrc;
+
   // Time step [s] the next set_source() is applied over. The stiff
   // reactions use it to keep the products consistent with the loss.
   amrex::Real dtSI = 0.0;
@@ -141,6 +146,7 @@ public:
   void post_regrid() override {
     FluidInterface::post_regrid(); // distributes nodeFluid
     distribute_loss_arrays();
+    distribute_electron_pe_src_arrays();
   }
 
   void distribute_loss_arrays() {
@@ -203,6 +209,9 @@ public:
   }
 
   amrex::MultiFab& get_node_loss_fluid(int iLev) { return nodeLossFluid[iLev]; }
+  const amrex::MultiFab& get_node_loss_fluid(int iLev) const {
+    return nodeLossFluid[iLev];
+  }
 
   bool use_loss_source() const {
     return useRecombination || useChemistry || useChargeExchange;
@@ -212,6 +221,56 @@ public:
   bool has_loss_array(int iLev) const {
     return use_loss_source() && iLev < static_cast<int>(nodeLossFluid.size()) &&
            !nodeLossFluid[iLev].empty();
+  }
+
+  // ---- Electron pressure source management (for evolved Pe) ----
+
+  bool use_electron_pe_source() const {
+    return usePhotoIonization || useElectronImpact || useChemistry;
+  }
+
+  void distribute_electron_pe_src_arrays() {
+    if (!use_electron_pe_source())
+      return;
+    if (nodeElectronPeSrc.empty())
+      nodeElectronPeSrc.resize(n_lev_max());
+    const bool doCopy = true;
+    for (int iLev = 0; iLev < n_lev(); iLev++) {
+      distribute_FabArray(nodeElectronPeSrc[iLev], grid.node_box_array(iLev),
+                          DistributionMap(iLev), 1, grid.get_n_ghost(), doCopy);
+    }
+  }
+
+  void set_node_electron_pe_src_to_zero() {
+    if (!use_electron_pe_source())
+      return;
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      if (!nodeElectronPeSrc[iLev].empty())
+        nodeElectronPeSrc[iLev].setVal(0.0);
+    }
+  }
+
+  void fill_electron_pe_src_boundary() {
+    if (!use_electron_pe_source())
+      return;
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      if (!nodeElectronPeSrc[iLev].empty())
+        nodeElectronPeSrc[iLev].FillBoundary(Geom(iLev).periodicity());
+    }
+  }
+
+  amrex::MultiFab& get_node_electron_pe_src(int iLev) {
+    return nodeElectronPeSrc[iLev];
+  }
+  const amrex::MultiFab& get_node_electron_pe_src(int iLev) const {
+    return nodeElectronPeSrc[iLev];
+  }
+
+  /// Check whether nodeElectronPeSrc is allocated and non-empty at iLev.
+  bool has_electron_pe_src(int iLev) const {
+    return use_electron_pe_source() &&
+           iLev < static_cast<int>(nodeElectronPeSrc.size()) &&
+           !nodeElectronPeSrc[iLev].empty();
   }
 };
 

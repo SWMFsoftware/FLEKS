@@ -247,9 +247,9 @@ public:
   // plus the fraction of the dual cell outside the inner body. The profiles
   // are static, so the averages are computed once per grid.
   amrex::Real innerRadiusSI = 0.0; // radius of the inner body [m]
-  // #INNERBOUNDARY photochemical: below this radius [m] the ions are produced and
-  // lost in local photochemical equilibrium, so the ionization there does not
-  // feed the plasma (0: no such boundary).
+  // #INNERBOUNDARY photochemical: below this radius [m] the ions are produced
+  // and lost in local photochemical equilibrium, so the ionization there does
+  // not feed the plasma (0: no such boundary).
   amrex::Real photochemRadiusSI = 0.0;
   // Per node: [ext_c, extProdAtt_c, extProd_c, frac], see
   // build_neutral_average().
@@ -1117,6 +1117,7 @@ public:
     timing_func("UserSource::set_source");
     set_node_fluid(other);
     set_node_loss_fluid_to_zero();
+    set_node_electron_pe_src_to_zero();
 
     const amrex::Box gbx = convert(Geom(0).Domain(), { AMREX_D_DECL(1, 1, 1) });
 
@@ -1126,6 +1127,7 @@ public:
     const bool doRecomb = useRecombination;
     const bool doChem = useChemistry;
     const bool doLoss = use_loss_source();
+    const bool doElecPeSrc = use_electron_pe_source();
 
     const amrex::Real rhoNormPerT = get_Si2NoRho() / get_Si2NoT();
     const amrex::Real pNormPerT = get_Si2NoP() / get_Si2NoT();
@@ -1149,6 +1151,11 @@ public:
           amrex::Array4<amrex::Real> lossArr;
           if (doLoss) {
             lossArr = nodeLossFluid[iLev][mfi].array();
+          }
+
+          amrex::Array4<amrex::Real> elecPeSrcArr;
+          if (doElecPeSrc && has_electron_pe_src(iLev)) {
+            elecPeSrcArr = nodeElectronPeSrc[iLev][mfi].array();
           }
 
           // Source accumulators in SI units.
@@ -1418,6 +1425,10 @@ public:
                 // would alias the total density slot.
                 if (useMhdPe && iPe > 0 && srcP[0] > 0)
                   arr(i, j, k, iPe) = srcP[0] * pNormPerT;
+
+                if (elecPeSrcArr && srcP[0] > 0.0) {
+                  elecPeSrcArr(i, j, k) = srcP[0] * pNormPerT;
+                }
 
                 // ---- Loss frequencies [code units of 1/time] ----
                 // apply_loss() multiplies every particle weight by

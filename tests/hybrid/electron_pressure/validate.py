@@ -789,8 +789,217 @@ def validate_log(pic_diags=None, test_name=None):
     return validate_hybrid(pic_diags=pic_diags, test_name=test_name)
 
 
+def _check_source_dilution():
+    """Verify photoionization Pe source coupling matches analytic n(t), Pe(t), Te(t)."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if len(plots) < 2:
+        return False, "Expected t=0 and final plot files"
+    c0 = _load_columns(plots[0], ["Pe", "Te", "rhoS1"])
+    c1 = _load_columns(plots[-1], ["Pe", "Te", "rhoS1"])
+    if not c0 or not c1:
+        return False, "Missing Pe/Te/rhoS1 columns"
+
+    n0 = sum(c0["rhoS1"]) / len(c0["rhoS1"]) / 16.0
+    pe0 = sum(c0["Pe"]) / len(c0["Pe"])
+    te0 = sum(c0["Te"]) / len(c0["Te"])
+    n1 = sum(c1["rhoS1"]) / len(c1["rhoS1"]) / 16.0
+    pe1 = sum(c1["Pe"]) / len(c1["Pe"])
+    te1 = sum(c1["Te"]) / len(c1["Te"])
+
+    # n0 = 2.0 /cc, S = 2.0 /cc/s, t = 2.0 s -> n1/n0 = 3.0.
+    # Te0 = 10.0 eV, Te_new = 2.0 eV -> Te1/Te0 = (2*10 + 4*2)/(6*10) = 28/60.
+    exp_n_ratio = 3.0
+    exp_pe_ratio = 28.0 / 20.0
+    exp_te_ratio = 28.0 / 60.0
+
+    err_n = abs(n1 / n0 - exp_n_ratio) / exp_n_ratio
+    err_pe = abs(pe1 / pe0 - exp_pe_ratio) / exp_pe_ratio
+    err_te = abs(te1 / te0 - exp_te_ratio) / exp_te_ratio
+    logger.info(
+        "source_dilution: n/n0=%.4f (exp %.4f, err %.3e), "
+        "Pe/Pe0=%.4f (exp %.4f, err %.3e), Te/Te0=%.4f (exp %.4f, err %.3e)",
+        n1 / n0,
+        exp_n_ratio,
+        err_n,
+        pe1 / pe0,
+        exp_pe_ratio,
+        err_pe,
+        te1 / te0,
+        exp_te_ratio,
+        err_te,
+    )
+    if max(err_n, err_pe, err_te) > 0.03:
+        return False, (
+            f"source_dilution mismatch: err_n={err_n:.3e}, "
+            f"err_pe={err_pe:.3e}, err_te={err_te:.3e} (> 0.03)"
+        )
+    return True, "Passed"
+
+
+def _check_recomb_sink():
+    """Verify recombination sink reduces Pe proportionally to n, keeping Te constant."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if len(plots) < 2:
+        return False, "Expected t=0 and final plot files"
+    c0 = _load_columns(plots[0], ["Pe", "Te", "rhoS1"])
+    c1 = _load_columns(plots[-1], ["Pe", "Te", "rhoS1"])
+    if not c0 or not c1:
+        return False, "Missing Pe/Te/rhoS1 columns"
+
+    n0 = sum(c0["rhoS1"]) / len(c0["rhoS1"]) / 32.0
+    pe0 = sum(c0["Pe"]) / len(c0["Pe"])
+    te0 = sum(c0["Te"]) / len(c0["Te"])
+    n1 = sum(c1["rhoS1"]) / len(c1["rhoS1"]) / 32.0
+    pe1 = sum(c1["Pe"]) / len(c1["Pe"])
+    te1 = sum(c1["Te"]) / len(c1["Te"])
+
+    # n0 = 5.0 /cc, k = 0.2 cm^3/s at Te0 = 1e4 K, t = 2.0 s -> n1/n0 = 1/3.
+    exp_ratio = 1.0 / 3.0
+    err_n = abs(n1 / n0 - exp_ratio) / exp_ratio
+    err_pe = abs(pe1 / pe0 - exp_ratio) / exp_ratio
+    err_te = abs(te1 / te0 - 1.0)
+    logger.info(
+        "recomb_sink: n/n0=%.4f (exp %.4f, err %.3e), "
+        "Pe/Pe0=%.4f (exp %.4f, err %.3e), Te/Te0=%.4f (exp 1.0000, err %.3e)",
+        n1 / n0,
+        exp_ratio,
+        err_n,
+        pe1 / pe0,
+        exp_ratio,
+        err_pe,
+        te1 / te0,
+        err_te,
+    )
+    if max(err_n, err_pe, err_te) > 0.03:
+        return False, (
+            f"recomb_sink mismatch: err_n={err_n:.3e}, "
+            f"err_pe={err_pe:.3e}, err_te={err_te:.3e} (> 0.03)"
+        )
+    return True, "Passed"
+
+
+def _check_body_source_coupling(test_name):
+    """Verify #IONOSPHEREEMISSION or #BODYRESERVOIR couples Pe and Te properly."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if len(plots) < 2:
+        return False, "Expected t=0 and final plot files"
+    c0 = _load_columns(
+        plots[0], ["X", "Y", "bodysurf", "bodyint", "Pe", "Te", "rhoS1"]
+    )
+    c1 = _load_columns(
+        plots[-1], ["X", "Y", "bodysurf", "bodyint", "Pe", "Te", "rhoS1"]
+    )
+    if not c0 or not c1:
+        return False, "Missing required columns"
+
+    bodies1 = [
+        1.0 if (s + i) > 0.5 else 0.0
+        for s, i in zip(c1["bodysurf"], c1["bodyint"])
+    ]
+    body_te = [t for b, t in zip(bodies1, c1["Te"]) if b > 0.5]
+    if not body_te:
+        return False, "Expected body interior cells"
+    max_body_te = max(abs(t) for t in body_te)
+    if max_body_te > 1e-12:
+        return False, f"Expected Te == 0 inside body, got max |Te| = {max_body_te:.3e}"
+
+    # Exclude body cells AND the outer nodal ghost strip (x == 3.2 or y == 3.2),
+    # where n_e = 0 gives Te = Pe / rhoMinOhm ~ 1.5.
+    valid0 = [
+        (r / 16.0, p, t)
+        for x, y, s, i, r, p, t in zip(
+            c0["X"], c0["Y"], c0["bodysurf"], c0["bodyint"], c0["rhoS1"], c0["Pe"], c0["Te"]
+        )
+        if (s + i) < 0.5 and x < 3.19 and y < 3.19
+    ]
+    valid1 = [
+        (x, y, r / 16.0, p, t)
+        for x, y, s, i, r, p, t in zip(
+            c1["X"], c1["Y"], c1["bodysurf"], c1["bodyint"], c1["rhoS1"], c1["Pe"], c1["Te"]
+        )
+        if (s + i) < 0.5 and x < 3.19 and y < 3.19
+    ]
+    if not valid0 or not valid1:
+        return False, "No valid exterior cells found"
+
+    n0 = sum(n for n, _, _ in valid0) / len(valid0)
+    pe0 = sum(p for _, p, _ in valid0) / len(valid0)
+
+    e_charge = 1.602176634e-19
+    m_proton = 1.67262192369e-27
+    u_norm = 1.0e5
+    te0_code = 10.0 * e_charge / (m_proton * u_norm * u_norm)
+    te_inj_code = 1.0 * e_charge / (m_proton * u_norm * u_norm)
+
+    d_n = sum(n for _, _, n, _, _ in valid1) - sum(n for n, _, _ in valid0)
+    d_pe = sum(p for _, _, _, p, _ in valid1) - sum(p for _, p, _ in valid0)
+    if d_n <= 0.0:
+        return False, f"Expected positive global particle injection dN, got {d_n:.3e}"
+    eff_te_inj = d_pe / d_n
+    eff_ratio = eff_te_inj / te_inj_code
+
+    r_lo, r_hi = (1.25, 1.55) if test_name == "electron_pressure_body_emission" else (1.05, 1.65)
+    shell = [
+        (n, p, t)
+        for x, y, n, p, t in valid1
+        if r_lo <= math.hypot(x + 0.1, y + 0.1) <= r_hi and n > 2.0 * n0
+    ]
+    if not shell:
+        return False, f"No active shell cells found in r in [{r_lo}, {r_hi}] with n > 2*n0"
+
+    n_shell = sum(n for n, _, _ in shell) / len(shell)
+    pe_shell = sum(p for _, p, _ in shell) / len(shell)
+    te_shell = sum(t for _, _, t in shell) / len(shell)
+    pe_ratio = pe_shell / pe0
+    te_exp = (n0 * te0_code + (n_shell - n0) * te_inj_code) / n_shell
+    te_uncoupled = n0 * te0_code / n_shell
+    te_err = abs(te_shell - te_exp) / te_exp
+
+    logger.info(
+        "%s: n_shell=%d, n/n0=%.2f, Pe_shell/Pe0=%.3f, dPe/dN=%.4f "
+        "(%.3fx te_inj), Te_shell=%.5f (exp %.5f, err %.3e, uncoupled %.5f), max_body_te=%.3e",
+        test_name,
+        len(shell),
+        n_shell / n0,
+        pe_ratio,
+        eff_te_inj,
+        eff_ratio,
+        te_shell,
+        te_exp,
+        te_err,
+        te_uncoupled,
+        max_body_te,
+    )
+    if not (0.5 <= eff_ratio <= 1.3):
+        return False, (
+            f"Global dPe/dN out of expected range: {eff_ratio:.3f}x te_inj (expected [0.5, 1.3])"
+        )
+    if pe_ratio < 1.5:
+        return False, (
+            f"Expected Pe source injection to raise Pe_shell/Pe0 >= 1.5, got {pe_ratio:.3f}"
+        )
+    if te_err > 0.25:
+        return False, (
+            f"Shell Te deviates from mixed Te_exp: rel err = {te_err:.3e} (> 0.25)"
+        )
+    if te_shell <= 1.4 * te_uncoupled:
+        return False, (
+            f"Shell Te ({te_shell:.5f}) not clearly above uncoupled dilution ({te_uncoupled:.5f})"
+        )
+    return True, "Passed"
+
+
 def validate_plot(test_name):
     """Verify evolved electron pressure physics for each variant."""
+    if test_name == "electron_pressure_source_dilution":
+        return _check_source_dilution()
+    if test_name == "electron_pressure_recomb_sink":
+        return _check_recomb_sink()
+    if test_name in (
+        "electron_pressure_body_emission",
+        "electron_pressure_body_reservoir",
+    ):
+        return _check_body_source_coupling(test_name)
     if test_name in ("electron_pressure_body_neumann", "electron_pressure_body_cold"):
         return _check_body_bc(test_name)
     if test_name == "electron_pressure_conduction_rkl2":

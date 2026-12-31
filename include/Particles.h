@@ -710,7 +710,9 @@ public:
       bool outwardVel, amrex::Real ionChargeFrac,
       const std::vector<Particles<NStructReal, NStructInt>*>& electrons = {},
       const std::vector<amrex::Real>& elecVth = {},
-      const std::vector<amrex::Real>& elecFrac = {});
+      const std::vector<amrex::Real>& elecFrac = {},
+      amrex::Vector<amrex::MultiFab>* injectedPe = nullptr,
+      amrex::Real pePerNumberDensity = 0.0);
 
   void add_particles_source(const FluidInterface* interface,
                             const FluidInterface* const stateOH = nullptr,

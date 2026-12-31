@@ -597,6 +597,7 @@ void Domain::refresh_source(const FluidInterface &state) {
   source->convert_moment_to_velocity(true, false);
   source->fill_boundary();
   source->fill_loss_boundary();
+  source->fill_electron_pe_src_boundary();
 }
 
 //========================================================

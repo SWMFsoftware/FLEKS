@@ -1495,6 +1495,11 @@ void Pic::mask_body_source(SourceInterface& src) {
     scale_by_body_outside_fraction(src.get_node_fluid(iLev), cell_status(iLev),
                                    node_status(iLev), Geom(iLev).Domain(), nDim,
                                    false);
+    if (src.has_electron_pe_src(iLev)) {
+      scale_by_body_outside_fraction(src.get_node_electron_pe_src(iLev),
+                                     cell_status(iLev), node_status(iLev),
+                                     Geom(iLev).Domain(), nDim, false);
+    }
   }
 }
 
@@ -1836,6 +1841,20 @@ void Pic::inject_body_reservoir() {
   if (static_cast<int>(br.shell.weight.size()) != n_lev())
     return;
 
+  if (useElectronPressureEq) {
+    centerResDeltaPe.resize(n_lev());
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      const auto& cs = cell_status(iLev);
+      if (centerResDeltaPe[iLev].empty() ||
+          centerResDeltaPe[iLev].boxArray() != cs.boxArray() ||
+          centerResDeltaPe[iLev].DistributionMap() != cs.DistributionMap()) {
+        centerResDeltaPe[iLev].define(cs.boxArray(), cs.DistributionMap(), 1,
+                                      0);
+      }
+      centerResDeltaPe[iLev].setVal(0.0);
+    }
+  }
+
   std::vector<int> iIon, iElec;
   Real sumIonCharge = 0.0;
   for (int i : kineticSpecies_) {
@@ -1883,14 +1902,24 @@ void Pic::inject_body_reservoir() {
     return;
 
   const Real rMinEff = effective_reservoir_rmin();
+  const Real unormSI = fi->get_unorm_si();
+  const Real kToCodeT = cBoltzmannSI / (cProtonMassSI * unormSI * unormSI);
+  const bool hasElecTemp =
+      (iElectron_ >= 0 && iElectron_ < static_cast<int>(br.tempSI.size()));
 
   for (int i : iIon) {
     const Real ionChargeFrac =
         (parts[i]->get_charge() * br.nFloor[i]) / sumIonCharge;
-    parts[i]->inject_reservoir_shell(br.shell.weight, br.nFloor[i], br.vth[i],
-                                     relax, br.targetPPC, get_body_center(),
-                                     rMinEff, br.rMax, br.outwardVel,
-                                     ionChargeFrac, elePtrs, eleVth, eleFrac);
+    const Real pePerN =
+        useElectronPressureEq
+            ? (fi->get_QoQi(i) *
+               (hasElecTemp ? br.tempSI[iElectron_] : br.tempSI[i]) * kToCodeT)
+            : 0.0;
+    parts[i]->inject_reservoir_shell(
+        br.shell.weight, br.nFloor[i], br.vth[i], relax, br.targetPPC,
+        get_body_center(), rMinEff, br.rMax, br.outwardVel, ionChargeFrac,
+        elePtrs, eleVth, eleFrac,
+        useElectronPressureEq ? &centerResDeltaPe : nullptr, pePerN);
   }
 }
 
