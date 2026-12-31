@@ -50,6 +50,13 @@ description = "Evolved electron pressure: conservative RKL2 heat conduction test
 [cases.crossfield]
 description = "Evolved electron pressure: FIELD-ALIGNED conduction across the gradient. Same"
 
+[cases.en_cooling]
+description = "Evolved electron pressure: Schunk & Nagy electron-neutral cooling (CO2 + O)."
+requires = ["exo"]
+
+[cases.en_cooling_stiff]
+description = "Evolved electron pressure: stiff point-implicit electron-neutral cooling to Tn."
+
 [cases.le2009]
 description = "Anisotropic electron pressure (Le et al. 2009 trapped-passing EOS): algebraic"
 

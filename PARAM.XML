@@ -552,7 +552,9 @@ transverse gradients) with RKL2 super-time-stepping by default (see
 #ELECTRONCONDUCTION).
 
 H_ei, the collisional energy returned to the electron fluid by the ions, is
-controlled by #ELECTRONCOLLISION (zero unless enabled). Resistive Ohmic
+controlled by #ELECTRONCOLLISION (zero unless enabled). Electron-neutral
+collisional cooling is controlled by #ELECTRONNEUTRALCOOLING (zero unless
+enabled). Resistive Ohmic
 heating (gamma_e - 1) * eta * |J|\^2 is enabled by default when #RESISTIVITY is
 non-zero and can be toggled with #ELECTRONHEATING. Electron pressure sources
 from #PHOTOIONIZATION, #ELECTRONIMPACT, #CHEMISTRY, #IONOSPHEREEMISSION, and
@@ -630,6 +632,49 @@ Solved using the point-implicit relaxation (with fixed kinetic ion Pi):
     DeltaPe = dt * H / (1 + dt * H) * (Pi - Pe)
 which is unconditionally stable.
 Pi is computed from the scalar ion pressure Tr(P_i)/3 in nodePlasma.
+</command>
+
+<command name="ELECTRONNEUTRALCOOLING" alias="ELECTRONNEUTRALCOOLING_FLEKS0,ELECTRONNEUTRALCOOLING_FLEKS1,ELECTRONNEUTRALCOOLING_FLEKS2" multiple="T">
+  <parameter name="useElectronNeutralCooling" type="logical" default="F"/>
+  <if expr="$useElectronNeutralCooling">
+    <parameter name="enCoolingFactor" type="real" min="0" default="1.0"/>
+    <parameter name="includeInelastic" type="logical" default="T"/>
+    <parameter name="nCoolingSpecies" type="integer" min="0" default="0"/>
+    <for name="iComp" from="1" to="$nCoolingSpecies">
+      <parameter name="neutralSpecies" type="string"/>
+    </for>
+  </if>
+
+#ELECTRONNEUTRALCOOLING
+T                 useElectronNeutralCooling
+1.0               enCoolingFactor
+T                 includeInelastic
+2                 nCoolingSpecies
+CO2               neutralSpecies
+O                 neutralSpecies
+
+Enable point-implicit electron-neutral collisional cooling in the evolved
+electron pressure equation (#ELECTRONPRESSURE T) using the neutral species
+defined by #EXOSPHERE. `nCoolingSpecies` must equal `#EXOSPHERE nComponent`,
+and each `neutralSpecies` entry maps the corresponding exosphere component
+(in order) to one of `none`, `CO2`, `O`, `H`, or `H2O` (case-insensitive).
+
+When enabled, neutral densities are cached at cell centers per AMR level
+(rebuilt only on regrid or load balance). If a source object with dual-cell
+neutral averages is active, those plasma-volume-weighted averages are used;
+otherwise `#EXOSPHERE` profiles are evaluated analytically at cell centers.
+Neutral temperatures `T_n,c` are taken from `#EXOSPHERE T0`.
+
+Cooling rates combine elastic momentum transfer (Schunk &amp; Nagy 2009 Table
+4.6 for `CO2`, `O`, `H`; Itikawa 1971/1983 for `H2O`) and, when
+`includeInelastic` is T, inelastic excitation cooling: `CO2` rotational
+(Dalgarno 1969) and vibrational (bending 960 K and asymmetric stretch 3380 K,
+Morrison &amp; Greene 1978), `O` fine-structure 3P (Pavlov &amp; Berrington
+1999; Schunk &amp; Nagy 2009 Eq. 9.72) and O(1D) (Schunk &amp; Nagy 2009 Eq.
+9.74), and `H2O` rotational/vibrational (Cravens &amp; Korosmezey 1987). The
+update is integrated point-implicitly toward each species' neutral temperature
+`T_n,c` and scaled by `enCoolingFactor`:
+    Pe_new = max((Pe + dt * n_e * sum_c nu_c * T_n,c) / (1 + dt * sum_c nu_c), peMin)
 </command>
 
 <command name="ELECTRONBODY" alias="ELECTRONBODY_FLEKS0,ELECTRONBODY_FLEKS1,ELECTRONBODY_FLEKS2" multiple="T">

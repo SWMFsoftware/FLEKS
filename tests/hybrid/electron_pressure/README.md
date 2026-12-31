@@ -37,6 +37,8 @@ Verification suite for the hybrid-PIC electron pressure models in FLEKS:
 | `body_reservoir` | Absorbing `#BODY`, `#BODYRESERVOIR` (`Te_res = 1 eV`) | Reservoir `Pe` increases and `Te` matches `(n0*Te0 + dn*Te_res)/n` |
 | `source_dilution` | Uniform `#PHOTOIONIZATION` (`Te_new = 2 eV` vs `Te0 = 10 eV`) | Analytic `n(t)`, `Pe(t)`, `Te(t)` within `< 3%` |
 | `recomb_sink` | Uniform `#RECOMBINATION` (`k(Te) = 0.2 cm^3/s`) | `n(t)` and `Pe(t)` drop 3x while `Te(t)` stays constant within `< 3%` |
+| `en_cooling` | `#ELECTRONNEUTRALCOOLING` with `#SOURCE T` (`CO2` + `O`) | Matches Schunk & Nagy elastic + inelastic cooling ODE within `< 2%` |
+| `en_cooling_stiff` | `#ELECTRONNEUTRALCOOLING` without `#SOURCE` (`dt*nu >> 100`) | Monotonic relaxation to `Tn = 200 K` within `< 1%`, zero undershoot |
 | `amr` | 2-level refined mesh (`refRatio = 2`) | Coarse/fine adiabatic `Pe / rho^gamma` consistency |
 | `cgl_compression` | `#ELECTRONANISO cgl`, `Bx != 0`, `kappa0 = 0` | `PePar/PePerp` tracks `(rho/rho0)^2` and satisfies trace identity |
 | `aniso_firehose` | `#ELECTRONANISO cgl`, `Tperp/Tpar0 = 0.05` | Conserves `Pe` and clamps `(PePar - PePerp)/P_B` to `2.0` |

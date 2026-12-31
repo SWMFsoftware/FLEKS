@@ -201,6 +201,27 @@ public:
   }
   amrex::Real get_shock_pe_l_si() const { return shockPeL; }
   amrex::Real get_shock_pe_r_si() const { return shockPeR; }
+
+  int get_n_exo_component() const { return nExoComponent; }
+  const std::string& get_exosphere_type() const { return exosphereType; }
+  const std::string& get_exo_type(int iC) const {
+    static const std::string kNone = "None";
+    if (iC < 0 || iC >= static_cast<int>(exoTypeC.size()))
+      return kNone;
+    return exoTypeC[iC];
+  }
+  amrex::Real get_exo_n0(int iC) const {
+    return (iC >= 0 && iC < static_cast<int>(exoN0.size())) ? exoN0[iC] : 0.0;
+  }
+  amrex::Real get_exo_H0(int iC) const {
+    return (iC >= 0 && iC < static_cast<int>(exoH0.size())) ? exoH0[iC] : 0.0;
+  }
+  amrex::Real get_exo_T0(int iC) const {
+    return (iC >= 0 && iC < static_cast<int>(exoT0.size())) ? exoT0[iC] : 0.0;
+  }
+  amrex::Real get_exo_k0(int iC) const {
+    return (iC >= 0 && iC < static_cast<int>(exoK0.size())) ? exoK0[iC] : 0.0;
+  }
 };
 
 // Compact POD view of FluidInterface field arrays and Ohm's law parameters for

@@ -972,6 +972,47 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     if (useHeatExchange) {
       param.read_var("collisionFactor", collisionFactor);
     }
+  } else if (command == "#ELECTRONNEUTRALCOOLING") {
+    hasElectronPressure_ = true;
+    hasElectronNeutralCooling_ = true;
+    param.read_var("useElectronNeutralCooling", useElectronNeutralCooling);
+    if (useElectronNeutralCooling) {
+      param.read_var("enCoolingFactor", enCoolingFactor);
+      param.read_var("includeInelastic", enCoolingIncludeInelastic);
+      param.read_var("nCoolingSpecies", nEnCoolingSpecies);
+      if (enCoolingFactor < 0.0)
+        Abort("Invalid #ELECTRONNEUTRALCOOLING: enCoolingFactor must be "
+              "non-negative.");
+      if (nEnCoolingSpecies < 0 || nEnCoolingSpecies > kMaxCoolingSpecies)
+        Abort("Invalid #ELECTRONNEUTRALCOOLING: nCoolingSpecies must be in "
+              "[0, " +
+              std::to_string(kMaxCoolingSpecies) + "].");
+      enCoolingSpeciesTag_.fill(static_cast<int>(NeutralCoolingSpecies::None));
+      for (int i = 0; i < nEnCoolingSpecies; ++i) {
+        std::string spStr;
+        param.read_var("neutralSpecies", spStr);
+        std::string spUp = spStr;
+        for (char& ch : spUp)
+          ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        if (spUp == "NONE") {
+          enCoolingSpeciesTag_[i] =
+              static_cast<int>(NeutralCoolingSpecies::None);
+        } else if (spUp == "CO2") {
+          enCoolingSpeciesTag_[i] =
+              static_cast<int>(NeutralCoolingSpecies::CO2);
+        } else if (spUp == "O") {
+          enCoolingSpeciesTag_[i] = static_cast<int>(NeutralCoolingSpecies::O);
+        } else if (spUp == "H") {
+          enCoolingSpeciesTag_[i] = static_cast<int>(NeutralCoolingSpecies::H);
+        } else if (spUp == "H2O") {
+          enCoolingSpeciesTag_[i] =
+              static_cast<int>(NeutralCoolingSpecies::H2O);
+        } else {
+          Abort("Invalid #ELECTRONNEUTRALCOOLING: neutralSpecies '" + spStr +
+                "' not recognized. Use 'none', 'CO2', 'O', 'H', or 'H2O'.");
+        }
+      }
+    }
   } else if (command == "#ELECTRONBODY") {
     hasElectronPressure_ = true;
     hasElectronBody_ = true;
@@ -1345,6 +1386,16 @@ void Pic::post_process_param() {
     nodePeRho.resize(n_lev_max());
     nodePeAux.resize(n_lev_max());
     maxEvolvedTe_.assign(n_lev_max(), 0.0);
+    centerNeutralDens.clear();
+    centerNeutralDensGrids.clear();
+    centerNeutralDensDMs.clear();
+    centerNeutralDensFromSource_.clear();
+    if (useElectronNeutralCooling) {
+      centerNeutralDens.resize(n_lev_max());
+      centerNeutralDensGrids.resize(n_lev_max());
+      centerNeutralDensDMs.resize(n_lev_max());
+      centerNeutralDensFromSource_.assign(n_lev_max(), 0);
+    }
   }
 
   if (electronAnisoModel != "none" && electronAnisoModel != "cgl" &&
@@ -1464,6 +1515,12 @@ void Pic::post_process_param() {
       Print() << "  Warning: #ELECTRONBODY applyInPhotochemShell has no effect "
                  "without #BODYBOUNDARY ... photochemical.\n";
     }
+  }
+
+  if (hasElectronNeutralCooling_ && useElectronNeutralCooling &&
+      !useElectronPressureEq) {
+    Print() << "  Warning: #ELECTRONNEUTRALCOOLING is ignored because "
+               "#ELECTRONPRESSURE T is not active.\n";
   }
 
   // A conducting inner body makes the *total* field tangential (see
@@ -1711,6 +1768,7 @@ void Pic::finalize_units_conversion() {
   convert_electron_collision();
   convert_electron_aniso();
   convert_electron_body();
+  convert_electron_neutral_cooling();
   convert_inflow_state();
   convert_intrinsic_B();
   convert_ionosphere_emission();
@@ -2069,6 +2127,78 @@ void Pic::convert_electron_body() {
             << bodyPePhotochemRelaxSI << " [s]";
   }
   Print() << "\n";
+}
+
+//==========================================================
+// Validate & convert #ELECTRONNEUTRALCOOLING neutral temperatures to code
+// units.
+void Pic::convert_electron_neutral_cooling() {
+  if (!useElectronPressureEq || !useElectronNeutralCooling)
+    return;
+
+  if (!fi || fi->get_n_exo_component() <= 0 ||
+      fi->get_exosphere_type() == "None") {
+    Abort("Invalid #ELECTRONNEUTRALCOOLING: requires #EXOSPHERE with "
+          "nComponent > 0.");
+  }
+  if (nEnCoolingSpecies != fi->get_n_exo_component()) {
+    Abort("Invalid #ELECTRONNEUTRALCOOLING: nCoolingSpecies (" +
+          std::to_string(nEnCoolingSpecies) +
+          ") does not match #EXOSPHERE nComponent (" +
+          std::to_string(fi->get_n_exo_component()) + ").");
+  }
+
+  const Real unormSI = fi->get_unorm_si();
+  const Real kToCodeT = cBoltzmannSI / (cProtonMassSI * unormSI * unormSI);
+  hasActiveEnCoolingSpecies_ = false;
+  std::string spSummary = "[";
+  for (int iC = 0; iC < nEnCoolingSpecies; ++iC) {
+    if (iC > 0)
+      spSummary += ", ";
+    const auto tag =
+        static_cast<NeutralCoolingSpecies>(enCoolingSpeciesTag_[iC]);
+    if (tag == NeutralCoolingSpecies::CO2) {
+      spSummary += "CO2";
+    } else if (tag == NeutralCoolingSpecies::O) {
+      spSummary += "O";
+    } else if (tag == NeutralCoolingSpecies::H) {
+      spSummary += "H";
+    } else if (tag == NeutralCoolingSpecies::H2O) {
+      spSummary += "H2O";
+    } else {
+      spSummary += "none";
+    }
+    if (enCoolingSpeciesTag_[iC] != 0) {
+      const Real tK = fi->get_exo_T0(iC);
+      if (tK <= 0.0) {
+        Abort("Invalid #ELECTRONNEUTRALCOOLING: #EXOSPHERE T0 for component " +
+              std::to_string(iC) + " must be positive (got " +
+              std::to_string(tK) + " K).");
+      }
+      enCoolingTnK_[iC] = tK;
+      enCoolingTnCode_[iC] = tK * kToCodeT;
+      hasActiveEnCoolingSpecies_ = true;
+    } else {
+      enCoolingTnK_[iC] = 0.0;
+      enCoolingTnCode_[iC] = 0.0;
+    }
+  }
+  spSummary += "]";
+
+  // Drop any cached neutral densities from a prior #RUN session so edits to
+  // #EXOSPHERE or #ELECTRONNEUTRALCOOLING on an unchanged mesh take effect.
+  centerNeutralDens.clear();
+  centerNeutralDensGrids.clear();
+  centerNeutralDensDMs.clear();
+  centerNeutralDensFromSource_.clear();
+  centerNeutralDens.resize(n_lev_max());
+  centerNeutralDensGrids.resize(n_lev_max());
+  centerNeutralDensDMs.resize(n_lev_max());
+  centerNeutralDensFromSource_.assign(n_lev_max(), 0);
+
+  Print() << "  #ELECTRONNEUTRALCOOLING: factor = " << enCoolingFactor
+          << ", includeInelastic = " << (enCoolingIncludeInelastic ? "T" : "F")
+          << ", species = " << spSummary << "\n";
 }
 
 //==========================================================

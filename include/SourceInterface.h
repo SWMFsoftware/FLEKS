@@ -144,6 +144,21 @@ public:
     return 0.0;
   }
 
+  /// Ensure any cached dual-cell neutral averages match the current grid.
+  virtual void ensure_neutral_average() {}
+
+  /// True if dual-cell neutral averages are available on level iLev.
+  virtual bool has_neutral_density(int iLev) const {
+    amrex::ignore_unused(iLev);
+    return false;
+  }
+
+  /// Read-only access to dual-cell neutral averages on level iLev, or nullptr.
+  virtual const amrex::MultiFab* get_node_neutral_density(int iLev) const {
+    amrex::ignore_unused(iLev);
+    return nullptr;
+  }
+
   // ---- Loss term management ----
   // Requires species ordering: species 0 = electron, 1..nS-1 = ions.
 
