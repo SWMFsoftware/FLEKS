@@ -23,6 +23,12 @@ description = "Anisotropic electron pressure (CGL): whistler/mirror marginal-sta
 [cases.biermann_2d]
 description = "Evolved electron pressure: 2D Biermann-battery and anisotropic conduction test."
 
+[cases.body_cold]
+description = "Evolved electron pressure: absorbing inner body with cold #ELECTRONBODY and photochemical shell BC."
+
+[cases.body_neumann]
+description = "Evolved electron pressure: absorbing inner body with default Neumann Pe BC and u_e outflow."
+
 [cases.cgl_compression]
 description = "Anisotropic electron pressure (CGL): parallel compression without conduction"
 

@@ -31,6 +31,8 @@ Verification suite for the hybrid-PIC electron pressure models in FLEKS:
 | `pc` | `#ELECTRONHEATING T` (`rk4-pc`) | Predictor-corrector gives identical non-doubled Ohmic heating |
 | `collision` | `#ELECTRONCOLLISION` | Matches analytical Braginskii relaxation ODE to `< 5%` |
 | `biermann_2d` | 2D crossed `grad(ne) x grad(Te)` | Generates out-of-plane `Bz` via `-div(Pe)/rho_q` |
+| `body_neumann` | Absorbing `#BODY`, default Neumann `#ELECTRONBODY` | Bounded `Pe`, no rigid-piston spike, `Te == 0` inside body |
+| `body_cold` | Absorbing `#BODY`, `#ELECTRONBODY cold` + photochemical shell | `Te == bodyTeEV` inside `r < rPhotochem`, warm upstream, `Te == 0` inside body |
 | `amr` | 2-level refined mesh (`refRatio = 2`) | Coarse/fine adiabatic `Pe / rho^gamma` consistency |
 | `cgl_compression` | `#ELECTRONANISO cgl`, `Bx != 0`, `kappa0 = 0` | `PePar/PePerp` tracks `(rho/rho0)^2` and satisfies trace identity |
 | `aniso_firehose` | `#ELECTRONANISO cgl`, `Tperp/Tpar0 = 0.05` | Conserves `Pe` and clamps `(PePar - PePerp)/P_B` to `2.0` |

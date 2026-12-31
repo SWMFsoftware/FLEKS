@@ -709,11 +709,16 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
       }
     } else if (var.substr(0, 5) == "TePar" || var.substr(0, 6) == "TePerp") {
       const bool wantPar = (var.substr(0, 5) == "TePar");
-      if (useElectronPressureEq &&
-          iLev < static_cast<int>(centerPeState.size()) &&
-          !centerPeState[iLev].empty() &&
-          iLev < static_cast<int>(centerPeRho.size()) &&
-          !centerPeRho[iLev].empty()) {
+      if (use_body() && isValidMFI &&
+          iLev < static_cast<int>(cell_status().size()) &&
+          !cell_status(iLev).empty() &&
+          bit::is_body(ioCache.array(cell_status(iLev), mfi)(ijk))) {
+        value = 0.0;
+      } else if (useElectronPressureEq &&
+                 iLev < static_cast<int>(centerPeState.size()) &&
+                 !centerPeState[iLev].empty() &&
+                 iLev < static_cast<int>(centerPeRho.size()) &&
+                 !centerPeRho[iLev].empty()) {
         const auto peArr = ioCache.array(centerPeState[iLev], mfi);
         const Real pe = amrex::max(peArr(ijk, 0), peMin);
         const Real pComp =
@@ -755,11 +760,16 @@ Real Pic::get_var(std::string_view var, const int iLev, const IntVect ijk,
     } else if (var.substr(0, 2) == "Te") {
       // Electron temperature in code units; only meaningful when the electron
       // pressure equation or Le (2009) closure is active.
-      if (useElectronPressureEq &&
-          iLev < static_cast<int>(centerPeState.size()) &&
-          !centerPeState[iLev].empty() &&
-          iLev < static_cast<int>(centerPeRho.size()) &&
-          !centerPeRho[iLev].empty()) {
+      if (use_body() && isValidMFI &&
+          iLev < static_cast<int>(cell_status().size()) &&
+          !cell_status(iLev).empty() &&
+          bit::is_body(ioCache.array(cell_status(iLev), mfi)(ijk))) {
+        value = 0.0;
+      } else if (useElectronPressureEq &&
+                 iLev < static_cast<int>(centerPeState.size()) &&
+                 !centerPeState[iLev].empty() &&
+                 iLev < static_cast<int>(centerPeRho.size()) &&
+                 !centerPeRho[iLev].empty()) {
         const Real pe =
             amrex::max(ioCache.array(centerPeState[iLev], mfi)(ijk, 0), peMin);
         const Real ne =
@@ -1956,12 +1966,22 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
         // not belong to the Pe written next to it. Refreshing it inside the
         // solver instead was measured to perturb the next step's advection
         // stencil, so it is only ever read here.
+        const bool hasBody = use_body() &&
+                             iLev < static_cast<int>(cell_status().size()) &&
+                             !cell_status(iLev).empty();
         for (MFIter mfi(out[iLev]); mfi.isValid(); ++mfi) {
           const Box& box = mfi.validbox();
           const Array4<Real>& outArr = out[iLev][mfi].array();
           const Array4<Real const>& peArr = centerPeState[iLev][mfi].array();
           const Array4<Real const>& rhoArr = centerPeRho[iLev][mfi].array();
+          const Array4<int const> cStat =
+              hasBody ? cell_status(iLev)[mfi].const_array()
+                      : Array4<int const>();
           ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+            if (hasBody && bit::is_body(cStat(i, j, k))) {
+              outArr(i, j, k, iStart) = 0.0;
+              return;
+            }
             const Real ne = amrex::max(rhoArr(i, j, k), rhoMinOut);
             outArr(i, j, k, iStart) = amrex::max(peArr(i, j, k), peMinOut) / ne;
           });
@@ -1975,15 +1995,23 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
             const Array4<Real>& outArr = out[iLev][mfi].array();
             const Array4<Real const>& peArr = centerPeState[iLev][mfi].array();
             const Array4<Real const>& rhoArr = centerPeRho[iLev][mfi].array();
+            const Array4<int const> cStat =
+                hasBody ? cell_status(iLev)[mfi].const_array()
+                        : Array4<int const>();
             ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
               const Real pe = amrex::max(peArr(i, j, k, 0), peMinOut);
               const Real pPar = amrex::max(peArr(i, j, k, 1), peMinOut);
               const Real pPerp = amrex::max(0.5 * (3.0 * pe - pPar), peMinOut);
-              const Real ne = amrex::max(rhoArr(i, j, k), rhoMinOut);
               outArr(i, j, k, iStart) = pPar;
               outArr(i, j, k, iStart + 1) = pPerp;
-              outArr(i, j, k, iStart + 2) = pPar / ne;
-              outArr(i, j, k, iStart + 3) = pPerp / ne;
+              if (hasBody && bit::is_body(cStat(i, j, k))) {
+                outArr(i, j, k, iStart + 2) = 0.0;
+                outArr(i, j, k, iStart + 3) = 0.0;
+              } else {
+                const Real ne = amrex::max(rhoArr(i, j, k), rhoMinOut);
+                outArr(i, j, k, iStart + 2) = pPar / ne;
+                outArr(i, j, k, iStart + 3) = pPerp / ne;
+              }
             });
           }
           iStart += 4;

@@ -263,6 +263,15 @@ private:
   amrex::Real collisionCoefEi = 0.0; // code units
   // Resistive Ohmic heating (#ELECTRONHEATING)
   bool useOhmicHeating = true;
+  // Inner-body electron pressure BC (#ELECTRONBODY)
+  enum class ElectronBodyBC { Neumann, Cold };
+  ElectronBodyBC bodyPeBC_ = ElectronBodyBC::Neumann;
+  bool hasElectronBody_ = false;
+  amrex::Real bodyElectronTempEV = 0.0; // [eV]
+  amrex::Real bodyElectronTemp = 0.0;   // [code units]
+  bool bodyPeApplyPhotochem = false;
+  amrex::Real bodyPePhotochemRelaxSI = 0.0; // [s]; 0 = instant two-sided reset
+  amrex::Real bodyPePhotochemRelax = 0.0;   // [code units]
   // ---- Anisotropic / gyrotropic electron pressure (#ELECTRONANISO) ----
   std::string electronAnisoModel = "none"; // "none", "cgl", "le2009"
   bool useAnisoPe = false;                 // true for "cgl" (Pe, PePar)
@@ -1193,6 +1202,7 @@ public:
   void convert_electron_heat_conduction();
   void convert_electron_collision();
   void convert_electron_aniso();
+  void convert_electron_body();
   void convert_inflow_state();
   // Turn the SI input of #DIPOLE / #CRUSTALFIELD into code units and read the
   // spherical harmonic coefficients.
@@ -1523,6 +1533,10 @@ public:
   // Zero-gradient ghosts, used by the pressure field and scratch.
   void apply_pe_zero_gradient_bc(int iLev, amrex::MultiFab &mf);
   void apply_centerPe_BC(int iLev);
+  void extrapolate_body_ue(int iLev);
+  void apply_centerPe_body_bc(int iLev, amrex::MultiFab &mf);
+  void apply_photochem_electron_bc(int iLev, amrex::Real dt,
+                                   bool instantReset = false);
   // Fake-2D (single z cell) ghost clamp for a cell-centered field (all comps).
   void apply_fake2d_k_clamp(amrex::MultiFab &mf);
   // Charge-to-mass ratio q_s/m_s of species s in proton units (used to weight

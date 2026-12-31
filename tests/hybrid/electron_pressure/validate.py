@@ -685,6 +685,105 @@ def _check_le2009():
     return True, "Passed"
 
 
+def _check_body_bc(test_name):
+    """Verify inner-body Pe BC, absorbing u_e outflow, and Te body masking."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if not plots:
+        return False, "No plot files found"
+    cols = _load_columns(
+        plots[-1], ["X", "Y", "body", "bodysurf", "bodyint", "Pe", "Te", "Ex", "rhoS0"]
+    )
+    if not cols:
+        return False, f"Missing required columns in {os.path.basename(plots[-1])}"
+
+    xs = cols["X"]
+    ys = cols["Y"]
+    bodies = [1.0 if (s + i) > 0.5 else 0.0 for s, i in zip(cols["bodysurf"], cols["bodyint"])]
+    pes = cols["Pe"]
+    tes = cols["Te"]
+    exs = cols["Ex"]
+    rhos = cols["rhoS0"]
+
+    body_te = [t for b, t in zip(bodies, tes) if b > 0.5]
+    if not body_te:
+        return False, "Expected body interior cells (body > 0.5)"
+    max_body_te = max(abs(t) for t in body_te)
+    if max_body_te > 1e-12:
+        return False, f"Expected Te == 0 inside body, got max |Te| = {max_body_te:.3e}"
+
+    # Upstream reference (x < -2.4, outside body) and populated exterior
+    # cells (rho > 0.04, well above rhoMinOhm = 0.02; empty vacuum wake cells
+    # with rho ~ 0 are excluded because #HALLTERM F still evaluates J/rhoMinOhm
+    # inside electron_velocity_at_nodes()).
+    up_pe = [p for x, b, p in zip(xs, bodies, pes) if b < 0.5 and x < -2.4]
+    up_te = [t for x, b, t in zip(xs, bodies, tes) if b < 0.5 and x < -2.4]
+    ext_pe = [p for b, p, r in zip(bodies, pes, rhos) if b < 0.5 and r > 0.04]
+    ext_ex = [abs(e) for b, e, r in zip(bodies, exs, rhos) if b < 0.5 and r > 0.04]
+    if not up_pe or not up_te or not ext_pe:
+        return False, "Missing upstream or exterior cells"
+
+    pe_up_mean = sum(up_pe) / len(up_pe)
+    te_up_mean = sum(up_te) / len(up_te)
+    pe_ratio = max(ext_pe) / max(pe_up_mean, 1e-30)
+    max_ex = max(ext_ex)
+
+    if pe_ratio > 3.0:
+        return False, (
+            f"Unexpected body-wall Pe compression spike: max(Pe)/Pe_up = {pe_ratio:.3f} (> 3.0)"
+        )
+    if not math.isfinite(max_ex):
+        return False, "Non-finite Ex outside body"
+
+    if test_name == "electron_pressure_body_cold":
+        # bodyTeEV = 0.5 eV, uNormSI = 1e5 m/s -> T_code = e*0.5 / (m_p * uNorm^2)
+        e_charge = 1.602176634e-19
+        m_proton = 1.67262192369e-27
+        u_norm = 1.0e5
+        te_body_code = 0.5 * e_charge / (m_proton * u_norm * u_norm)
+        te_up_code = 20.0 * e_charge / (m_proton * u_norm * u_norm)
+
+        # Compare cell-center photochemical shell cells well above rhoMinOhm
+        # (in the near-vacuum wake, Te output divides Pe by rhoMinOhm = 0.02).
+        # Plot X, Y are cell LoEdge coordinates (dx = 0.2).
+        shell_te = [
+            t
+            for x, y, b, t, r in zip(xs, ys, bodies, tes, rhos)
+            if b < 0.5 and r > 0.04 and math.hypot(x + 0.1, y + 0.1) < 1.5
+        ]
+        if not shell_te:
+            return False, "No well-populated exterior cells found inside photochemical shell (r < 1.5)"
+        shell_err = max(abs(t - te_body_code) / te_body_code for t in shell_te)
+        logger.info(
+            "%s: pe_ratio=%.3f, max|Ex|=%.3e, te_shell_err=%.3e, te_up=%.4f (exp %.4f)",
+            test_name,
+            pe_ratio,
+            max_ex,
+            shell_err,
+            te_up_mean,
+            te_up_code,
+        )
+        if shell_err > 0.05:
+            return False, (
+                f"Photochemical shell Te mismatch: max rel err = {shell_err:.3e} (> 0.05)"
+            )
+        if te_up_mean < 0.8 * te_up_code:
+            return False, (
+                f"Upstream electrons unexpectedly cooled: mean Te = {te_up_mean:.4f} "
+                f"(< 0.8 * {te_up_code:.4f})"
+            )
+    else:
+        logger.info(
+            "%s: pe_ratio=%.3f, max|Ex|=%.3e, max_body_te=%.3e, te_up=%.4f",
+            test_name,
+            pe_ratio,
+            max_ex,
+            max_body_te,
+            te_up_mean,
+        )
+
+    return True, "Passed"
+
+
 def validate_log(pic_diags=None, test_name=None):
     """Stability / conservation checks shared with the other hybrid tests."""
     return validate_hybrid(pic_diags=pic_diags, test_name=test_name)
@@ -692,6 +791,8 @@ def validate_log(pic_diags=None, test_name=None):
 
 def validate_plot(test_name):
     """Verify evolved electron pressure physics for each variant."""
+    if test_name in ("electron_pressure_body_neumann", "electron_pressure_body_cold"):
+        return _check_body_bc(test_name)
     if test_name == "electron_pressure_conduction_rkl2":
         return _check_conduction_rkl2()
     if test_name in ("electron_pressure_ohmic", "electron_pressure_pc"):

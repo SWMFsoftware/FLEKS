@@ -1,0 +1,170 @@
+#DESCRIPTION
+Evolved electron pressure: cold ionospheric body & photochemical shell BC.
+Same setup as body_neumann, plus #BODYBOUNDARY photochemical (rPhotochem = 1.6)
+and #ELECTRONBODY cold (bodyTeEV = 0.5 eV vs upstream 20.0 eV, two-sided
+instant reset inside r < rPhotochem). Verifies cold thermalization inside the
+photochemical shell, warm upstream electrons outside, and Te = 0 inside #BODY.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-3.2                    xMin
+ 3.2                    xMax
+-3.2                    yMin
+ 3.2                    yMax
+-0.05                   zMin
+ 0.05                   zMax
+
+#NCELL
+32                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#FIELDBOXBOUNDARY
+inflow                  fieldBoxBoundaryLo
+outflow                 fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+
+#PARTICLEBOXBOUNDARY
+inflow                  particleBoxBoundaryLo
+outflow                 particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+
+#INFLOW
+5.0                     rho [/cc]
+200.0                   ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+100000.0                T [K]
+
+#FIELDSOLVER
+hybrid
+
+#HALLTERM
+F                       useHallTerm
+
+#FIELDINTEGRATOR
+rk4                     fieldIntegrator
+
+#FIELDSUBCYCLE
+8                       nSubcycle
+
+#MINIMUMDENSITY
+0.02                    rhoMinOhm
+
+#RESISTIVITY
+0.0                     etaResistivity
+
+#HYBRIDUPWIND
+T                       useHybridUpwind
+mc                      upwindLimiter
+0.0                     upwindCoefWhistler
+-1.0                    upwindFixedSpeed
+0.1                     upwindSensorFloor
+
+#ELECTRONTEMPERATURE
+20.0                    electronTemperature  [eV]
+1.6666666666666667      electronGamma
+5.0                     electronDensity0  [amu/cc]
+
+#ELECTRONPRESSURE
+T                       useElectronPressureEq
+0.0                     heatCondKappa0SI
+20.0                    coulombLog
+T                       fieldAlignedConduction
+1.0                     fieldAlignedFraction
+1.0e-15                 fieldAlignedBMinSI
+0.0                     heatFluxLimiter
+1.0e-8                  peMin
+T                       ambipolarInStages
+
+#ELECTRONBODY
+cold                    bodyPeBC
+0.5                     bodyTeEV
+T                       applyInPhotochemShell
+0.0                     photochemRelaxTimeSI
+
+#SMOOTHMOMENTS
+T                       doSmoothMoments
+1                       nSmoothMoments
+0.5                     coefSmoothMoments
+
+#PLASMA
+1                       nSpecies
+1.0                     mass
+1.0                     charge
+
+#UNIFORMSTATE
+5.0                     rho [/cc]
+200.0                   ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+100000.0                T [K]
+0.0                     bx [T]
+3.0e-9                  by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+-6.0e-4                 ez [V/m]
+
+#BODY
+sphere                  type
+1.0                     radius [code units]
+0.0                     center [code units] x
+0.0                     center [code units] y
+0.0                     center [code units] z
+
+#BODYBOUNDARY
+absorb                  particleBoundary
+linetied                fieldBoundary
+photochemical           typePhotochem
+1.6e5                   rPhotochem [m]
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI   [m]
+1.0e5                   uNormSI   [m/s]
+
+#MONITOR
+10                      dnReport
+
+#SAVELOG
+5                       dnSavePic
+5                       dnSavePT
+
+#PARTICLES
+8                       npcelx
+8                       npcely
+1                       npcelz
+
+#SAVEPLOT
+1                       nPlot
+z=0 var ascii pic       plotString
+-1                      dn
+0.4                     dt
+1                       dx
+body bodysurf bodyint Pe Te Ex Ey Ez rhoS0   plotVar
+
+#STOP
+-1                      MaxIter
+0.4                     TimeMax
