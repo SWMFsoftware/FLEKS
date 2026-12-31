@@ -26,8 +26,14 @@ description = "Evolved electron pressure: 2D Biermann-battery and anisotropic co
 [cases.body_cold]
 description = "Evolved electron pressure: absorbing inner body with cold #ELECTRONBODY and photochemical shell BC."
 
+[cases.body_emission]
+description = "Evolved electron pressure: #IONOSPHEREEMISSION electron pressure source coupling."
+
 [cases.body_neumann]
 description = "Evolved electron pressure: absorbing inner body with default Neumann Pe BC and u_e outflow."
+
+[cases.body_reservoir]
+description = "Evolved electron pressure: #BODYRESERVOIR electron pressure source coupling."
 
 [cases.cgl_compression]
 description = "Anisotropic electron pressure (CGL): parallel compression without conduction"
@@ -52,3 +58,11 @@ description = "Evolved electron pressure: resistive Ohmic heating test."
 
 [cases.pc]
 description = "Evolved electron pressure: Predictor-Corrector (ssprk3-pc) Ohmic heating test."
+
+[cases.recomb_sink]
+description = "Evolved electron pressure: dissociative recombination sink keeps Te constant."
+requires = ["exo"]
+
+[cases.source_dilution]
+description = "Evolved electron pressure: photoionization Pe source dilution matches analytic Te(t)."
+requires = ["exo"]

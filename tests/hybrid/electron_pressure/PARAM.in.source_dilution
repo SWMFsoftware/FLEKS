@@ -1,0 +1,145 @@
+#DESCRIPTION
+Evolved electron pressure: photoionization source dilution test.
+Uniform periodic plasma (n0 = 2.0 /cc O+, Te0 = 10.0 eV, kappa0 = 0) with
+constant photoionization S = n_n * nu0 = 2.0 cm^-3 s^-1 at T_new = 2.0 eV.
+Analytic solution at t = 2.0 s:
+  n(t)  = n0 + S*t = 6.0 /cc
+  Pe(t) = n0*Te0 + S*t*Te_new = 28.0 eV/cc
+  Te(t) = (n0*Te0 + S*t*Te_new) / (n0 + S*t) = 4.6667 eV
+(versus 3.3333 eV without Pe source coupling).
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+100.0                   xMin  [code units: 1 = lNormSI = 100 km]
+106.4                   xMax
+-0.05                   yMin
+ 0.05                   yMax
+-0.05                   zMin
+ 0.05                   zMax
+
+#NCELL
+32                      nCellX
+1                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+8                       maxBlockSizeX
+1                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+1.0e5                   lNormSI   [m]
+1.0e5                   uNormSI   [m/s]
+
+#PLANETRADIUS
+1.0                     radius [m]  far below the domain radius
+
+#FIELDSOLVER
+hybrid
+
+#HALLTERM
+F                       useHallTerm
+
+#FIELDINTEGRATOR
+rk4                     fieldIntegrator
+
+#FIELDSUBCYCLE
+1                       nSubcycle
+
+#RESISTIVITY
+0.0                     etaResistivity
+
+#ELECTRONTEMPERATURE
+10.0                    electronTemperature [eV]
+1.6666666666666667      electronGamma
+2.0                     electronDensity0 [/cc]
+
+#ELECTRONPRESSURE
+T                       useElectronPressureEq
+0.0                     heatCondKappa0SI
+20.0                    coulombLog
+T                       fieldAlignedConduction
+1.0                     fieldAlignedFraction
+1.0e-15                 fieldAlignedBMinSI
+0.0                     heatFluxLimiter
+1.0e-8                  peMin
+T                       ambipolarInStages
+
+#PLASMA
+2                       nSpecies
+0.0625                  mass        Species 0: fluid electron slot
+-1.0                    charge
+16.0                    mass        Species 1: O+
+1.0                     charge
+
+#UNIFORMSTATE
+2.0                     rho [/cc]   Species 0: electrons
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+1000.0                  T [K]
+2.0                     rho [/cc]   Species 1: O+
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+1000.0                  T [K]
+5.0e-9                  bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#EXOSPHERE
+Power-Law               typeProfile
+1                       nComponent
+2.0e12                  n0 [m^-3]   uniform (k0 = 0): 2.0e6 /cc
+1.0e5                   H0 [m]
+23209.04                T0 [K]      = 2.0 eV
+0.0                     k0
+
+#PHOTOIONIZATION
+1.0e-6                  nuPhoto0 [s^-1]  -> S = 2.0 /cc /s
+
+#SOURCE
+T                       useSource
+
+#TIMESTEPPING
+T                       useFixedDt
+0.05                    dt [s]
+
+#PARTICLES
+20                      npcelx
+1                       npcely
+1                       npcelz
+
+#SOURCEPARTICLES
+2                       npcelx
+1                       npcely
+1                       npcelz
+
+#MONITOR
+20                      dnReport
+
+#SAVELOG
+10                      dnSavePic
+10                      dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var ascii pic       plotString
+-1                      dn
+2.0                     dt
+1                       dx
+Pe Te rhoS1             plotVar
+
+#STOP
+-1                      MaxIter
+2.0                     TimeMax [s]

@@ -554,7 +554,12 @@ transverse gradients) with RKL2 super-time-stepping by default (see
 H_ei, the collisional energy returned to the electron fluid by the ions, is
 controlled by #ELECTRONCOLLISION (zero unless enabled). Resistive Ohmic
 heating (gamma_e - 1) * eta * |J|\^2 is enabled by default when #RESISTIVITY is
-non-zero and can be toggled with #ELECTRONHEATING.
+non-zero and can be toggled with #ELECTRONHEATING. Electron pressure sources
+from #PHOTOIONIZATION, #ELECTRONIMPACT, #CHEMISTRY, #IONOSPHEREEMISSION, and
+#BODYRESERVOIR, as well as the exponential electron recombination sink from
+#RECOMBINATION and #CHEMISTRY, are coupled automatically into the evolved Pe
+(and PePar when #ELECTRONANISO cgl is active) to keep the fluid electron
+temperature consistent with kinetic particle creation and loss.
 
 ambipolarInStages T (default) adds the ambipolar field -grad(Pe)/(e n_e) to the
 Ohm's law at every Runge-Kutta stage of the magnetic update. This is required

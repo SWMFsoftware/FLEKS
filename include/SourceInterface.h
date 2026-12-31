@@ -65,6 +65,15 @@ protected:
   // Loss frequency [code units of 1/time] of every species at the nodes.
   amrex::Vector<amrex::MultiFab> nodeLossFluid;
 
+  // Electron pressure source [code units of P / time] at the nodes,
+  // populated by UserSource::set_source() for evolved-Pe hybrid coupling
+  // regardless of whether the electron species has its own nodeFluid slot.
+  amrex::Vector<amrex::MultiFab> nodeElectronPeSrc;
+
+  // Per-ion recombination loss fraction over the step dt at the nodes
+  // (nu_recomb * stiff(nu_loss * dt) * dt, in [0, 1]).
+  amrex::Vector<amrex::MultiFab> nodeRecombFrac;
+
   // Time step [s] the next set_source() is applied over. The stiff
   // reactions use it to keep the products consistent with the loss.
   amrex::Real dtSI = 0.0;
@@ -141,6 +150,8 @@ public:
   void post_regrid() override {
     FluidInterface::post_regrid(); // distributes nodeFluid
     distribute_loss_arrays();
+    distribute_electron_pe_src_arrays();
+    distribute_recomb_frac_arrays();
   }
 
   void distribute_loss_arrays() {
@@ -203,6 +214,9 @@ public:
   }
 
   amrex::MultiFab& get_node_loss_fluid(int iLev) { return nodeLossFluid[iLev]; }
+  const amrex::MultiFab& get_node_loss_fluid(int iLev) const {
+    return nodeLossFluid[iLev];
+  }
 
   bool use_loss_source() const {
     return useRecombination || useChemistry || useChargeExchange;
@@ -212,6 +226,107 @@ public:
   bool has_loss_array(int iLev) const {
     return use_loss_source() && iLev < static_cast<int>(nodeLossFluid.size()) &&
            !nodeLossFluid[iLev].empty();
+  }
+
+  // ---- Electron pressure source management (for evolved Pe) ----
+
+  bool use_electron_pe_source() const {
+    return usePhotoIonization || useElectronImpact || useChemistry;
+  }
+
+  void distribute_electron_pe_src_arrays() {
+    if (!use_electron_pe_source())
+      return;
+    if (nodeElectronPeSrc.empty())
+      nodeElectronPeSrc.resize(n_lev_max());
+    const bool doCopy = true;
+    for (int iLev = 0; iLev < n_lev(); iLev++) {
+      distribute_FabArray(nodeElectronPeSrc[iLev], grid.node_box_array(iLev),
+                          DistributionMap(iLev), 1, grid.get_n_ghost(), doCopy);
+    }
+  }
+
+  void set_node_electron_pe_src_to_zero() {
+    if (!use_electron_pe_source())
+      return;
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      if (!nodeElectronPeSrc[iLev].empty())
+        nodeElectronPeSrc[iLev].setVal(0.0);
+    }
+  }
+
+  void fill_electron_pe_src_boundary() {
+    if (!use_electron_pe_source())
+      return;
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      if (!nodeElectronPeSrc[iLev].empty())
+        nodeElectronPeSrc[iLev].FillBoundary(Geom(iLev).periodicity());
+    }
+  }
+
+  amrex::MultiFab& get_node_electron_pe_src(int iLev) {
+    return nodeElectronPeSrc[iLev];
+  }
+  const amrex::MultiFab& get_node_electron_pe_src(int iLev) const {
+    return nodeElectronPeSrc[iLev];
+  }
+
+  /// Check whether nodeElectronPeSrc is allocated and non-empty at iLev.
+  bool has_electron_pe_src(int iLev) const {
+    return use_electron_pe_source() &&
+           iLev < static_cast<int>(nodeElectronPeSrc.size()) &&
+           !nodeElectronPeSrc[iLev].empty();
+  }
+
+  // ---- Per-ion recombination fraction management (for evolved Pe) ----
+
+  bool use_recombination_loss() const {
+    return useRecombination || useChemistry;
+  }
+
+  void distribute_recomb_frac_arrays() {
+    if (!use_recombination_loss())
+      return;
+    if (nodeRecombFrac.empty())
+      nodeRecombFrac.resize(n_lev_max());
+    if (nS == 0)
+      return;
+    const bool doCopy = true;
+    for (int iLev = 0; iLev < n_lev(); iLev++) {
+      distribute_FabArray(nodeRecombFrac[iLev], grid.node_box_array(iLev),
+                          DistributionMap(iLev), nS, grid.get_n_ghost(),
+                          doCopy);
+    }
+  }
+
+  void set_node_recomb_frac_to_zero() {
+    if (!use_recombination_loss())
+      return;
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      if (!nodeRecombFrac[iLev].empty())
+        nodeRecombFrac[iLev].setVal(0.0);
+    }
+  }
+
+  void fill_recomb_frac_boundary() {
+    if (!use_recombination_loss())
+      return;
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      if (!nodeRecombFrac[iLev].empty())
+        nodeRecombFrac[iLev].FillBoundary(Geom(iLev).periodicity());
+    }
+  }
+
+  bool has_recomb_frac(int iLev) const {
+    return use_recombination_loss() &&
+           iLev < static_cast<int>(nodeRecombFrac.size()) &&
+           !nodeRecombFrac[iLev].empty();
+  }
+
+  amrex::Real get_recomb_frac(const amrex::MFIter& mfi,
+                              const amrex::RealVect& xyz, const int iSp,
+                              const int iLev = 0) const {
+    return get_value_at_loc(nodeRecombFrac[iLev], mfi, Geom(iLev), xyz, iSp);
   }
 };
 

@@ -511,6 +511,10 @@ private:
                                                     // centers
   amrex::Vector<amrex::MultiFab> centerPeStateStar; // Predictor-corrector
                                                     // backup
+  amrex::Vector<amrex::MultiFab> centerResDeltaPe;  // #BODYRESERVOIR dPe
+                                                    // increment (scratch)
+  amrex::Vector<amrex::MultiFab> centerRecombStats; // 2-comp pre-loss ion Q
+                                                    // & recombined Q (scratch)
   amrex::Vector<amrex::MultiFab> centerPeTensor;    // 6-comp symmetric Pe
                                                     // tensor
   amrex::Vector<amrex::MultiFab> centerPeRho;       // n_e; read pointwise only
@@ -1521,6 +1525,8 @@ public:
   void electron_velocity_at_nodes(int iLev);
   // TVD/MUSCL advection of Pe plus the compression (pdV) term.
   void advect_electron_pressure(int iLev, amrex::Real dt);
+  // Couple ionization/emission/reservoir sources and recombination sink to Pe.
+  void apply_electron_pressure_sources(int iLev, amrex::Real dt);
   // Spitzer electron heat conduction; a no-op when heatCondKappa0 is 0.
   void apply_electron_heat_conduction(int iLev, amrex::Real dt);
   // Seed Pe from the algebraic polytropic closure using the current density.

@@ -2525,6 +2525,10 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
   // Operator-split advance of the electron pressure on one level:
   //   dPe/dt + div(u_e Pe) + (gamma_e-1) Pe div(u_e)
   //       = (gamma_e-1) [ eta |J|^2 + div(kappa_hat . grad(Te)) + H_ei ]
+  //         + S_Pe - L_rec Pe
+  // where S_Pe couples #PHOTOIONIZATION, #ELECTRONIMPACT, #CHEMISTRY,
+  // #IONOSPHEREEMISSION, and #BODYRESERVOIR, and L_rec couples
+  // #RECOMBINATION / #CHEMISTRY electron loss.
   //--------------------------------------------------------------------
 
   electron_velocity_at_nodes(iLev);
@@ -2534,6 +2538,7 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
   average_node_to_center(nodePeRho[iLev], centerPeRho[iLev]);
   advect_electron_pressure(iLev, dt);
   add_ohmic_heating(iLev, dt);
+  apply_electron_pressure_sources(iLev, dt);
 
   compute_electron_density(iLev, nodePeRho[iLev], centerPeRho[iLev], false);
   compute_electron_temperature(iLev);
@@ -2547,6 +2552,159 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
   apply_photochem_electron_bc(iLev, dt, false);
 
   apply_centerPe_BC(iLev);
+}
+
+//==========================================================
+// Apply particle-fluid electron pressure sources and recombination sink:
+//   1) Recombination decay matching Particles::apply_loss() (nodal
+//      exp(-nu_e * dt) averaged to cell centers).
+//   2) Pressure increments applied after decay, matching
+//      Pic::finish_particle_push() ordering:
+//      - #PHOTOIONIZATION / #ELECTRONIMPACT / #CHEMISTRY (nodeElectronPeSrc)
+//      - #IONOSPHEREEMISSION (shell weights * rate * dt * Z * Te_emit)
+//      - #BODYRESERVOIR (centerResDeltaPe recorded during injection)
+void Pic::apply_electron_pressure_sources(int iLev, Real dt) {
+  if (!useElectronPressureEq || centerPeState[iLev].empty() || dt <= 0.0)
+    return;
+
+  const bool hasPeSrc = (!kineticSource && source != nullptr &&
+                         source->has_electron_pe_src(iLev));
+  const bool hasLoss = (source != nullptr && source->has_loss_array(iLev) &&
+                        iElectron_ >= 0 && iElectron_ < source->get_nS() &&
+                        source->get_node_loss_fluid(iLev).nComp() > iElectron_);
+  const bool hasRecombStats =
+      (source != nullptr && source->use_recombination_loss() &&
+       iLev < static_cast<int>(centerRecombStats.size()) &&
+       !centerRecombStats[iLev].empty() &&
+       centerRecombStats[iLev].boxArray() == centerPeState[iLev].boxArray() &&
+       centerRecombStats[iLev].DistributionMap() ==
+           centerPeState[iLev].DistributionMap());
+
+  Real emitPeCoef = 0.0;
+  const bool hasEmitWeight =
+      (ionoEmission.use &&
+       iLev < static_cast<int>(ionoEmission.shell.weight.size()) &&
+       !ionoEmission.shell.weight[iLev].empty() &&
+       ionoEmission.shell.weight[iLev].boxArray() ==
+           centerPeState[iLev].boxArray() &&
+       ionoEmission.shell.weight[iLev].DistributionMap() ==
+           centerPeState[iLev].DistributionMap());
+  if (hasEmitWeight) {
+    const Real dtSI = dt * fi->get_No2SiT();
+    const Real l3 = std::pow(fi->get_No2SiL(), 3);
+    const Real volSI = get_cell_volume(iLev) * l3;
+    const Real nFactor = cProtonMassSI * fi->get_Si2NoRho();
+    const Real unormSI = fi->get_unorm_si();
+    const Real kToCodeT = cBoltzmannSI / (cProtonMassSI * unormSI * unormSI);
+    const bool hasElecTemp =
+        (iElectron_ >= 0 &&
+         iElectron_ < static_cast<int>(ionoEmission.tempSI.size()));
+    for (int s : kineticSpecies_) {
+      if (parts[s]->get_charge() > 0.0 && ionoEmission.rateSI[s] > 0.0) {
+        const Real zIon = fi->get_QoQi(s);
+        const Real tSI = hasElecTemp ? ionoEmission.tempSI[iElectron_]
+                                     : ionoEmission.tempSI[s];
+        emitPeCoef += (ionoEmission.rateSI[s] * dtSI / volSI * nFactor) * zIon *
+                      (tSI * kToCodeT);
+      }
+    }
+  }
+  const bool hasEmit = (hasEmitWeight && emitPeCoef > 0.0);
+
+  const bool hasRes =
+      (bodyReservoir.use && iLev < static_cast<int>(centerResDeltaPe.size()) &&
+       !centerResDeltaPe[iLev].empty() &&
+       centerResDeltaPe[iLev].boxArray() == centerPeState[iLev].boxArray() &&
+       centerResDeltaPe[iLev].DistributionMap() ==
+           centerPeState[iLev].DistributionMap());
+
+  if (!hasPeSrc && !hasLoss && !hasRecombStats && !hasEmit && !hasRes)
+    return;
+
+  BL_PROFILE("Pic::apply_electron_pressure_sources");
+
+  const bool hasBody = use_body() && !cell_status(iLev).empty();
+  const int nComps = nPeComps_;
+  const int iElecComp = iElectron_;
+  const Real peMinLocal = peMin;
+  // Use both z planes for all 3D builds (including 1-cell-z) to match
+  // get_decay_at_loc(), add_particles_source(), and average_node_to_center().
+  const int kMax = (nDim > 2) ? 1 : 0;
+  const Real invCorners = (kMax > 0) ? Real(0.125) : Real(0.25);
+  constexpr Real maxLossNuDt = 50.0;
+
+  for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
+    const Box& vBox = mfi.validbox();
+    const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
+    const Array4<int const> cStat =
+        hasBody ? cell_status(iLev)[mfi].const_array() : Array4<int const>();
+    const Array4<Real const> arrPeSrc =
+        hasPeSrc ? source->get_node_electron_pe_src(iLev)[mfi].const_array()
+                 : Array4<Real const>();
+    const Array4<Real const> arrLoss =
+        hasLoss ? source->get_node_loss_fluid(iLev)[mfi].const_array()
+                : Array4<Real const>();
+    const Array4<Real const> arrRecomb =
+        hasRecombStats ? centerRecombStats[iLev][mfi].const_array()
+                       : Array4<Real const>();
+    const Array4<Real const> arrEmitW =
+        hasEmit ? ionoEmission.shell.weight[iLev][mfi].const_array()
+                : Array4<Real const>();
+    const Array4<Real const> arrResPe =
+        hasRes ? centerResDeltaPe[iLev][mfi].const_array()
+               : Array4<Real const>();
+
+    parallel_for_omp(vBox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (hasBody && bit::is_body(cStat(i, j, k)))
+        return;
+
+      Real decay = Real(1.0);
+      if (hasRecombStats && arrRecomb(i, j, k, 0) > Real(0.0)) {
+        const Real frac =
+            amrex::min(amrex::max(arrRecomb(i, j, k, 1) / arrRecomb(i, j, k, 0),
+                                  Real(0.0)),
+                       Real(1.0));
+        decay = Real(1.0) - frac;
+      } else if (hasLoss) {
+        Real sumDecay = Real(0.0);
+        for (int dk = 0; dk <= kMax; ++dk) {
+          for (int dj = 0; dj <= 1; ++dj) {
+            for (int di = 0; di <= 1; ++di) {
+              const Real nu = amrex::max(
+                  arrLoss(i + di, j + dj, k + dk, iElecComp), Real(0.0));
+              sumDecay += std::exp(-amrex::min(nu * dt, maxLossNuDt));
+            }
+          }
+        }
+        decay = sumDecay * invCorners;
+      }
+
+      Real dPeSrc = Real(0.0);
+      if (hasPeSrc) {
+        Real sumSrc = Real(0.0);
+        for (int dk = 0; dk <= kMax; ++dk) {
+          for (int dj = 0; dj <= 1; ++dj) {
+            for (int di = 0; di <= 1; ++di) {
+              sumSrc += amrex::max(arrPeSrc(i + di, j + dj, k + dk), Real(0.0));
+            }
+          }
+        }
+        dPeSrc += dt * sumSrc * invCorners;
+      }
+      if (hasEmit) {
+        dPeSrc += emitPeCoef * amrex::max(arrEmitW(i, j, k), Real(0.0));
+      }
+      if (hasRes) {
+        dPeSrc += amrex::max(arrResPe(i, j, k), Real(0.0));
+      }
+
+      for (int c = 0; c < nComps; ++c) {
+        arrPe(i, j, k, c) =
+            amrex::max(arrPe(i, j, k, c) * decay + dPeSrc, peMinLocal);
+      }
+    });
+  }
 }
 
 //==========================================================
