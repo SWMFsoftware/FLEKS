@@ -727,7 +727,7 @@ template <int nP> void MomentFluid::transport_species(int s) {
 
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
       // CUDA cannot capture a variable first inside "if constexpr".
-      amrex::ignore_unused(gyro, relax);
+      amrex::ignore_unused(gyro, relax, iT);
       const Real r = rs(i, j, k);
       PassCell<nP> cell;
       const auto &u0 = cell.u0, &u = cell.u;
@@ -1017,7 +1017,7 @@ void MomentFluid::candidate_velocity(int s, const MultiFab& nodeE) {
         hasExtra ? extraFab.const_array() : Array4<Real const>();
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
       // CUDA cannot capture a variable first inside "if constexpr".
-      amrex::ignore_unused(nd, pMid);
+      amrex::ignore_unused(nd, pMid, inv);
       // Divergence of the fluxes of mass, momentum and energy, and the work of
       // E on the mass flux.
       Real divM = ad(i, j, k, 3), push[3], heat = 0.0, work = 0.0;
