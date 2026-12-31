@@ -6,6 +6,7 @@ under periodic boundary conditions. Two variants are provided:
 - **Full PIC** (`PARAM.in`): Kinetic ions and kinetic electrons ($m_i/m_e = 25$) with the electromagnetic field solver (`#SOLVEEM T`).
 - **Hybrid PIC** (`PARAM.in.hybrid`): Kinetic ions and massless fluid electrons with the generalized Ohm's law solver (`#HYBRIDPIC T`).
 - **Hybrid PIC + `#LOADBALANCE`** (`PARAM.in.hybrid_loadbalance`): Same hybrid setup with periodic `#LOADBALANCE` (`dn = 5`), verifying `nodeHybridMomentsPrev`/`mMach` migration, ghost-safe outer-to-inner redistribution, fine-edge EMF sync, and agreement with `reference/hybrid.ref`.
+- **Hybrid PIC ghost-drift guard** (`PARAM.in.hybrid_ghost_drift`): Non-periodic 3D 2-level AMR oblique shock crossing transverse refinement seams (`y = ±1`, `z = ±1`, `x = 8`), exercising tangential full-weighting EMF sync, normal-`E` midpoint snapping, and divergence-free outer-ghost relaxation while guarding `dGhost / |B|`.
 
 ## Physics & Numerical Setup
 
@@ -31,8 +32,8 @@ under periodic boundary conditions. Two variants are provided:
 The test validates:
 1. **Energy conservation**: Total energy drift is bounded ($< 5\%$) and magnetic
    energy remains stable without whistler/Hall instability.
-2. **Divergence preservation**: In the hybrid run, coarse-fine interface and interior $\nabla \cdot \mathbf{B}$
-   remain at machine round-off ($< 10^{-10}$, typically $\sim 10^{-15}$).
+2. **Divergence preservation & ghost drift**: In the hybrid runs, coarse-fine interface and interior $\nabla \cdot \mathbf{B}$
+   remain at machine round-off ($< 10^{-10}$, typically $\sim 10^{-15}$), and `dGhost / |B|` stays finite and bounded (`< 0.10` on `hybrid_ghost_drift`, `< 0.25` on the other hybrid decks).
 3. **Spatial structure**: PostIDL .out frames detect both coarse and fine grid levels
    and confirm the propagation of the wave.
 

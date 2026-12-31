@@ -10,3 +10,6 @@ description = "3D AMR traveling wave propagation across a central 3D AMR box wit
 
 [cases.hybrid_loadbalance]
 description = "3D AMR traveling wave propagation across a central 3D AMR box with hybrid PIC and periodic #LOADBALANCE"
+
+[cases.hybrid_ghost_drift]
+description = "3D 2-level AMR oblique shock test guarding true-3D div(B) and bounded dGhost/|B| across refinement seams"

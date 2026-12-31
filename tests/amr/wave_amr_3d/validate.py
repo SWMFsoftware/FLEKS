@@ -41,11 +41,14 @@ BOX_Y_HALF = 1.0
 BOX_Z_HALF = 0.5
 NHEADER = 5
 MAX_DIVB_TOL = 1e-10
+MAX_DGHOST_RATIO = 0.25
+MAX_DGHOST_RATIO_SHOCK = 0.10
 
 _DIVB_LINE_RE = re.compile(r"divB-AMR\s+n=(\d+)\s+(.*)")
 _LEVEL_BUCKET_RE = re.compile(
     r"L(\d+)\s+if(?:/cv)?/in=([0-9.eE+-]+)/(?:([0-9.eE+-]+)/)?([0-9.eE+-]+)/dom=([0-9.eE+-]+)"
 )
+_DGHOST_RE = re.compile(r"dGhost=([0-9.eE+-]+)\s*\|B\|=([0-9.eE+-]+)")
 
 
 def _load_frame(path):
@@ -82,7 +85,8 @@ def validate_log(pic_diags=None, test_name=None):
 
     e0 = pic_diags[0].get("Etot", 0.0)
     eb0 = pic_diags[0].get("Eb", 0.0)
-    max_drift = 0.05  # 5% max energy drift
+    is_open_inflow = bool(test_name and "ghost_drift" in test_name)
+    max_drift = 0.05  # 5% max energy drift for closed periodic decks
 
     for r in pic_diags:
         cyc = r["cycle"]
@@ -97,21 +101,26 @@ def validate_log(pic_diags=None, test_name=None):
         if etot <= 0.0 or ep <= 0.0:
             return False, f"Non-positive energy at cycle {cyc}"
 
-        drift = abs(etot - e0) / e0
-        if drift > max_drift:
-            return False, f"Energy drift too large at cycle {cyc}: {drift * 100:.2f}% (limit {max_drift * 100:.1f}%)"
+        if not is_open_inflow:
+            drift = abs(etot - e0) / e0
+            if drift > max_drift:
+                return False, f"Energy drift too large at cycle {cyc}: {drift * 100:.2f}% (limit {max_drift * 100:.1f}%)"
 
         if eb0 > 0 and eb > eb0 * 3.0:
             return False, f"Magnetic energy blew up at cycle {cyc}: Eb={eb:.3e} vs Eb0={eb0:.3e}"
 
     final_drift = abs(pic_diags[-1].get("Etot", 0.0) - e0) / e0
+    if is_open_inflow:
+        logger.debug("  All %d cycles completed (open inflow): initial Etot=%.5g, final Etot=%.5g",
+                     len(pic_diags), e0, pic_diags[-1].get("Etot", 0.0))
+        return True, "Passed: finite positive energies and bounded Eb"
     logger.debug("  All %d cycles completed: initial Etot=%.5g, final Etot=%.5g (drift=%.2f%%)",
                  len(pic_diags), e0, pic_diags[-1].get("Etot", 0.0), final_drift * 100)
     return True, f"Passed: Etot drift {final_drift * 100:.2f}%"
 
 
-def validate_divb(run_dir=None):
-    """Assert on max |div(B)| parsed from fleks_stdout.log."""
+def validate_divb(run_dir=None, test_name=None):
+    """Assert on max |div(B)| and bounded dGhost/|B| parsed from fleks_stdout.log."""
     rd = run_dir or RUN_DIR
     candidates = [
         os.path.join(rd, "fleks_stdout.log"),
@@ -136,6 +145,12 @@ def validate_divb(run_dir=None):
         return True, "No divB-AMR lines found (Full PIC)"
 
     max_divb_seen = 0.0
+    max_dghost_ratio = 0.0
+    dghost_tol = (
+        MAX_DGHOST_RATIO_SHOCK
+        if (test_name and "ghost_drift" in test_name)
+        else MAX_DGHOST_RATIO
+    )
     for ln in lines:
         m = _DIVB_LINE_RE.search(ln)
         if not m:
@@ -156,9 +171,32 @@ def validate_divb(run_dir=None):
                 if val > MAX_DIVB_TOL:
                     return False, f"div(B) exceeded {MAX_DIVB_TOL} at cycle {cycle} L{lev} {bname}={val:.2e}"
 
-    logger.debug("  %d divB-AMR lines verified: max |div(B)| = %.2e (< %.1e)",
-                 len(lines), max_divb_seen, MAX_DIVB_TOL)
-    return True, f"div(B) verified: max={max_divb_seen:.2e}"
+        gm = _DGHOST_RE.search(rest)
+        if gm:
+            dghost = float(gm.group(1))
+            bscale = float(gm.group(2))
+            if not (math.isfinite(dghost) and math.isfinite(bscale)):
+                return False, f"Non-finite dGhost/|B| at cycle {cycle}"
+            if bscale > 0.0:
+                ratio = dghost / bscale
+                max_dghost_ratio = max(max_dghost_ratio, ratio)
+                if ratio > dghost_tol:
+                    return (
+                        False,
+                        f"dGhost/|B| exceeded {dghost_tol:.3f} at cycle {cycle}: "
+                        f"{dghost:.3e}/{bscale:.3e}={ratio:.3f}",
+                    )
+
+    logger.debug(
+        "  %d divB-AMR lines verified: max |div(B)| = %.2e (< %.1e), "
+        "max dGhost/|B| = %.3f (< %.3f)",
+        len(lines),
+        max_divb_seen,
+        MAX_DIVB_TOL,
+        max_dghost_ratio,
+        dghost_tol,
+    )
+    return True, f"div(B) verified: max={max_divb_seen:.2e}, max dGhost/|B|={max_dghost_ratio:.3f}"
 
 
 def validate_plot(run_dir=None):
@@ -245,7 +283,7 @@ def validate(run_dir=None, test_name=None, pic_diags=None, **kwargs):
         if not ok:
             return False, msg
 
-    ok, msg = validate_divb(run_dir)
+    ok, msg = validate_divb(run_dir, test_name=test_name)
     if not ok:
         return False, msg
 

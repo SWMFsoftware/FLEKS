@@ -205,6 +205,8 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
   }
 
   // Clear persistent AMR scratch buffers so they are rebuilt on the new grids.
+  ghostRelaxCache_.clear();
+  emfSyncCache_.clear();
   sumToCenterJc.clear();
   sumToCenterJf.clear();
   amrJhc.clear();

@@ -4569,58 +4569,447 @@ void Pic::apply_centerB_BC(int iLev, amrex::MultiFab& mfB, Real timeOverride,
 // barely damped (the grid-mode hyper-resistivity was set by the finest dx). On
 // a 2-level GEM deck (base dx = 0.1 d_i) that mode grew along the interface
 // from the first cycle and blew the run up within an ion gyroperiod.
+namespace {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool is_phys_domain_bny_node(
+    int x, int y, int z, int st, const GpuArray<int, 3>& isPer,
+    const GpuArray<int, 3>& domNodeLo,
+    const GpuArray<int, 3>& domNodeHi) noexcept {
+  if (!bit::is_domain_boundary(st))
+    return false;
+  const int p[3] = { x, y, z };
+  for (int d = 0; d < nDim; ++d) {
+    if (isPer[d] && (p[d] < domNodeLo[d] || p[d] > domNodeHi[d]))
+      return false;
+  }
+  return true;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE bool is_cf_edge_node(
+    int x, int y, int z, int activeDim, const Box& fStBox, const Box& fEmfBox,
+    const Array4<const int>& fSt, const GpuArray<int, 3>& isPer,
+    const GpuArray<int, 3>& domNodeLo,
+    const GpuArray<int, 3>& domNodeHi) noexcept {
+  const IntVect iv(AMREX_D_DECL(x, y, z));
+  if (!fStBox.contains(iv) || !fEmfBox.contains(iv))
+    return false;
+  const int st = fSt(x, y, z);
+  if (bit::is_lev_boundary(st))
+    return false;
+  const int dkLo = (activeDim > 2) ? -1 : 0;
+  const int dkHi = (activeDim > 2) ? 1 : 0;
+  for (int dk = dkLo; dk <= dkHi; ++dk)
+    for (int dj = -1; dj <= 1; ++dj)
+      for (int di = -1; di <= 1; ++di) {
+        const IntVect qv(AMREX_D_DECL(x + di, y + dj, z + dk));
+        if (fStBox.contains(qv)) {
+          const int qst = fSt(x + di, y + dj, z + dk);
+          if (bit::is_lev_boundary(qst) &&
+              !is_phys_domain_bny_node(x + di, y + dj, z + dk, qst, isPer,
+                                       domNodeLo, domNodeHi))
+            return true;
+        }
+      }
+  return false;
+}
+} // namespace
+
+void Pic::build_emf_sync_cache(int iLev, int fineNGrow) {
+  BL_PROFILE("Pic::build_emf_sync_cache");
+  if (static_cast<int>(emfSyncCache_.size()) < n_lev_max()) {
+    emfSyncCache_.resize(n_lev_max());
+  }
+  EmfSyncCache& cache = emfSyncCache_[iLev];
+  if (cache.built && cache.fineNGrow >= fineNGrow)
+    return;
+
+  const IntVect ratio = refRatio(iLev - 1);
+  const bool bzFree = is_bz_div_free();
+  const int activeDim = bzFree ? 2 : nDim;
+  const bool hasBody = use_body();
+  const BoxArray baFineNode = node_box_array(iLev);
+  const BoxArray baCrseNode = node_box_array(iLev - 1);
+  const BoxArray baCrseOfFine = coarsen_box_array(baFineNode, ratio);
+  const DistributionMapping& dmFine = DistributionMap(iLev);
+  const DistributionMapping& dmCrse = DistributionMap(iLev - 1);
+  const int cGrowDst = amrex::max(2, (fineNGrow + 1) / 2 + 1);
+
+  cache.crseOfFine.define(baCrseOfFine, dmFine, nDim3, 0);
+  cache.fromFine.define(baCrseNode, dmCrse, nDim3, 0);
+  cache.crseForGhost.define(baCrseOfFine, dmFine, nDim3, cGrowDst);
+  cache.syncStencil.define(baCrseOfFine, dmFine, 1, 0);
+  cache.crseIfaceMask.define(baCrseNode, dmCrse, 1, 0);
+  cache.ghostSnapDir.define(baFineNode, dmFine, 3, fineNGrow);
+
+  cache.crseOfFine.setVal(0.0);
+  cache.fromFine.setVal(0.0);
+  cache.crseForGhost.setVal(0.0);
+  cache.syncStencil.setVal(0);
+  cache.crseIfaceMask.setVal(0);
+  cache.ghostSnapDir.setVal(0);
+
+  const Box domNode =
+      amrex::convert(Geom(iLev).Domain(), IntVect::TheNodeVector());
+  GpuArray<int, 3> domNodeLo = { 0, 0, 0 };
+  GpuArray<int, 3> domNodeHi = { 0, 0, 0 };
+  GpuArray<int, 3> isPer = { 0, 0, 0 };
+  for (int d = 0; d < nDim; ++d) {
+    domNodeLo[d] = domNode.smallEnd(d);
+    domNodeHi[d] = domNode.bigEnd(d);
+    isPer[d] = Geom(iLev).isPeriodic(d) ? 1 : 0;
+  }
+
+  // 1. Precompute full-weighting stencil bitmasks for fine -> coarse sync.
+  //    Bits 0..26 encode valid non-body CF-edge neighbors at
+  //    (oz+1)*9 + (oy+1)*3 + (ox+1); bits 27..29 encode tang[0..2].
+  //    Zero means copy the center node directly.
+  for (MFIter mfi(cache.syncStencil, stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
+    const Box& cbox = mfi.validbox();
+    const Box fStBox = node_status(iLev)[mfi].box();
+    const Box fEmfBox = amrex::grow(baFineNode[mfi], fineNGrow);
+    const auto& mArr = cache.syncStencil[mfi].array();
+    const auto& fSt = node_status(iLev)[mfi].const_array();
+    parallel_for_omp(cbox, [=] AMREX_GPU_DEVICE(int I, int J, int K) noexcept {
+      const int fi = I * ratio[0];
+      const int fj = J * ratio[1];
+      const int fk = AMREX_D_PICK(K, K, K * ratio[2]);
+      if (!is_cf_edge_node(fi, fj, fk, activeDim, fStBox, fEmfBox, fSt, isPer,
+                           domNodeLo, domNodeHi) ||
+          (hasBody && bit::is_body(fSt(fi, fj, fk)))) {
+        mArr(I, J, K) = 0;
+        return;
+      }
+      bool tang[3] = { false, false, false };
+      for (int d = 0; d < activeDim; ++d) {
+        int pM[3] = { fi, fj, fk };
+        int pP[3] = { fi, fj, fk };
+        pM[d] -= 1;
+        pP[d] += 1;
+        if (is_cf_edge_node(pM[0], pM[1], pM[2], activeDim, fStBox, fEmfBox,
+                            fSt, isPer, domNodeLo, domNodeHi) &&
+            is_cf_edge_node(pP[0], pP[1], pP[2], activeDim, fStBox, fEmfBox,
+                            fSt, isPer, domNodeLo, domNodeHi) &&
+            !(hasBody && (bit::is_body(fSt(pM[0], pM[1], pM[2])) ||
+                          bit::is_body(fSt(pP[0], pP[1], pP[2]))))) {
+          tang[d] = true;
+        }
+      }
+      if (!tang[0] && !tang[1] && !tang[2]) {
+        mArr(I, J, K) = 0;
+        return;
+      }
+      const int oxLo = tang[0] ? -1 : 0, oxHi = tang[0] ? 1 : 0;
+      const int oyLo = tang[1] ? -1 : 0, oyHi = tang[1] ? 1 : 0;
+      const int ozLo = (activeDim > 2 && tang[2]) ? -1 : 0;
+      const int ozHi = (activeDim > 2 && tang[2]) ? 1 : 0;
+      int mask = 0;
+      for (int d = 0; d < 3; ++d) {
+        if (tang[d])
+          mask |= (1 << (27 + d));
+      }
+      for (int oz = ozLo; oz <= ozHi; ++oz) {
+        for (int oy = oyLo; oy <= oyHi; ++oy) {
+          for (int ox = oxLo; ox <= oxHi; ++ox) {
+            const int nx = fi + ox;
+            const int ny = fj + oy;
+            const int nz = fk + oz;
+            if ((ox == 0 && oy == 0 && oz == 0) ||
+                (is_cf_edge_node(nx, ny, nz, activeDim, fStBox, fEmfBox, fSt,
+                                 isPer, domNodeLo, domNodeHi) &&
+                 !(hasBody && bit::is_body(fSt(nx, ny, nz))))) {
+              const int bitIdx = (oz + 1) * 9 + (oy + 1) * 3 + (ox + 1);
+              mask |= (1 << bitIdx);
+            }
+          }
+        }
+      }
+      mArr(I, J, K) = mask;
+    });
+  }
+
+  // 2. Precompute coarse interface node mask (touches covered + uncovered).
+  for (MFIter mfi(cache.crseIfaceMask, stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
+    const Box& box = mfi.validbox();
+    const auto& cmArr = cache.crseIfaceMask[mfi].array();
+    const auto& cell = cell_status(iLev - 1)[mfi].const_array();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      bool hasCovered = false, hasUncovered = false;
+      const int kmin = nDim > 2 ? k - 1 : k;
+      for (int kk = kmin; kk <= k; ++kk)
+        for (int jj = j - 1; jj <= j; ++jj)
+          for (int ii = i - 1; ii <= i; ++ii) {
+            const int st = cell(ii, jj, kk);
+            if (bit::is_refined(st))
+              hasCovered = true;
+            else if (!bit::is_domain_boundary(st))
+              hasUncovered = true;
+          }
+      cmArr(i, j, k) = (hasCovered && hasUncovered) ? 1 : 0;
+    });
+  }
+
+  // 3. Precompute normal-snapping directions on layer-1 fine ghost nodes.
+  for (MFIter mfi(cache.ghostSnapDir, stream_ordered_mfi()); mfi.isValid();
+       ++mfi) {
+    const Box gbox = amrex::grow(mfi.validbox(),
+                                 IntVect(AMREX_D_DECL(1, 1, bzFree ? 0 : 1)));
+    const Box stBox = node_status(iLev)[mfi].box();
+    const auto& sdArr = cache.ghostSnapDir[mfi].array();
+    const auto& stArr = node_status(iLev)[mfi].const_array();
+    parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      const int st = stArr(i, j, k);
+      if (!bit::is_lev_boundary(st))
+        return;
+      const int idx[3] = { i, j, k };
+      if (bit::is_domain_boundary(st)) {
+        bool outsidePer = false;
+        for (int d = 0; d < nDim; ++d) {
+          if (isPer[d] && (idx[d] < domNodeLo[d] || idx[d] > domNodeHi[d]))
+            outsidePer = true;
+        }
+        if (!outsidePer)
+          return;
+      }
+      int rem[3] = { 0, 0, 0 };
+      for (int d = 0; d < activeDim; ++d) {
+        const int c0d = (idx[d] >= 0) ? (idx[d] / 2) : ((idx[d] - 1) / 2);
+        rem[d] = idx[d] - 2 * c0d;
+      }
+      for (int c = 0; c < activeDim; ++c) {
+        if (rem[c] != 1)
+          continue;
+        bool hasInLo = false;
+        bool hasInHi = false;
+        const int t1 = (c == 0) ? 1 : 0;
+        const int t2 = (c == 2) ? 1 : 2;
+        const int o2Lo = (activeDim > 2 || t2 != 2) ? -1 : 0;
+        const int o2Hi = (activeDim > 2 || t2 != 2) ? 1 : 0;
+        for (int o1 = -1; o1 <= 1; ++o1) {
+          for (int o2 = o2Lo; o2 <= o2Hi; ++o2) {
+            int pLo[3] = { i, j, k };
+            int pHi[3] = { i, j, k };
+            pLo[c] -= 1;
+            pHi[c] += 1;
+            pLo[t1] += o1;
+            pHi[t1] += o1;
+            pLo[t2] += o2;
+            pHi[t2] += o2;
+            const IntVect ivLo(AMREX_D_DECL(pLo[0], pLo[1], pLo[2]));
+            const IntVect ivHi(AMREX_D_DECL(pHi[0], pHi[1], pHi[2]));
+            if (stBox.contains(ivLo) &&
+                !bit::is_lev_boundary(stArr(pLo[0], pLo[1], pLo[2])))
+              hasInLo = true;
+            if (stBox.contains(ivHi) &&
+                !bit::is_lev_boundary(stArr(pHi[0], pHi[1], pHi[2])))
+              hasInHi = true;
+          }
+        }
+        if (hasInLo && !hasInHi)
+          sdArr(i, j, k, c) = 1;
+        else if (hasInHi && !hasInLo)
+          sdArr(i, j, k, c) = -1;
+      }
+    });
+  }
+
+  cache.fineNGrow = fineNGrow;
+  cache.cGrowDst = cGrowDst;
+  cache.built = true;
+}
+
 void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
   BL_PROFILE("Pic::sync_emf_at_interface");
+  const bool bzFree = is_bz_div_free();
+  const int activeDim = bzFree ? 2 : nDim;
   for (int iLev = finestLevel(); iLev >= 1; --iLev) {
     // A node shared by two fine boxes can hold two values (each box computes
     // E from its own copy of the evolved ghost cells); take the owner's, so
     // that every coarse box receives the same one.
     nodeEmf[iLev].OverrideSync(Geom(iLev).periodicity());
+    nodeEmf[iLev].FillBoundary(Geom(iLev).periodicity());
     MultiFab& crse = nodeEmf[iLev - 1];
     // Restrict onto the coarsened fine layout, then copy with the coarse
     // periodicity: when the fine level touches a periodic face on one side
     // only, the coarse node on the opposite face is the same interface node
     // and must get the fine value too.
-    MultiFab crseOfFine(
-        coarsen_box_array(nodeEmf[iLev].boxArray(), refRatio(iLev - 1)),
-        nodeEmf[iLev].DistributionMap(), nDim3, 0);
-    average_down_nodal(nodeEmf[iLev], crseOfFine, refRatio(iLev - 1), 0, true);
-    MultiFab fromFine(crse.boxArray(), crse.DistributionMap(), nDim3, 0);
-    fromFine.setVal(0.0);
-    fromFine.ParallelCopy(crseOfFine, 0, 0, nDim3, IntVect(0), IntVect(0),
-                          Geom(iLev - 1).periodicity());
-    for (MFIter mfi(crse, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
-      const Box& box = mfi.validbox();
-      const auto& e = crse[mfi].array();
-      const auto& ef = fromFine[mfi].const_array();
-      const auto& cell = cell_status(iLev - 1)[mfi].const_array();
-      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-        // An interface node touches a covered cell and an uncovered cell
-        // inside the domain.
-        bool hasCovered = false, hasUncovered = false;
-        const int kmin = nDim > 2 ? k - 1 : k;
-        for (int kk = kmin; kk <= k; ++kk)
-          for (int jj = j - 1; jj <= j; ++jj)
-            for (int ii = i - 1; ii <= i; ++ii) {
-              const int st = cell(ii, jj, kk);
-              if (bit::is_refined(st))
-                hasCovered = true;
-              else if (!bit::is_domain_boundary(st))
-                hasUncovered = true;
+    const IntVect ratio = refRatio(iLev - 1);
+    bool ratioAllTwo = true;
+    for (int d = 0; d < activeDim; ++d) {
+      if (ratio[d] != 2)
+        ratioAllTwo = false;
+    }
+    if (useHybridPIC && ratioAllTwo) {
+      build_emf_sync_cache(iLev, nodeEmf[iLev].nGrow());
+      EmfSyncCache& cache = emfSyncCache_[iLev];
+      // Tangential (1/4, 1/2, 1/4) full-weighting along the fine interface
+      // plane prevents fine grid-scale (2*dx_fine) checkerboard modes in E
+      // from aliasing onto coarse interface nodes.
+      for (MFIter mfi(cache.crseOfFine, stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
+        const Box& cbox = mfi.validbox();
+        const auto& cArr = cache.crseOfFine[mfi].array();
+        const auto& fArr = nodeEmf[iLev][mfi].const_array();
+        const auto& mArr = cache.syncStencil[mfi].const_array();
+        parallel_for_omp(cbox, [=] AMREX_GPU_DEVICE(int I, int J,
+                                                    int K) noexcept {
+          const int fi = I * 2;
+          const int fj = J * 2;
+          const int fk = (activeDim > 2) ? (K * 2) : K;
+          const int mask = mArr(I, J, K);
+          if (mask == 0) {
+            for (int v = 0; v < nDim3; ++v)
+              cArr(I, J, K, v) = fArr(fi, fj, fk, v);
+            return;
+          }
+          const bool tang0 = (mask & (1 << 27)) != 0;
+          const bool tang1 = (mask & (1 << 28)) != 0;
+          const bool tang2 = (mask & (1 << 29)) != 0;
+          const int oxLo = tang0 ? -1 : 0, oxHi = tang0 ? 1 : 0;
+          const int oyLo = tang1 ? -1 : 0, oyHi = tang1 ? 1 : 0;
+          const int ozLo = (activeDim > 2 && tang2) ? -1 : 0;
+          const int ozHi = (activeDim > 2 && tang2) ? 1 : 0;
+          Real sum[nDim3] = { 0.0, 0.0, 0.0 };
+          Real wSum = 0.0;
+          for (int oz = ozLo; oz <= ozHi; ++oz) {
+            const Real wz = (ozLo == ozHi) ? 1.0 : ((oz == 0) ? 0.5 : 0.25);
+            for (int oy = oyLo; oy <= oyHi; ++oy) {
+              const Real wy = (oyLo == oyHi) ? 1.0 : ((oy == 0) ? 0.5 : 0.25);
+              for (int ox = oxLo; ox <= oxHi; ++ox) {
+                const int bitIdx = (oz + 1) * 9 + (oy + 1) * 3 + (ox + 1);
+                if ((mask & (1 << bitIdx)) == 0)
+                  continue;
+                const Real wx = (oxLo == oxHi) ? 1.0 : ((ox == 0) ? 0.5 : 0.25);
+                const Real w = wx * wy * wz;
+                wSum += w;
+                for (int v = 0; v < nDim3; ++v)
+                  sum[v] += w * fArr(fi + ox, fj + oy, fk + oz, v);
+              }
             }
-        if (hasCovered && hasUncovered)
-          for (int iVar = 0; iVar < nDim3; ++iVar)
-            e(i, j, k, iVar) = ef(i, j, k, iVar);
-      });
+          }
+          const Real invW = (wSum > 0.0) ? (1.0 / wSum) : 1.0;
+          for (int v = 0; v < nDim3; ++v)
+            cArr(I, J, K, v) = sum[v] * invW;
+        });
+      }
+      cache.fromFine.setVal(0.0);
+      cache.fromFine.ParallelCopy(cache.crseOfFine, 0, 0, nDim3, IntVect(0),
+                                  IntVect(0), Geom(iLev - 1).periodicity());
+      for (MFIter mfi(crse, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+        const Box& box = mfi.validbox();
+        const auto& e = crse[mfi].array();
+        const auto& ef = cache.fromFine[mfi].const_array();
+        const auto& cmArr = cache.crseIfaceMask[mfi].const_array();
+        parallel_for_omp(box,
+                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           if (cmArr(i, j, k))
+                             for (int iVar = 0; iVar < nDim3; ++iVar)
+                               e(i, j, k, iVar) = ef(i, j, k, iVar);
+                         });
+      }
+    } else {
+      MultiFab crseOfFine(coarsen_box_array(nodeEmf[iLev].boxArray(), ratio),
+                          nodeEmf[iLev].DistributionMap(), nDim3, 0);
+      average_down_nodal(nodeEmf[iLev], crseOfFine, ratio, 0, true);
+      MultiFab fromFine(crse.boxArray(), crse.DistributionMap(), nDim3, 0);
+      fromFine.setVal(0.0);
+      fromFine.ParallelCopy(crseOfFine, 0, 0, nDim3, IntVect(0), IntVect(0),
+                            Geom(iLev - 1).periodicity());
+      for (MFIter mfi(crse, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+        const Box& box = mfi.validbox();
+        const auto& e = crse[mfi].array();
+        const auto& ef = fromFine[mfi].const_array();
+        const auto& cell = cell_status(iLev - 1)[mfi].const_array();
+        parallel_for_omp(box,
+                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           // An interface node touches a covered cell and an
+                           // uncovered cell inside the domain.
+                           bool hasCovered = false, hasUncovered = false;
+                           const int kmin = nDim > 2 ? k - 1 : k;
+                           for (int kk = kmin; kk <= k; ++kk)
+                             for (int jj = j - 1; jj <= j; ++jj)
+                               for (int ii = i - 1; ii <= i; ++ii) {
+                                 const int st = cell(ii, jj, kk);
+                                 if (bit::is_refined(st))
+                                   hasCovered = true;
+                                 else if (!bit::is_domain_boundary(st))
+                                   hasUncovered = true;
+                               }
+                           if (hasCovered && hasUncovered)
+                             for (int iVar = 0; iVar < nDim3; ++iVar)
+                               e(i, j, k, iVar) = ef(i, j, k, iVar);
+                         });
+      }
     }
     crse.OverrideSync(Geom(iLev - 1).periodicity());
     crse.FillBoundary(Geom(iLev - 1).periodicity());
   }
 
   for (int iLev = 1; iLev <= finestLevel(); ++iLev) {
-    fill_fine_lev_edge_from_coarse(
-        nodeEmf[iLev - 1], nodeEmf[iLev], 0, nDim3, refRatio(iLev - 1),
-        Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+    const IntVect ratio = refRatio(iLev - 1);
+    bool ratioAllTwo = true;
+    for (int d = 0; d < activeDim; ++d) {
+      if (ratio[d] != 2)
+        ratioAllTwo = false;
+    }
+    if (useHybridPIC && ratioAllTwo) {
+      build_emf_sync_cache(iLev, nodeEmf[iLev].nGrow());
+      EmfSyncCache& cache = emfSyncCache_[iLev];
+      const auto cPeriod = Geom(iLev - 1).periodicity();
+      const int cGrowSrc =
+          amrex::min(nodeEmf[iLev - 1].nGrow(), cache.cGrowDst);
+      cache.crseForGhost.setVal(0.0);
+      cache.crseForGhost.ParallelCopy(nodeEmf[iLev - 1], 0, 0, nDim3,
+                                      IntVect(cGrowSrc),
+                                      IntVect(cache.cGrowDst), cPeriod);
+      for (MFIter mfi(nodeEmf[iLev], stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
+        const Box fbox = mfi.fabbox();
+        const Box cBox = cache.crseForGhost[mfi].box();
+        const auto& eArr = nodeEmf[iLev][mfi].array();
+        const auto& cArr = cache.crseForGhost[mfi].const_array();
+        const auto& stArr = node_status(iLev)[mfi].const_array();
+        parallel_for_omp(fbox, [=] AMREX_GPU_DEVICE(int i, int j,
+                                                    int k) noexcept {
+          if (!bit::is_lev_edge(stArr(i, j, k)))
+            return;
+          const int idx[3] = { i, j, k };
+          int c0[3] = { 0, 0, 0 };
+          int rem[3] = { 0, 0, 0 };
+          for (int d = 0; d < nDim; ++d) {
+            if (d < activeDim) {
+              c0[d] = (idx[d] >= 0) ? (idx[d] / 2) : ((idx[d] - 1) / 2);
+              rem[d] = idx[d] - 2 * c0[d];
+            } else {
+              c0[d] = idx[d];
+              rem[d] = 0;
+            }
+          }
+          const int ozMax = (nDim > 2 && rem[2] == 1) ? 1 : 0;
+          const int oyMax = (rem[1] == 1) ? 1 : 0;
+          const int oxMax = (rem[0] == 1) ? 1 : 0;
+          const Real wNorm =
+              1.0 / static_cast<Real>((1 + oxMax) * (1 + oyMax) * (1 + ozMax));
+          Real sum[nDim3] = { 0.0, 0.0, 0.0 };
+          for (int oz = 0; oz <= ozMax; ++oz)
+            for (int oy = 0; oy <= oyMax; ++oy)
+              for (int ox = 0; ox <= oxMax; ++ox) {
+                const IntVect civ(
+                    AMREX_D_DECL(c0[0] + ox, c0[1] + oy, c0[2] + oz));
+                if (cBox.contains(civ)) {
+                  for (int comp = 0; comp < nDim3; ++comp)
+                    sum[comp] += cArr(c0[0] + ox, c0[1] + oy, c0[2] + oz, comp);
+                }
+              }
+          for (int comp = 0; comp < nDim3; ++comp)
+            eArr(i, j, k, comp) = sum[comp] * wNorm;
+        });
+      }
+    } else {
+      fill_fine_lev_edge_from_coarse(nodeEmf[iLev - 1], nodeEmf[iLev], 0, nDim3,
+                                     ratio, Geom(iLev - 1), Geom(iLev),
+                                     node_status(iLev), node_bilinear_interp);
+    }
     nodeEmf[iLev].OverrideSync(Geom(iLev).periodicity());
     nodeEmf[iLev].FillBoundary(Geom(iLev).periodicity());
     apply_field_bc(node_status(iLev), nodeEmf[iLev], 0, nDim3, &Pic::get_node_E,
@@ -4636,20 +5025,449 @@ void Pic::sync_emf_at_interface(Vector<MultiFab>& nodeEmf, Real timeOverride) {
 // Together with the interface nodes (already set from the coarse E), linear
 // interpolation along the coarse edges makes the ghost face fluxes sum to the
 // coarse face fluxes.
+//
+// In Hybrid PIC, the component of E normal to a coarse-fine interface is
+// averaged (not differenced) along the normal direction in curl_node_to_center.
+// Plain linear interpolation places that average at y0 + dy_c/4 while the
+// normal derivative of the tangential E sits at y0 + dy_c/2, leaving a steady
+// curl error -(dy_c/4) d^2(E_n)/(dn dt) for any curl-free 3D field. Snapping
+// E_n on the layer-1 ghost midpoint plane to the outer coarse plane centers
+// both terms at y0 + dy_c/2 so the 4 fine ghost cells match the coarse curl
+// identically while keeping div(B) = 0 to machine precision.
 void Pic::fill_ghost_emf_from_coarse(Vector<MultiFab>& nodeEmf,
-                                     Real timeOverride) {
+                                     Real timeOverride, bool applyBC) {
   BL_PROFILE("Pic::fill_ghost_emf_from_coarse");
+  const bool bzFree = is_bz_div_free();
+  const int activeDim = bzFree ? 2 : nDim;
   for (int iLev = 1; iLev <= finestLevel(); ++iLev) {
-    fill_fine_lev_bny_from_coarse(
-        nodeEmf[iLev - 1], nodeEmf[iLev], 0, nDim3, refRatio(iLev - 1),
-        Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
+    const IntVect ratio = refRatio(iLev - 1);
+    bool ratioAllTwo = true;
+    for (int d = 0; d < activeDim; ++d) {
+      if (ratio[d] != 2)
+        ratioAllTwo = false;
+    }
+    if (useHybridPIC && ratioAllTwo) {
+      build_emf_sync_cache(iLev, nodeEmf[iLev].nGrow());
+      EmfSyncCache& cache = emfSyncCache_[iLev];
+      const auto cPeriod = Geom(iLev - 1).periodicity();
+      const int cGrowSrc =
+          amrex::min(nodeEmf[iLev - 1].nGrow(), cache.cGrowDst);
+      cache.crseForGhost.setVal(0.0);
+      cache.crseForGhost.ParallelCopy(nodeEmf[iLev - 1], 0, 0, nDim3,
+                                      IntVect(cGrowSrc),
+                                      IntVect(cache.cGrowDst), cPeriod);
+      for (MFIter mfi(nodeEmf[iLev], stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
+        const Box fbox = mfi.fabbox();
+        const Box cBox = cache.crseForGhost[mfi].box();
+        const auto& eArr = nodeEmf[iLev][mfi].array();
+        const auto& cArr = cache.crseForGhost[mfi].const_array();
+        const auto& stArr = node_status(iLev)[mfi].const_array();
+        const auto& sdArr = cache.ghostSnapDir[mfi].const_array();
+        parallel_for_omp(fbox, [=] AMREX_GPU_DEVICE(int i, int j,
+                                                    int k) noexcept {
+          if (!bit::is_lev_boundary(stArr(i, j, k)))
+            return;
+          const int idx[3] = { i, j, k };
+          int c0[3] = { 0, 0, 0 };
+          int rem[3] = { 0, 0, 0 };
+          for (int d = 0; d < nDim; ++d) {
+            if (d < activeDim) {
+              c0[d] = (idx[d] >= 0) ? (idx[d] / 2) : ((idx[d] - 1) / 2);
+              rem[d] = idx[d] - 2 * c0[d];
+            } else {
+              c0[d] = idx[d];
+              rem[d] = 0;
+            }
+          }
+          const int ozMax = (nDim > 2 && rem[2] == 1) ? 1 : 0;
+          const int oyMax = (rem[1] == 1) ? 1 : 0;
+          const int oxMax = (rem[0] == 1) ? 1 : 0;
+          const Real wBase =
+              1.0 / static_cast<Real>((1 + oxMax) * (1 + oyMax) * (1 + ozMax));
+          const int sd[3] = { sdArr(i, j, k, 0), sdArr(i, j, k, 1),
+                              sdArr(i, j, k, 2) };
+          for (int comp = 0; comp < nDim3; ++comp) {
+            const int snap = (comp < activeDim) ? sd[comp] : 0;
+            if (snap == 0) {
+              Real val = 0.0;
+              for (int oz = 0; oz <= ozMax; ++oz)
+                for (int oy = 0; oy <= oyMax; ++oy)
+                  for (int ox = 0; ox <= oxMax; ++ox) {
+                    const IntVect civ(
+                        AMREX_D_DECL(c0[0] + ox, c0[1] + oy, c0[2] + oz));
+                    if (cBox.contains(civ))
+                      val += cArr(c0[0] + ox, c0[1] + oy, c0[2] + oz, comp);
+                  }
+              eArr(i, j, k, comp) = val * wBase;
+            } else {
+              Real w[3][2];
+              for (int d = 0; d < nDim; ++d) {
+                if (rem[d] == 0) {
+                  w[d][0] = 1.0;
+                  w[d][1] = 0.0;
+                } else if (d == comp) {
+                  w[d][0] = (snap > 0) ? 0.0 : 1.0;
+                  w[d][1] = (snap > 0) ? 1.0 : 0.0;
+                } else {
+                  w[d][0] = 0.5;
+                  w[d][1] = 0.5;
+                }
+              }
+              Real val = 0.0;
+              for (int oz = 0; oz <= ozMax; ++oz) {
+                const Real wz = (nDim > 2) ? w[2][oz] : 1.0;
+                if (wz == 0.0)
+                  continue;
+                for (int oy = 0; oy <= oyMax; ++oy) {
+                  const Real wy = w[1][oy];
+                  if (wy == 0.0)
+                    continue;
+                  for (int ox = 0; ox <= oxMax; ++ox) {
+                    const Real wx = w[0][ox];
+                    if (wx == 0.0)
+                      continue;
+                    const IntVect civ(
+                        AMREX_D_DECL(c0[0] + ox, c0[1] + oy, c0[2] + oz));
+                    if (cBox.contains(civ)) {
+                      val += wx * wy * wz *
+                             cArr(c0[0] + ox, c0[1] + oy, c0[2] + oz, comp);
+                    }
+                  }
+                }
+              }
+              eArr(i, j, k, comp) = val;
+            }
+          }
+        });
+      }
+    } else {
+      fill_fine_lev_bny_from_coarse(nodeEmf[iLev - 1], nodeEmf[iLev], 0, nDim3,
+                                    ratio, Geom(iLev - 1), Geom(iLev),
+                                    node_status(iLev), node_bilinear_interp);
+    }
     nodeEmf[iLev].FillBoundary(Geom(iLev).periodicity());
-    apply_field_bc(node_status(iLev), nodeEmf[iLev], 0, nDim3, &Pic::get_node_E,
-                   iLev, false, 0.0, timeOverride);
-    if (use_body()) {
-      apply_body_E_bc(nodeEmf[iLev], iLev);
+    if (applyBC) {
+      apply_field_bc(node_status(iLev), nodeEmf[iLev], 0, nDim3,
+                     &Pic::get_node_E, iLev, false, 0.0, timeOverride);
+      if (use_body()) {
+        apply_body_E_bc(nodeEmf[iLev], iLev);
+      }
     }
   }
+}
+
+//==========================================================
+// Relax the evolved layer-1 fine ghost B on iLev toward the coarse-level
+// interpolation using divergence-free corrections only:
+//   centerB[iLev] += curl_node_to_center(A_ghost),
+// where A_ghost is supported strictly on outer fine ghost nodes
+// (is_lev_boundary && !is_domain_boundary && !is_body). This is the exact
+// mathematical dual of relax_covered_B_to_fine: all valid fine cells remain
+// strictly untouched and fine-level div(B) is preserved to machine precision.
+void Pic::relax_ghost_B_to_coarse(int iLev, Real relaxWeight, int maxIter) {
+  if (iLev <= 0 || relaxWeight <= 0.0 || maxIter <= 0)
+    return;
+  BL_PROFILE("Pic::relax_ghost_B_to_coarse");
+
+  const bool bzFree = is_bz_div_free();
+  const bool useZ = !bzFree;
+  const int nRelax = bzFree ? 2 : nDim3;
+  const int kOff = useZ ? 1 : 0;
+  const IntVect growVec(AMREX_D_DECL(1, 1, kOff));
+  const auto period = Geom(iLev).periodicity();
+  const BoxArray& baFine = centerB[iLev].boxArray();
+  const bool hasBody = use_body();
+
+  if (static_cast<int>(ghostRelaxCache_.size()) < n_lev_max()) {
+    ghostRelaxCache_.resize(n_lev_max());
+  }
+  GhostRelaxCache& cache = ghostRelaxCache_[iLev];
+  if (!cache.built) {
+    const Box domBox = Geom(iLev).Domain();
+    const auto shifts = period.shiftIntVect();
+    BoxDomain bdGrown;
+    for (int b = 0; b < baFine.size(); ++b) {
+      const Box g = amrex::grow(baFine[b], growVec);
+      for (const IntVect& sh : shifts) {
+        const Box gs = (g + sh) & domBox;
+        if (gs.ok()) {
+          bdGrown.add(gs);
+        }
+      }
+    }
+    BoxList blShell;
+    for (const Box& bx : bdGrown.boxList()) {
+      blShell.join(baFine.complementIn(bx));
+    }
+    blShell.simplify();
+    cache.built = true;
+    cache.empty = blShell.isEmpty();
+    if (!cache.empty) {
+      cache.baShell = BoxArray(std::move(blShell));
+      cache.baShell.maxSize(grid.maxGridSize(iLev));
+      cache.dmShell = DistributionMapping(cache.baShell);
+      cache.baNodeShell =
+          amrex::convert(cache.baShell, IntVect::TheNodeVector());
+
+      cache.cellActive.define(cache.baShell, cache.dmShell, 1, 0);
+      cache.cellActive.setVal(0);
+
+      // Mark shell cells (strictly inside domBox and disjoint from baFine
+      // modulo periodicity) as active (+1) or frozen (-1) directly from
+      // geometric domain/body predicates so periodic ghosts outside domBox
+      // never taint interior shell cells with is_domain_boundary.
+      iMultiFab shellCellTag(cache.baShell, cache.dmShell, 1, 1);
+      shellCellTag.setVal(0);
+      for (MFIter mfi(cache.cellActive); mfi.isValid(); ++mfi) {
+        const Box& box = mfi.validbox();
+        host_fill_fab(
+            cache.cellActive, mfi, box,
+            [&](MFIter&, int i, int j, int k, const Array4<int>& actArr) {
+              Real xyz[nDim];
+              Geom(iLev).CellCenter({ AMREX_D_DECL(i, j, k) }, xyz);
+              const bool active = grid.is_inside_domain(xyz) &&
+                                  !(hasBody && grid.is_inside_body(xyz));
+              actArr(i, j, k) = active ? 1 : 0;
+            });
+      }
+      for (MFIter mfi(cache.cellActive, stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
+        const Box& box = mfi.validbox();
+        const auto& act = cache.cellActive[mfi].const_array();
+        const auto& tag = shellCellTag[mfi].array();
+        parallel_for_omp(box,
+                         [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                           tag(i, j, k) = act(i, j, k) ? 1 : -1;
+                         });
+      }
+      shellCellTag.FillBoundary(period);
+
+      // Identify valid fine nodes (including periodic images) directly from
+      // valid nodal ownership of baFine (src_ng = 0), so outer ghost nodes
+      // are strictly those with isValidFineNode == 0.
+      iMultiFab isValidFineNode(cache.baNodeShell, cache.dmShell, 1, 0);
+      isValidFineNode.setVal(0);
+      iMultiFab validFineOnes(node_box_array(iLev), DistributionMap(iLev), 1,
+                              0);
+      validFineOnes.setVal(1);
+      isValidFineNode.ParallelCopy(validFineOnes, 0, 0, 1, IntVect(0),
+                                   IntVect(0), period);
+
+      iMultiFab nodeGeomActive(cache.baNodeShell, cache.dmShell, 1, 0);
+      nodeGeomActive.setVal(0);
+      for (MFIter mfi(nodeGeomActive); mfi.isValid(); ++mfi) {
+        const Box& box = mfi.validbox();
+        host_fill_fab(nodeGeomActive, mfi, box,
+                      [&](MFIter&, int i, int j, int k, const Array4<int>& ga) {
+                        Real xyz[nDim];
+                        Geom(iLev).LoNode({ AMREX_D_DECL(i, j, k) }, xyz);
+                        const bool ok = grid.is_inside_domain(xyz) &&
+                                        !(hasBody && grid.is_inside_body(xyz));
+                        ga(i, j, k) = ok ? 1 : 0;
+                      });
+      }
+
+      cache.nodeMask.define(cache.baNodeShell, cache.dmShell, 1, 0);
+      for (MFIter mfi(cache.nodeMask, stream_ordered_mfi()); mfi.isValid();
+           ++mfi) {
+        const Box& box = mfi.validbox();
+        const auto& mask = cache.nodeMask[mfi].array();
+        const auto& vfn = isValidFineNode[mfi].const_array();
+        const auto& ga = nodeGeomActive[mfi].const_array();
+        const auto& tag = shellCellTag[mfi].const_array();
+        parallel_for_omp(
+            box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+              bool active = (vfn(i, j, k) == 0) && (ga(i, j, k) != 0);
+              for (int kk = 0; kk <= kOff && active; ++kk)
+                for (int jj = 0; jj <= 1 && active; ++jj)
+                  for (int ii = 0; ii <= 1 && active; ++ii)
+                    if (tag(i - ii, j - jj, k - kk) < 0)
+                      active = false;
+              mask(i, j, k) = active ? 1 : 0;
+            });
+      }
+      cache.nodeMask.OverrideSync(period);
+
+      cache.bShell.define(cache.baShell, cache.dmShell, nDim3, 0);
+      cache.tShell.define(cache.baShell, cache.dmShell, nDim3, 0);
+      cache.r.define(cache.baShell, cache.dmShell, nDim3, 1);
+      cache.q.define(cache.baShell, cache.dmShell, nDim3, 0);
+      cache.s.define(cache.baNodeShell, cache.dmShell, nDim3, 0);
+      cache.p.define(cache.baNodeShell, cache.dmShell, nDim3, 0);
+      cache.owner = cache.s.OwnerMask(period);
+    }
+  }
+  if (cache.empty)
+    return;
+
+  MultiFab& bShell = cache.bShell;
+  MultiFab& tShell = cache.tShell;
+  MultiFab& r = cache.r;
+  MultiFab& q = cache.q;
+  MultiFab& s = cache.s;
+  MultiFab& p = cache.p;
+
+  // Target B on layer-1 ghosts = coarse interpolation.
+  MultiFab tmpTarget(baFine, DistributionMap(iLev), nDim3,
+                     centerB[iLev].nGrow());
+  MultiFab::Copy(tmpTarget, centerB[iLev], 0, 0, nDim3, centerB[iLev].nGrow());
+  fill_fine_lev_bny_from_coarse(centerB[iLev - 1], tmpTarget, 0, nDim3,
+                                refRatio(iLev - 1), Geom(iLev - 1), Geom(iLev),
+                                cell_status(iLev), *get_cell_interp());
+
+  bShell.setVal(0.0);
+  bShell.ParallelCopy(centerB[iLev], 0, 0, nDim3, growVec, IntVect(0), period);
+  tShell.setVal(0.0);
+  tShell.ParallelCopy(tmpTarget, 0, 0, nDim3, growVec, IntVect(0), period);
+
+  r.setVal(0.0);
+  q.setVal(0.0);
+  s.setVal(0.0);
+  p.setVal(0.0);
+
+  for (MFIter mfi(bShell, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    const auto& d = r[mfi].array();
+    const auto& bMut = bShell[mfi].const_array();
+    const auto& t = tShell[mfi].const_array();
+    const auto& act = cache.cellActive[mfi].const_array();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (act(i, j, k)) {
+        for (int iVar = 0; iVar < nRelax; ++iVar)
+          d(i, j, k, iVar) =
+              relaxWeight * (t(i, j, k, iVar) - bMut(i, j, k, iVar));
+      }
+    });
+  }
+
+  const auto invDx = Geom(iLev).InvCellSizeArray();
+  const Real cFac = useZ ? 0.25 : 0.5;
+  const Real cInvDx = cFac * invDx[ix_];
+  const Real cInvDy = cFac * invDx[iy_];
+  const Real cInvDz = AMREX_D_PICK(0.0, 0.0, useZ ? cFac * invDx[iz_] : 0.0);
+  constexpr Real relTol = 1e-8;
+
+  auto apply_curlT = [&]() {
+    r.FillBoundary(period);
+    for (MFIter mfi(s, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+      const Box& box = mfi.validbox();
+      const auto& sa = s[mfi].array();
+      const auto& d = r[mfi].const_array();
+      const auto& mask = cache.nodeMask[mfi].const_array();
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        if (!mask(i, j, k)) {
+          for (int iVar = 0; iVar < nDim3; ++iVar)
+            sa(i, j, k, iVar) = 0.0;
+          return;
+        }
+        Real pzT_y = 0.0, pzT_x = 0.0;
+        if (useZ) {
+          for (int jj = 0; jj <= 1; ++jj)
+            for (int ii = 0; ii <= 1; ++ii) {
+              pzT_y +=
+                  d(i - ii, j - jj, k - 1, iy_) - d(i - ii, j - jj, k, iy_);
+              pzT_x +=
+                  d(i - ii, j - jj, k - 1, ix_) - d(i - ii, j - jj, k, ix_);
+            }
+          pzT_y *= cInvDz;
+          pzT_x *= cInvDz;
+        }
+        Real pyT_x = 0.0, pyT_z = 0.0;
+        for (int kk = 0; kk <= kOff; ++kk)
+          for (int ii = 0; ii <= 1; ++ii) {
+            pyT_x += d(i - ii, j - 1, k - kk, ix_) - d(i - ii, j, k - kk, ix_);
+            pyT_z += d(i - ii, j - 1, k - kk, iz_) - d(i - ii, j, k - kk, iz_);
+          }
+        pyT_x *= cInvDy;
+        pyT_z *= cInvDy;
+        Real pxT_z = 0.0, pxT_y = 0.0;
+        for (int kk = 0; kk <= kOff; ++kk)
+          for (int jj = 0; jj <= 1; ++jj) {
+            pxT_z += d(i - 1, j - jj, k - kk, iz_) - d(i, j - jj, k - kk, iz_);
+            pxT_y += d(i - 1, j - jj, k - kk, iy_) - d(i, j - jj, k - kk, iy_);
+          }
+        pxT_z *= cInvDx;
+        pxT_y *= cInvDx;
+
+        sa(i, j, k, ix_) = useZ ? (pzT_y - pyT_z) : 0.0;
+        sa(i, j, k, iy_) = useZ ? (pxT_z - pzT_x) : 0.0;
+        sa(i, j, k, iz_) = pyT_x - pxT_y;
+      });
+    }
+  };
+
+  auto apply_curl = [&]() {
+    p.OverrideSync(period);
+    if (useZ) {
+      curl_node_to_center(p, q, Geom(iLev).InvCellSize());
+    } else {
+      for (MFIter mfi(q, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+        const Box& box = mfi.validbox();
+        const auto& qa = q[mfi].array();
+        const auto& pa = p[mfi].const_array();
+        parallel_for_omp(
+            box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+              const Real pyAz =
+                  cInvDy * (pa(i, j + 1, k, iz_) + pa(i + 1, j + 1, k, iz_) -
+                            pa(i, j, k, iz_) - pa(i + 1, j, k, iz_));
+              const Real pxAz =
+                  cInvDx * (pa(i + 1, j, k, iz_) + pa(i + 1, j + 1, k, iz_) -
+                            pa(i, j, k, iz_) - pa(i, j + 1, k, iz_));
+              qa(i, j, k, ix_) = pyAz;
+              qa(i, j, k, iy_) = -pxAz;
+              qa(i, j, k, iz_) = 0.0;
+            });
+      }
+    }
+    for (MFIter mfi(q, stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+      const Box& box = mfi.validbox();
+      const auto& qa = q[mfi].array();
+      const auto& act = cache.cellActive[mfi].const_array();
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        if (!act(i, j, k)) {
+          for (int iVar = 0; iVar < nRelax; ++iVar)
+            qa(i, j, k, iVar) = 0.0;
+        }
+      });
+    }
+  };
+
+  apply_curlT();
+  MultiFab::Copy(p, s, 0, 0, nDim3, 0);
+  Real gamma = mf_dot(s, 0, s, 0, nDim3, 0, cache.owner.get());
+  const Real gamma0 = gamma;
+
+  for (int iter = 0; iter < maxIter && gamma > relTol * relTol * gamma0;
+       ++iter) {
+    apply_curl();
+    const Real qq = mf_dot(q, 0, q, 0, nRelax, 0);
+    if (qq <= 0.0)
+      break;
+    const Real a = gamma / qq;
+    MultiFab::Saxpy(bShell, a, q, 0, 0, nRelax, 0);
+    MultiFab::Saxpy(r, -a, q, 0, 0, nRelax, 0);
+    apply_curlT();
+    const Real gammaNew = mf_dot(s, 0, s, 0, nDim3, 0, cache.owner.get());
+    MultiFab::Xpay(p, gammaNew / gamma, s, 0, 0, nDim3, 0);
+    gamma = gammaNew;
+  }
+
+  MultiFab::Copy(tmpTarget, centerB[iLev], 0, 0, nDim3, growVec);
+  tmpTarget.ParallelCopy(bShell, 0, 0, nDim3, IntVect(0), growVec, period);
+  for (MFIter mfi(centerB[iLev], stream_ordered_mfi()); mfi.isValid(); ++mfi) {
+    const Box gbox = amrex::grow(mfi.validbox(), growVec);
+    const auto& bArr = centerB[iLev][mfi].array();
+    const auto& uArr = tmpTarget[mfi].const_array();
+    const auto& stArr = cell_status(iLev)[mfi].const_array();
+    parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      if (bit::is_lev_boundary(stArr(i, j, k))) {
+        for (int iVar = 0; iVar < nRelax; ++iVar)
+          bArr(i, j, k, iVar) = uArr(i, j, k, iVar);
+      }
+    });
+  }
+  centerB[iLev].FillBoundary(period);
 }
 
 void Pic::fill_interface_and_ghost_emf_from_coarse(Vector<MultiFab>& nodeEmf,
@@ -4721,12 +5539,10 @@ void Pic::faraday_stage_rhs(Vector<MultiFab>& Bin, int iK, Real hstep,
       fill_fine_lev_edge_from_coarse(
           nodeEstage[iLev - 1], nodeEstage[iLev], 0, nDim3, refRatio(iLev - 1),
           Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
-      fill_fine_lev_bny_from_coarse(
-          nodeEstage[iLev - 1], nodeEstage[iLev], 0, nDim3, refRatio(iLev - 1),
-          Geom(iLev - 1), Geom(iLev), node_status(iLev), node_bilinear_interp);
       nodeEstage[iLev].OverrideSync(Geom(iLev).periodicity());
       nodeEstage[iLev].FillBoundary(Geom(iLev).periodicity());
     }
+    fill_ghost_emf_from_coarse(nodeEstage, timeOverride, /*applyBC=*/false);
   }
 
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
@@ -5695,6 +6511,9 @@ void Pic::update_B_hybrid() {
     }
     for (int iLev = finestLevel() - 1; iLev >= 0; iLev--) {
       relax_covered_B_to_fine(iLev);
+    }
+    for (int iLev = 1; iLev <= finestLevel(); ++iLev) {
+      relax_ghost_B_to_coarse(iLev);
     }
   }
 
