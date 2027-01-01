@@ -20,7 +20,7 @@ Test framework and utilities:
 | amr | `amr_equilibrium` | `amr/amr_equilibrium/` | 4 | 2d/3d | [README](amr/amr_equilibrium/README.md) |
 | amr | `constantppv` | `amr/constantppv/` | 1 | 3d | [README](amr/constantppv/README.md) |
 | amr | `dynamic_amr` | `amr/dynamic_amr/` | 1 | 2d/3d | [README](amr/dynamic_amr/README.md) |
-| amr | `wave_amr_3d` | `amr/wave_amr_3d/` | 2 | 3d | [README](amr/wave_amr_3d/README.md) |
+| amr | `wave_amr_3d` | `amr/wave_amr_3d/` | 4 | 3d | [README](amr/wave_amr_3d/README.md) |
 | applications | `reconnection` | `applications/reconnection/` | 9 | 2d/3d | [README](applications/reconnection/README.md) |
 | applications | `reconnection_amr` | `applications/reconnection_amr/` | 6 | 2d/3d | [README](applications/reconnection_amr/README.md) |
 | applications | `shock` | `applications/shock/` | 6 | 2d/3d | [README](applications/shock/README.md) |

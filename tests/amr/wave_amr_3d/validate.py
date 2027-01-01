@@ -41,11 +41,20 @@ BOX_Y_HALF = 1.0
 BOX_Z_HALF = 0.5
 NHEADER = 5
 MAX_DIVB_TOL = 1e-10
+MAX_DGHOST_RATIO = 0.25
+MAX_DGHOST_RATIO_SHOCK = 0.10
 
+_FLOAT_TOK = (
+    r"[+-]?(?:inf|infinity|nan|"
+    r"[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|"
+    r"\.[0-9]+(?:[eE][+-]?[0-9]+)?)"
+)
 _DIVB_LINE_RE = re.compile(r"divB-AMR\s+n=(\d+)\s+(.*)")
 _LEVEL_BUCKET_RE = re.compile(
-    r"L(\d+)\s+if(?:/cv)?/in=([0-9.eE+-]+)/(?:([0-9.eE+-]+)/)?([0-9.eE+-]+)/dom=([0-9.eE+-]+)"
+    rf"L(\d+)\s+if(?:/cv)?/in=({_FLOAT_TOK})/(?:({_FLOAT_TOK})/)?({_FLOAT_TOK})/dom=({_FLOAT_TOK})",
+    re.IGNORECASE,
 )
+_DGHOST_RE = re.compile(rf"dGhost=({_FLOAT_TOK})\s*\|B\|=({_FLOAT_TOK})", re.IGNORECASE)
 
 
 def _load_frame(path):
@@ -82,7 +91,9 @@ def validate_log(pic_diags=None, test_name=None):
 
     e0 = pic_diags[0].get("Etot", 0.0)
     eb0 = pic_diags[0].get("Eb", 0.0)
-    max_drift = 0.05  # 5% max energy drift
+    tname_lower = (test_name or "").lower()
+    is_open_inflow = "ghost_drift" in tname_lower
+    max_drift = 0.05  # 5% max energy drift for closed periodic decks
 
     for r in pic_diags:
         cyc = r["cycle"]
@@ -97,21 +108,35 @@ def validate_log(pic_diags=None, test_name=None):
         if etot <= 0.0 or ep <= 0.0:
             return False, f"Non-positive energy at cycle {cyc}"
 
-        drift = abs(etot - e0) / e0
-        if drift > max_drift:
-            return False, f"Energy drift too large at cycle {cyc}: {drift * 100:.2f}% (limit {max_drift * 100:.1f}%)"
+        if not is_open_inflow:
+            drift = abs(etot - e0) / e0
+            if drift > max_drift:
+                return False, f"Energy drift too large at cycle {cyc}: {drift * 100:.2f}% (limit {max_drift * 100:.1f}%)"
 
         if eb0 > 0 and eb > eb0 * 3.0:
             return False, f"Magnetic energy blew up at cycle {cyc}: Eb={eb:.3e} vs Eb0={eb0:.3e}"
 
+    ok, msg = validate_divb(test_name=test_name)
+    if not ok:
+        return False, msg
+
+    if "loadbalance" in tname_lower:
+        ok, msg = validate_loadbalance(test_name=test_name, pic_diags=pic_diags)
+        if not ok:
+            return False, msg
+
     final_drift = abs(pic_diags[-1].get("Etot", 0.0) - e0) / e0
+    if is_open_inflow:
+        logger.debug("  All %d cycles completed (open inflow): initial Etot=%.5g, final Etot=%.5g",
+                     len(pic_diags), e0, pic_diags[-1].get("Etot", 0.0))
+        return True, "Passed: finite positive energies and bounded Eb"
     logger.debug("  All %d cycles completed: initial Etot=%.5g, final Etot=%.5g (drift=%.2f%%)",
                  len(pic_diags), e0, pic_diags[-1].get("Etot", 0.0), final_drift * 100)
     return True, f"Passed: Etot drift {final_drift * 100:.2f}%"
 
 
-def validate_divb(run_dir=None):
-    """Assert on max |div(B)| parsed from fleks_stdout.log."""
+def validate_divb(run_dir=None, test_name=None):
+    """Assert on max |div(B)| and bounded dGhost/|B| parsed from fleks_stdout.log."""
     rd = run_dir or RUN_DIR
     candidates = [
         os.path.join(rd, "fleks_stdout.log"),
@@ -123,7 +148,12 @@ def validate_divb(run_dir=None):
             stdout_path = c
             break
 
+    tname_lower = (test_name or "").lower()
+    is_hybrid = "hybrid" in tname_lower
+
     if not stdout_path:
+        if is_hybrid:
+            return False, f"No stdout log found in {rd}"
         logger.debug("  [INFO] No stdout log found in %s; skipping div(B) check.", rd)
         return True, "No stdout log found"
 
@@ -132,10 +162,18 @@ def validate_divb(run_dir=None):
 
     lines = [ln.strip() for ln in content.splitlines() if "divB-AMR" in ln]
     if not lines:
+        if is_hybrid:
+            return False, f"No divB-AMR lines found in {stdout_path}"
         logger.debug("  [INFO] No divB-AMR lines found in %s (Full PIC); skipping div(B) check.", rd)
         return True, "No divB-AMR lines found (Full PIC)"
 
     max_divb_seen = 0.0
+    max_dghost_ratio = 0.0
+    dghost_tol = (
+        MAX_DGHOST_RATIO_SHOCK
+        if "ghost_drift" in tname_lower
+        else MAX_DGHOST_RATIO
+    )
     for ln in lines:
         m = _DIVB_LINE_RE.search(ln)
         if not m:
@@ -156,9 +194,34 @@ def validate_divb(run_dir=None):
                 if val > MAX_DIVB_TOL:
                     return False, f"div(B) exceeded {MAX_DIVB_TOL} at cycle {cycle} L{lev} {bname}={val:.2e}"
 
-    logger.debug("  %d divB-AMR lines verified: max |div(B)| = %.2e (< %.1e)",
-                 len(lines), max_divb_seen, MAX_DIVB_TOL)
-    return True, f"div(B) verified: max={max_divb_seen:.2e}"
+        if "dGhost=" in rest:
+            gm = _DGHOST_RE.search(rest)
+            if not gm:
+                return False, f"Malformed dGhost/|B| at cycle {cycle}"
+            dghost = float(gm.group(1))
+            bscale = float(gm.group(2))
+            if not (math.isfinite(dghost) and math.isfinite(bscale)):
+                return False, f"Non-finite dGhost/|B| at cycle {cycle}"
+            if bscale > 0.0:
+                ratio = dghost / bscale
+                max_dghost_ratio = max(max_dghost_ratio, ratio)
+                if ratio > dghost_tol:
+                    return (
+                        False,
+                        f"dGhost/|B| exceeded {dghost_tol:.3f} at cycle {cycle}: "
+                        f"{dghost:.3e}/{bscale:.3e}={ratio:.3f}",
+                    )
+
+    logger.debug(
+        "  %d divB-AMR lines verified: max |div(B)| = %.2e (< %.1e), "
+        "max dGhost/|B| = %.3f (< %.3f)",
+        len(lines),
+        max_divb_seen,
+        MAX_DIVB_TOL,
+        max_dghost_ratio,
+        dghost_tol,
+    )
+    return True, f"div(B) verified: max={max_divb_seen:.2e}, max dGhost/|B|={max_dghost_ratio:.3f}"
 
 
 def validate_plot(run_dir=None):
@@ -244,18 +307,17 @@ def validate(run_dir=None, test_name=None, pic_diags=None, **kwargs):
         ok, msg = validate_log(pic_diags, test_name)
         if not ok:
             return False, msg
-
-    ok, msg = validate_divb(run_dir)
-    if not ok:
-        return False, msg
+    else:
+        ok, msg = validate_divb(run_dir, test_name=test_name)
+        if not ok:
+            return False, msg
+        if test_name and "loadbalance" in test_name.lower():
+            ok, msg = validate_loadbalance(run_dir=run_dir, test_name=test_name, pic_diags=pic_diags)
+            if not ok:
+                return False, msg
 
     ok, msg = validate_plot(run_dir)
     if not ok:
         return False, msg
-
-    if test_name and "loadbalance" in test_name:
-        ok, msg = validate_loadbalance(run_dir=run_dir, test_name=test_name, pic_diags=pic_diags)
-        if not ok:
-            return False, msg
 
     return True, "3D AMR wave test passed"

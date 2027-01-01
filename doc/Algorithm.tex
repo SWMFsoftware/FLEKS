@@ -714,10 +714,19 @@ This system is solved using the Conjugate Gradient for Least Squares (CGLS) meth
   \item In true 3D, all three components are relaxed using the vector potential $\mathbf{A} = (A_x, A_y, A_z)$. Gauge transformations $\mathbf{A} \to \mathbf{A} + \nabla \phi$ lie in the null space of $\nabla \times$; CGLS initialized with $\mathbf{A}_0 = 0$ naturally operates orthogonal to the null space, eliminating the need for explicit gauge fixing.
 \end{itemize}
 
+\paragraph{Interface EMF synchronization and outer-ghost relaxation:}
+In addition to relaxing covered coarse cells, three coupled mechanisms prevent secular drift of the Faraday-evolved first fine ghost layer (particularly in true 3D where $B_z$ enters $\nabla \cdot \mathbf{B}$ and strong gradients such as bow shocks cross refinement seams):
+\begin{enumerate}
+  \item \emph{Tangential full-weighting (\texttt{sync\_emf\_at\_interface}):} For 2:1 hybrid refinements, fine interface nodal $\mathbf{E}$ is restricted to coincident coarse interface nodes with a tangential $(\tfrac{1}{4}, \tfrac{1}{2}, \tfrac{1}{4})$ filter along valid non-body coarse--fine edge directions, suppressing grid-scale ($2\Delta x_{\text{fine}}$) aliasing onto coarse nodes.
+  \item \emph{Midpoint-plane normal-$\mathbf{E}$ snapping (\texttt{fill\_ghost\_emf\_from\_coarse}):} On layer-1 fine ghost nodes that lie at odd refinement indices along the interface normal, the normal component of $\mathbf{E}$ is snapped to the outer coarse midpoint plane (while tangential components remain bilinearly interpolated) so fine ghost-cell curls remain consistent across the interface.
+  \item \emph{Divergence-free outer-ghost relaxation (\texttt{relax\_ghost\_B\_to\_coarse}):} As the exact dual of \texttt{relax\_covered\_B\_to\_fine}, a CGLS solve minimizes the mismatch between the layer-1 fine ghost $\mathbf{B}$ and the coarse-level interpolation using $\mathbf{B}_{\text{ghost}} \leftarrow \mathbf{B}_{\text{ghost}} + \nabla \times \mathbf{A}_{\text{ghost}}$, where $\mathbf{A}_{\text{ghost}}$ is supported strictly on outer non-body, non-domain-boundary ghost nodes. All valid fine cells remain untouched and fine-level $\nabla \cdot \mathbf{B} = 0$ is preserved to machine precision.
+\end{enumerate}
+For performance, the EMF restriction/ghost-fill scratch arrays and interface/snapping stencils are precomputed once per grid topology in \texttt{EmfSyncCache} (via \texttt{build\_emf\_sync\_cache}) and cleared alongside \texttt{GhostRelaxCache} on regrid or load balance.
+
 \paragraph{Advantages and limitations:}
 \begin{itemize}
-  \item \emph{Advantages:} Strict machine-precision divergence preservation ($\sim 10^{-15}$); strictly local computation (no global elliptic Poisson solves); unconditional divergence safety under early iteration termination; and clean transmission of plasma waves across AMR interfaces.
-  \item \emph{Limitations:} Nodes on the perimeter of the covered region are constrained to $\mathbf{A} = 0$, leaving a localized residual drift in the outermost covered layer; divergence-carrying numerical noise on the fine level cannot be represented by $\nabla \times \mathbf{A}$; and the Faraday-evolved first ghost layer can drift over long simulation times in strong-gradient regimes (monitored by the \texttt{dGhost} diagnostic).
+  \item \emph{Advantages:} Strict machine-precision divergence preservation ($\sim 10^{-15}$); strictly local computation (no global elliptic Poisson solves); unconditional divergence safety under early iteration termination; bounded first-ghost-layer drift (\texttt{dGhost}) in strong-gradient 3D regimes; and clean transmission of plasma waves across AMR interfaces.
+  \item \emph{Limitations:} Nodes on the perimeter of the covered region are constrained to $\mathbf{A} = 0$ (and likewise inner/body-adjacent nodes in \texttt{relax\_ghost\_B\_to\_coarse}), leaving a small residual mismatch at the outermost layer; and divergence-carrying numerical noise on the fine level cannot be represented by $\nabla \times \mathbf{A}$.
 \end{itemize}
 
 \section{Explicit full PIC solver}

@@ -383,6 +383,43 @@ private:
   // 'dCov'.
   amrex::Vector<amrex::Real> coveredBDrift;
 
+  // ---- Divergence-free relaxation of the layer-1 fine ghost B ----
+  // Lazily built per refined level on the disjoint layer-1 ghost shell around
+  // boxArray(iLev) and cleared on regrid / load balance in distribute_arrays.
+  struct GhostRelaxCache {
+    amrex::BoxArray baShell;
+    amrex::BoxArray baNodeShell;
+    amrex::DistributionMapping dmShell;
+    amrex::iMultiFab cellActive;
+    amrex::iMultiFab nodeMask;
+    amrex::MultiFab bShell;
+    amrex::MultiFab tShell;
+    amrex::MultiFab r;
+    amrex::MultiFab q;
+    amrex::MultiFab s;
+    amrex::MultiFab p;
+    std::unique_ptr<amrex::iMultiFab> owner;
+    bool built = false;
+    bool empty = true;
+  };
+  amrex::Vector<GhostRelaxCache> ghostRelaxCache_;
+
+  // ---- Cached scratch and stencils for hybrid AMR EMF sync & ghost fill ----
+  // Lazily built per refined level and cleared on regrid / load balance in
+  // distribute_arrays.
+  struct EmfSyncCache {
+    amrex::MultiFab crseOfFine;
+    amrex::MultiFab fromFine;
+    amrex::MultiFab crseForGhost;
+    amrex::iMultiFab syncStencil;
+    amrex::iMultiFab crseIfaceMask;
+    amrex::iMultiFab ghostSnapDir;
+    int fineNGrow = 0;
+    int cGrowDst = 0;
+    bool built = false;
+  };
+  amrex::Vector<EmfSyncCache> emfSyncCache_;
+
   amrex::Vector<amrex::MultiFab> dBdt;
   amrex::Vector<amrex::MultiFab> particleQuality;
 
@@ -1485,12 +1522,19 @@ public:
   void faraday_stage_rhs(amrex::Vector<amrex::MultiFab> &Bin, int iK,
                          amrex::Real hstep, bool includeAmbi,
                          amrex::Real timeOverride = -1.0);
+  void build_emf_sync_cache(int iLev, int fineNGrow);
   // Set the fine nodal E on the coarse-fine interfaces from the coarse E.
   void sync_emf_at_interface(amrex::Vector<amrex::MultiFab> &nodeEmf,
                              amrex::Real timeOverride = -1.0);
   // Fill the fine-level ghost nodes of E from the coarse E.
   void fill_ghost_emf_from_coarse(amrex::Vector<amrex::MultiFab> &nodeEmf,
-                                  amrex::Real timeOverride = -1.0);
+                                  amrex::Real timeOverride = -1.0,
+                                  bool applyBC = true);
+  // Relax the layer-1 fine ghost B on iLev toward the coarse interpolation
+  // with a discrete-curl correction supported strictly on outer ghost nodes,
+  // preserving fine-level valid cells and div(B) to machine precision.
+  void relax_ghost_B_to_coarse(int iLev, amrex::Real relaxWeight = 1.0,
+                               int maxIter = 10);
   // One-way: fill fine-level interface edge nodes AND ghost nodes from coarse
   // E, leaving coarse E untouched.
   void fill_interface_and_ghost_emf_from_coarse(

@@ -1,0 +1,147 @@
+#DESCRIPTION
+3D 2-level AMR oblique shock test with non-periodic x inflow/reflecting wall, exercising tangential full-weighting EMF sync, normal-E midpoint snapping, and divergence-free outer-ghost B relaxation in true 3D
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+ 0.0                    xMin
+16.0                    xMax
+-2.0                    yMin
+ 2.0                    yMax
+-2.0                    zMin
+ 2.0                    zMax
+
+#NCELL
+32                      nCellX
+ 8                      nCellY
+ 8                      nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+ 4                      maxBlockSizeY
+ 4                      maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#FIELDBOXBOUNDARY
+outflow                 fieldBoxBoundaryLo
+fixed                   fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+
+#PARTICLEBOXBOUNDARY
+reflect                 particleBoxBoundaryLo
+inflow                  particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+
+#SOLVEEM
+F                       solveEM
+
+#HYBRIDPIC
+T                       useHybridPIC
+
+#HALLTERM
+T                       useHallTerm
+
+#FIELDINTEGRATOR
+rk4                     fieldIntegrator
+
+#BSUBCYCLE
+4                       nBSubcycle
+
+#RESISTIVITY
+0.0                     etaResistivity
+
+#ELECTRONTEMPERATURE
+141.0                   electronTemperature
+1.6667                  electronGamma
+5.0                     electronDensity0
+
+#PLASMA
+1                       nSpecies
+1.0                     mass
+1.0                     charge
+
+#INFLOW
+5.0                     rho [/cc]
+-713.0                  ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+6.28e5                  T [K]
+
+#UNIFORMSTATE
+5.0                     rho [/cc]
+-713.0                  ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+6.28e5                  T [K]
+7.382e-9                bx [T]
+0.0                     by [T]
+7.382e-9                bz [T]
+0.0                     ex [V/m]
+-5.263e-3               ey [V/m]
+0.0                     ez [V/m]
+
+#PARTICLES
+4                       nParticle per cell in X
+4                       nParticle per cell in Y
+4                       nParticle per cell in Z
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#MONITOR
+5                       dnReport
+
+#DIVB
+F                       useHyperbolicCleaning
+T                       alwaysComputeDivB
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 fluid ascii planet  plotString
+-1                      dnSavePlot
+100.0                   dtSavePlot
+-1                      dxSavePlot
+
+#REGION
+shock_box               name
+box                     shape
+ 0.0                    min
+ 8.0                    max
+-1.0                    min
+ 1.0                    max
+-1.0                    min
+ 1.0                    max
+
+#REFINEREGION
+0                       iLev
++shock_box              regions
+
+#GRIDEFFICIENCY
+1.0                     gridEfficiency
+
+#CONSTANTPPV
+F                       isPPVconstant
+
+#STOP
+40                      MaxIter
+-1.0                    TimeMax
