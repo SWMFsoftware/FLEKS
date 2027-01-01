@@ -18,6 +18,12 @@ description = "Multi-face wave injection on a 2x2-block non-periodic 2D grid wit
 
 [cases.turb_multiface]
 description = "Non-periodic 2D 3-face turbulent inflow with PLANETRADIUS length conversion"
+# Full-length 3-face turbulent inflow full-PIC (EFieldTol = 1e-6): cross-platform
+# libm/GMRES drift (~6.5e-6 on Ee in 3D on ubuntu-latest vs .ref; matching
+# turbulent tolerances for Epart/Mpart/counts across the 4 coupled faces).
+rtol = 1e-4
+col_rtol = { Ee = 5e-4 }
+count_rtol = 5e-4
 
 [cases.turb_restart]
 description = "Checkpoint/restart continuity test for TURBULENTINFLOW with PLANETRADIUS unit"
