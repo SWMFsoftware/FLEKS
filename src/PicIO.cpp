@@ -1031,25 +1031,31 @@ void Pic::read_restart() {
         for (int iLev = 0; iLev < n_lev(); ++iLev) {
           MultiFab::Copy(centerPeState[iLev], tmpPe[iLev], 0, 0, 1, 0);
           MultiFab::Copy(centerPeState[iLev], tmpPe[iLev], 0, 1, 1, 0);
-          apply_centerPe_BC(iLev);
-          compute_electron_density(iLev, nodePeRho[iLev], centerPeRho[iLev],
-                                   false);
+          if (!(usePIC && useHybridPIC)) {
+            centerPeRho[iLev].setVal(0.0);
+            apply_centerPe_BC(iLev);
+          }
         }
         peStateInitialized_ = true;
-        update_max_evolved_Te();
+        if (!(usePIC && useHybridPIC)) {
+          update_max_evolved_Te();
+        }
         Print() << "  restart: seeded anisotropic PePar = Pe from 1-comp "
                 << "checkpoint.\n";
       } else {
         peStateInitialized_ = false;
       }
     } else if (read_restart_mf(centerPeState, peBase, false, true)) {
-      for (int iLev = 0; iLev < n_lev(); ++iLev) {
-        apply_centerPe_BC(iLev);
-        compute_electron_density(iLev, nodePeRho[iLev], centerPeRho[iLev],
-                                 false);
+      if (!(usePIC && useHybridPIC)) {
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          centerPeRho[iLev].setVal(0.0);
+          apply_centerPe_BC(iLev);
+        }
       }
       peStateInitialized_ = true;
-      update_max_evolved_Te();
+      if (!(usePIC && useHybridPIC)) {
+        update_max_evolved_Te();
+      }
     } else {
       Print() << "  restart: no electron pressure file found; Pe will be "
               << "seeded from the polytropic closure on the first step.\n";
@@ -1162,6 +1168,13 @@ void Pic::read_restart() {
       }
     } else {
       smooth_moments();
+      if (useElectronPressureEq && peStateInitialized_) {
+        for (int iLev = 0; iLev < n_lev(); ++iLev) {
+          update_electron_density_from_hybrid(iLev);
+          apply_centerPe_BC(iLev);
+        }
+        update_max_evolved_Te();
+      }
       // Checkpointed velocities are already staggered at t^n - dt_prev/2, so a
       // restarted run continues without taking another half-step seed.
       isFirstHybridStep = false;
@@ -1960,12 +1973,8 @@ void Pic::write_amrex_field(const PlotWriter& pw, Real const timeNow,
         iStart += 1;
         varNames.push_back("Pe");
 
-        // Te = Pe/n_e, recomputed from the same two arrays rather than read
-        // from centerPeTe: the conductivity updates that scratch before the
-        // collision stage, so it trails the state by up to one update and would
-        // not belong to the Pe written next to it. Refreshing it inside the
-        // solver instead was measured to perturb the next step's advection
-        // stencil, so it is only ever read here.
+        // Te = Pe/n_e, recomputed directly from the same two arrays so it
+        // always matches the Pe written alongside it.
         const bool hasBody = use_body() &&
                              iLev < static_cast<int>(cell_status().size()) &&
                              !cell_status(iLev).empty();

@@ -957,6 +957,7 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
       param.read_var("heatFluxLimiter", heatFluxLimiter);
       param.read_var("peMin", peMin);
       param.read_var("ambipolarInStages", ambipolarInStages);
+      param.read_optional("peVacDensityFrac", peVacDensityFrac);
     }
   } else if (command == "#ELECTRONADVECTION") {
     hasElectronPressure_ = true;
@@ -1348,6 +1349,9 @@ void Pic::post_process_param() {
             "non-negative.");
     if (peMin < 0)
       Abort("Invalid #ELECTRONPRESSURE: peMin must be non-negative.");
+    if (peVacDensityFrac < 0.0)
+      Abort("Invalid #ELECTRONPRESSURE: peVacDensityFrac must be "
+            "non-negative.");
 
     peLimiterType = limiter_type(peAdvectionLimiter);
     if (peLimiterType < 0) {
@@ -1381,10 +1385,8 @@ void Pic::post_process_param() {
     centerPeState.resize(n_lev_max());
     centerPeStateStar.resize(n_lev_max());
     centerPeRho.resize(n_lev_max());
-    centerPeTe.resize(n_lev_max());
     nodePeVec.resize(n_lev_max());
     nodePeRho.resize(n_lev_max());
-    nodePeAux.resize(n_lev_max());
     maxEvolvedTe_.assign(n_lev_max(), 0.0);
     centerNeutralDens.clear();
     centerNeutralDensGrids.clear();
@@ -2043,7 +2045,7 @@ void Pic::convert_electron_heat_conduction() {
           << (heatFluxLimiter > 0 ? ", free-streaming limiter " +
                                         std::to_string(heatFluxLimiter)
                                   : ", no heat-flux limiter")
-          << "\n";
+          << ", peVacDensityFrac = " << peVacDensityFrac << "\n";
 }
 
 //==========================================================

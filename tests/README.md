@@ -37,7 +37,7 @@ Test framework and utilities:
 | boundary | `bc_reflecting` | `boundary/bc_reflecting/` | 6 | 2d/3d | [README](boundary/bc_reflecting/README.md) |
 | boundary | `bc_wave` | `boundary/bc_wave/` | 9 | 2d/3d | [README](boundary/bc_wave/README.md) |
 | boundary | `openboundary` | `boundary/openboundary/` | 2 | 2d | [README](boundary/openboundary/README.md) |
-| hybrid | `electron_pressure` | `hybrid/electron_pressure/` | 14 | 2d/3d | [README](hybrid/electron_pressure/README.md) |
+| hybrid | `electron_pressure` | `hybrid/electron_pressure/` | 24 | 2d/3d | [README](hybrid/electron_pressure/README.md) |
 | hybrid | `hybrid_upwind` | `hybrid/hybrid_upwind/` | 7 | 2d/3d | [README](hybrid/hybrid_upwind/README.md) |
 | hybrid | `hyper_resistivity` | `hybrid/hyper_resistivity/` | 2 | 2d/3d | [README](hybrid/hyper_resistivity/README.md) |
 | instability | `beam` | `instability/beam/` | 5 | 2d/3d | [README](instability/beam/README.md) |

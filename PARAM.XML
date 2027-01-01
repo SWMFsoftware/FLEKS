@@ -507,6 +507,7 @@ units (default 1.0 = reference charge density).
     <parameter name="heatFluxLimiter" type="real" default="0.0"/>
     <parameter name="peMin" type="real" default="0.0"/>
     <parameter name="ambipolarInStages" type="logical" default="T"/>
+    <parameter name="peVacDensityFrac" type="real" min="0.0" default="0.02"/>
   </if>
 
 #ELECTRONPRESSURE
@@ -519,6 +520,7 @@ T                 fieldAlignedConduction
 0.0               heatFluxLimiter
 0.0               peMin
 T                 ambipolarInStages
+0.02              peVacDensityFrac (optional)
 
 [Hybrid PIC: evolved electron pressure] Replace the algebraic polytropic
 electron pressure closure Pe = P0 (rho/rho0)\^gamma of ELECTRONTEMPERATURE by
@@ -573,6 +575,13 @@ sub-steps (a first-order approximation, documented in the source).
 
 Nothing is allocated and no extra work is done when useElectronPressureEq is F,
 so the default configuration is unaffected. Only used when HYBRIDPIC is T.
+
+peVacDensityFrac (optional, default 0.02; 0 disables) sets the deep-vacuum
+density threshold rhoVac = peVacDensityFrac * electronDensity0 below which
+the Hall drift in u_e tapers linearly to 0, compressive heating (div(u_e) below 0)
+and Ohmic heating scale as (n_e/rhoVac)\^2, excess Pe above Pe_poly(n_e) relaxes
+point-implicitly at rate (c_s0/dx)*(1-w\^2)\^2/w\^2, and trace vacuum cells
+are excluded from the global max_evolved_Te acoustic/Rusanov speed bound.
 </command>
 
 <command name="ELECTRONADVECTION" alias="ELECTRONADVECTION_FLEKS0,ELECTRONADVECTION_FLEKS1,ELECTRONADVECTION_FLEKS2" multiple="T">
