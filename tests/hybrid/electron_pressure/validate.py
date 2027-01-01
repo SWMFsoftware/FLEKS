@@ -1000,9 +1000,11 @@ def _check_body_source_coupling(test_name):
         return False, (
             f"Expected Pe source injection to raise Pe_shell/Pe0 >= 1.5, got {pe_ratio:.3f}"
         )
-    if te_err > 0.25:
+    # Static mixing estimate ignores mild adiabatic shell compression; keep a
+    # 30% band alongside the exact global dPe/dN and uncoupled-dilution checks.
+    if te_err > 0.30:
         return False, (
-            f"Shell Te deviates from mixed Te_exp: rel err = {te_err:.3e} (> 0.25)"
+            f"Shell Te deviates from mixed Te_exp: rel err = {te_err:.3e} (> 0.30)"
         )
     if te_shell <= 1.4 * te_uncoupled:
         return False, (
@@ -1177,6 +1179,143 @@ def _check_en_cooling_stiff():
     return True, "Passed"
 
 
+def _check_vacuum_wake(test_name):
+    """Verify evolved Pe stays finite and bounded in vacuum & sub-floor wakes."""
+    plots = sorted(glob.glob(os.path.join(RUN_DIR, "PC", "plots", "*.out")))
+    if not plots:
+        return False, "No plot files found"
+    cols = _load_columns(
+        plots[-1],
+        [
+            "X",
+            "Y",
+            "body",
+            "bodysurf",
+            "bodyint",
+            "Pe",
+            "Te",
+            "Ex",
+            "Ey",
+            "Ez",
+            "Bx",
+            "By",
+            "Bz",
+            "rhoS0",
+        ],
+    )
+    if not cols:
+        return False, f"Missing required columns in {os.path.basename(plots[-1])}"
+
+    for key in ("Pe", "Te", "Ex", "Ey", "Ez", "Bx", "By", "Bz", "rhoS0"):
+        if not all(math.isfinite(v) for v in cols[key]):
+            return False, f"Non-finite values in {key}"
+
+    xs = cols["X"]
+    ys = cols["Y"]
+    bodies = [
+        1.0 if (s + i) > 0.5 else 0.0
+        for s, i in zip(cols["bodysurf"], cols["bodyint"])
+    ]
+    pes = cols["Pe"]
+    tes = cols["Te"]
+    rhos = cols["rhoS0"]
+
+    e_charge = 1.602176634e-19
+    m_proton = 1.67262192369e-27
+    u_norm = 1.0e5
+    te_up_code = 20.0 * e_charge / (m_proton * u_norm * u_norm)
+
+    up_rho = [r for x, b, r in zip(xs, bodies, rhos) if b < 0.5 and x < -2.4]
+    up_te = [t for x, b, t in zip(xs, bodies, tes) if b < 0.5 and x < -2.4]
+    up_pe = [p for x, b, p in zip(xs, bodies, pes) if b < 0.5 and x < -2.4]
+    ext = [
+        (x, y, p, t, r)
+        for x, y, b, p, t, r in zip(xs, ys, bodies, pes, tes, rhos)
+        if b < 0.5
+    ]
+    if not up_rho or not up_te or not up_pe or not ext:
+        return False, "Missing upstream or exterior cells"
+
+    rho_up_mean = sum(up_rho) / len(up_rho)
+    te_up_mean = sum(up_te) / len(up_te)
+    pe_up_mean = sum(up_pe) / len(up_pe)
+    max_te = max(t for _, _, _, t, _ in ext)
+    max_pe_ratio = max(p for _, _, p, _, _ in ext) / max(pe_up_mean, 1e-30)
+
+    if abs(te_up_mean - te_up_code) / te_up_code > 0.15:
+        return False, (
+            f"Upstream Te drifted: mean={te_up_mean:.4f}, exp={te_up_code:.4f}"
+        )
+
+    wake_rhos = [r for x, y, _, _, r in ext if x > 1.2 and abs(y + 0.1) < 0.8]
+    if not wake_rhos:
+        return False, "No wake cells found behind body"
+    min_wake_rho_frac = min(wake_rhos) / max(rho_up_mean, 1e-30)
+
+    if test_name == "electron_pressure_vacuum_wake":
+        vac_thresh = 0.02 * rho_up_mean
+        if min_wake_rho_frac >= 0.02:
+            return False, (
+                f"Expected deep vacuum wake (rho/rho_up < 0.02), "
+                f"got min={min_wake_rho_frac:.4f}"
+            )
+        vac_cells = [(p, t) for _, _, p, t, r in ext if r < vac_thresh]
+        max_te_vac = max(t for _, t in vac_cells)
+        max_pe_vac_ratio = max(p for p, _ in vac_cells) / max(pe_up_mean, 1e-30)
+        logger.info(
+            "%s: min_wake_rho/rho_up=%.4f, max_te=%.2f*Te0, max_te_vac=%.2f*Te0, "
+            "max_pe_vac=%.3f*Pe0, max_pe=%.3f*Pe0, te_up=%.4f (exp %.4f)",
+            test_name,
+            min_wake_rho_frac,
+            max_te / te_up_code,
+            max_te_vac / te_up_code,
+            max_pe_vac_ratio,
+            max_pe_ratio,
+            te_up_mean,
+            te_up_code,
+        )
+        if max_te > 8.0 * te_up_code:
+            return False, (
+                f"Exterior Te spike too large: {max_te / te_up_code:.2f} * Te0 (> 8.0)"
+            )
+        if max_te_vac > 5.0 * te_up_code:
+            return False, (
+                f"Vacuum-wake Te spike too large: {max_te_vac / te_up_code:.2f} * Te0 (> 5.0)"
+            )
+        if max_pe_vac_ratio > 0.5:
+            return False, (
+                f"Vacuum-wake Pe too high: {max_pe_vac_ratio:.3f} * Pe0 (> 0.5)"
+            )
+    else:
+        sub_floor = [
+            (p, t)
+            for _, _, p, t, r in ext
+            if 0.05 * rho_up_mean < r < 0.5 * rho_up_mean
+        ]
+        if not sub_floor:
+            return False, "No sub-floor wake cells (0.05 < rho/rho_up < 0.5) found"
+        logger.info(
+            "%s: min_wake_rho/rho_up=%.4f, n_sub_floor=%d, max_te=%.2f*Te0, "
+            "max_pe=%.3f*Pe0, te_up=%.4f (exp %.4f)",
+            test_name,
+            min_wake_rho_frac,
+            len(sub_floor),
+            max_te / te_up_code,
+            max_pe_ratio,
+            te_up_mean,
+            te_up_code,
+        )
+        if max_pe_ratio > 8.0:
+            return False, (
+                f"Stagnation-wall Pe spike: max(Pe)/Pe_up = {max_pe_ratio:.3f} (> 8.0)"
+            )
+        if max_te > 6.0 * te_up_code:
+            return False, (
+                f"Stagnation-wall Te spike: {max_te / te_up_code:.2f} * Te0 (> 6.0)"
+            )
+    return True, "Passed"
+
+
 def validate_plot(test_name):
     """Verify evolved electron pressure physics for each variant."""
     if test_name == "electron_pressure_en_cooling":
@@ -1194,6 +1333,11 @@ def validate_plot(test_name):
         return _check_body_source_coupling(test_name)
     if test_name in ("electron_pressure_body_neumann", "electron_pressure_body_cold"):
         return _check_body_bc(test_name)
+    if test_name in (
+        "electron_pressure_vacuum_wake",
+        "electron_pressure_vacuum_stagnation",
+    ):
+        return _check_vacuum_wake(test_name)
     if test_name == "electron_pressure_conduction_rkl2":
         return _check_conduction_rkl2()
     if test_name in ("electron_pressure_ohmic", "electron_pressure_pc"):

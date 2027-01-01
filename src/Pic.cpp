@@ -435,17 +435,11 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
         distribute_FabArray(centerPeRho[iLev], boxArray(iLev),
                             DistributionMap(iLev), 1, get_n_ghost(),
                             doMoveData);
-        distribute_FabArray(centerPeTe[iLev], boxArray(iLev),
-                            DistributionMap(iLev), 1, get_n_ghost(),
-                            doMoveData);
         distribute_FabArray(nodePeVec[iLev], node_box_array(iLev),
                             DistributionMap(iLev), 3, get_n_ghost(),
                             doMoveData);
         distribute_FabArray(nodePeRho[iLev], node_box_array(iLev),
                             DistributionMap(iLev), 1, get_n_ghost(),
-                            doMoveData);
-        distribute_FabArray(nodePeAux[iLev], node_box_array(iLev),
-                            DistributionMap(iLev), 4, get_n_ghost(),
                             doMoveData);
       }
       if (useAnisoPe || useLe2009Pe) {

@@ -1614,19 +1614,26 @@ void Pic::apply_centerPe_body_bc(int iLev, MultiFab& mf) {
   MultiFab::Copy(pSrc, mf, 0, 0, nComp, nGCopy);
   pSrc.FillBoundary(Geom(iLev).periodicity());
 
+  const bool rhoReady = hasRho && centerPeRho[iLev].nGrow() >= 1;
   MultiFab rhoSrc;
+  const MultiFab* rhoPtr = nullptr;
   if (hasRho) {
-    rhoSrc.define(ba, dm, 1, 1);
-    rhoSrc.setVal(0.0);
-    MultiFab::Copy(rhoSrc, centerPeRho[iLev], 0, 0, 1, 0);
-    rhoSrc.FillBoundary(Geom(iLev).periodicity());
-    if (iLev > 0 && !centerPeRho[iLev - 1].empty()) {
-      fill_fine_lev_bny_from_coarse(
-          centerPeRho[iLev - 1], rhoSrc, 0, 1, refRatio(iLev - 1),
-          Geom(iLev - 1), Geom(iLev), cell_status(iLev), *get_cell_interp());
+    if (rhoReady) {
+      rhoPtr = &centerPeRho[iLev];
+    } else {
+      rhoSrc.define(ba, dm, 1, 1);
+      rhoSrc.setVal(0.0);
+      MultiFab::Copy(rhoSrc, centerPeRho[iLev], 0, 0, 1, 0);
+      rhoSrc.FillBoundary(Geom(iLev).periodicity());
+      if (iLev > 0 && !centerPeRho[iLev - 1].empty()) {
+        fill_fine_lev_bny_from_coarse(
+            centerPeRho[iLev - 1], rhoSrc, 0, 1, refRatio(iLev - 1),
+            Geom(iLev - 1), Geom(iLev), cell_status(iLev), *get_cell_interp());
+      }
+      apply_pe_zero_gradient_bc(iLev, rhoSrc);
+      apply_fake2d_k_clamp(rhoSrc);
+      rhoPtr = &rhoSrc;
     }
-    apply_pe_zero_gradient_bc(iLev, rhoSrc);
-    apply_fake2d_k_clamp(rhoSrc);
   }
 
   iMultiFab filled(ba, dm, 1, 1);
@@ -1652,7 +1659,7 @@ void Pic::apply_centerPe_body_bc(int iLev, MultiFab& mf) {
     const Array4<Real>& arrMf = mf[mfi].array();
     const Array4<Real const>& arrP = pSrc[mfi].const_array();
     const Array4<Real const> arrRho =
-        hasRho ? rhoSrc[mfi].const_array() : Array4<Real const>();
+        hasRho ? (*rhoPtr)[mfi].const_array() : Array4<Real const>();
     const Array4<int const>& arrF = filled[mfi].const_array();
     const Array4<int>& arrFn = filledNext[mfi].array();
     const Box pBox = pSrc[mfi].box();
@@ -1974,7 +1981,7 @@ void Pic::compute_node_electron_pressure(int iLev, const MultiFab& nodeNe,
 void Pic::init_electron_pressure(int iLev) {
   // Start from the coupled MHD Pe (when available) or the algebraic polytropic
   // closure evaluated on the current ion density.
-  compute_electron_density(iLev, nodePeRho[iLev], centerPeRho[iLev], false);
+  update_electron_density_from_hybrid(iLev);
 
   const Real p0 = electronDensity0 * electronTemperature;
   const Real invRho0 = (electronDensity0 > 0.0) ? 1.0 / electronDensity0 : 0.0;
@@ -2158,7 +2165,7 @@ void Pic::fill_new_electron_pressure() {
   }
   if (peStateInitialized_) {
     for (int iLev = 0; iLev < n_lev(); ++iLev) {
-      compute_electron_density(iLev, nodePeRho[iLev], centerPeRho[iLev], false);
+      update_electron_density_from_hybrid(iLev);
     }
     update_max_evolved_Te();
   }
@@ -2171,7 +2178,7 @@ void Pic::refresh_new_electron_pressure() {
 
   // Populate newly activated level-0 cells from coupled MHD Pe (when
   // available) or the algebraic polytropic closure.
-  compute_electron_density(0, nodePeRho[0], centerPeRho[0], false);
+  update_electron_density_from_hybrid(0);
 
   const Real p0 = electronDensity0 * electronTemperature;
   const Real invRho0 = (electronDensity0 > 0.0) ? 1.0 / electronDensity0 : 0.0;
@@ -2297,26 +2304,63 @@ void Pic::compute_electron_density(int iLev, MultiFab& nodalRho,
 }
 
 //==========================================================
-// Te = Pe/n_e at the cell centers, with fresh ghosts. Solver scratch for the
-// conductivity, not a diagnostic source; see the Te block in
-// write_amrex_field().
-void Pic::compute_electron_temperature(int iLev) {
-  const Real peMinLocal = peMin;
-  const Real rhoFloor = rhoMinOhm;
-
-  for (MFIter mfi(centerPeTe[iLev], stream_ordered_mfi()); mfi.isValid();
-       ++mfi) {
-    const Box& box = mfi.validbox();
-    const Array4<Real>& arrTe = centerPeTe[iLev][mfi].array();
-    const Array4<Real const>& arrPe = centerPeState[iLev][mfi].array();
-    const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].array();
-    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-      const Real ne = amrex::max(arrRho(i, j, k), rhoFloor);
-      arrTe(i, j, k) = amrex::max(arrPe(i, j, k, 0), peMinLocal) / ne;
-    });
+Real Pic::pe_vacuum_density() const {
+  if (peVacDensityFrac <= static_cast<Real>(0.0)) {
+    return static_cast<Real>(0.0);
   }
-  apply_pe_zero_gradient_bc(iLev, centerPeTe[iLev]);
-  apply_fake2d_k_clamp(centerPeTe[iLev]);
+  const Real rhoRef = (electronDensity0 > static_cast<Real>(0.0))
+                          ? electronDensity0
+                          : rhoMinOhm;
+  return amrex::max(peVacDensityFrac * rhoRef, static_cast<Real>(1e-10));
+}
+
+//==========================================================
+void Pic::update_electron_density_from_hybrid(int iLev) {
+  if (iLev < 0 || iLev >= n_lev() || centerPeRho[iLev].empty())
+    return;
+  const MultiFab& hyb = hybrid_moments(iLev);
+  if (!hyb.empty()) {
+    const Real inv2d = (nDim > 2) ? Real(0.125) : Real(0.25);
+    const int rhoComp = iRhoQ_;
+    for (MFIter mfi(centerPeRho[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
+      const Box& box = mfi.validbox();
+      const Array4<Real>& centerArr = centerPeRho[iLev][mfi].array();
+      const Array4<Real const>& nodeArr = hyb[mfi].const_array();
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        if (nDim > 2) {
+          centerArr(i, j, k) = inv2d * (nodeArr(i, j, k, rhoComp) +
+                                        nodeArr(i + 1, j, k, rhoComp) +
+                                        nodeArr(i, j + 1, k, rhoComp) +
+                                        nodeArr(i + 1, j + 1, k, rhoComp) +
+                                        nodeArr(i, j, k + 1, rhoComp) +
+                                        nodeArr(i + 1, j, k + 1, rhoComp) +
+                                        nodeArr(i, j + 1, k + 1, rhoComp) +
+                                        nodeArr(i + 1, j + 1, k + 1, rhoComp));
+        } else {
+          centerArr(i, j, k) = inv2d * (nodeArr(i, j, k, rhoComp) +
+                                        nodeArr(i + 1, j, k, rhoComp) +
+                                        nodeArr(i, j + 1, k, rhoComp) +
+                                        nodeArr(i + 1, j + 1, k, rhoComp));
+        }
+      });
+    }
+  } else {
+    compute_electron_density(iLev, nodePeRho[iLev], centerPeRho[iLev], false);
+  }
+  const bool needRhoGhosts =
+      (use_body() && bodyPeBC_ == ElectronBodyBC::Cold) ||
+      (heatCondKappa0 > static_cast<Real>(0.0));
+  if (needRhoGhosts) {
+    centerPeRho[iLev].FillBoundary(Geom(iLev).periodicity());
+    if (iLev > 0 && !centerPeRho[iLev - 1].empty()) {
+      fill_fine_lev_bny_from_coarse(
+          centerPeRho[iLev - 1], centerPeRho[iLev], 0, 1, refRatio(iLev - 1),
+          Geom(iLev - 1), Geom(iLev), cell_status(iLev), *get_cell_interp());
+    }
+    apply_pe_zero_gradient_bc(iLev, centerPeRho[iLev]);
+    apply_fake2d_k_clamp(centerPeRho[iLev]);
+  }
 }
 
 //==========================================================
@@ -2338,6 +2382,7 @@ void Pic::update_max_evolved_Te() {
   }
   const Real peMinLocal = peMin;
   const Real rhoFloor = amrex::max(rhoMinOhm, static_cast<Real>(1e-10));
+  const Real rhoVacSkip = pe_vacuum_density();
   const bool hasBody = use_body();
 
   for (int iLev = 0; iLev < n_lev(); ++iLev) {
@@ -2349,21 +2394,21 @@ void Pic::update_max_evolved_Te() {
     auto const& peArrays = centerPeState[iLev].const_arrays();
     auto const& rhoArrays = centerPeRho[iLev].const_arrays();
     auto const& cStatArrays = cell_status(iLev).const_arrays();
-    Real teMax = ParReduce(TypeList<ReduceOpMax>{}, TypeList<Real>{},
-                           centerPeState[iLev], IntVect(0),
-                           [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
-                               noexcept -> GpuTuple<Real> {
-                                 const int st = cStatArrays[nb](i, j, k);
-                                 if ((hasBody && bit::is_body(st)) ||
-                                     (hasFiner && bit::is_refined(st)))
-                                   return 0.0;
-                                 const Real ne = rhoArrays[nb](i, j, k);
-                                 if (ne <= 0.0)
-                                   return 0.0;
-                                 const Real pe = amrex::max(
-                                     peArrays[nb](i, j, k, 0), peMinLocal);
-                                 return pe / amrex::max(ne, rhoFloor);
-                               });
+    Real teMax = ParReduce(
+        TypeList<ReduceOpMax>{}, TypeList<Real>{}, centerPeState[iLev],
+        IntVect(0),
+        [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+            noexcept -> GpuTuple<Real> {
+              const int st = cStatArrays[nb](i, j, k);
+              if ((hasBody && bit::is_body(st)) ||
+                  (hasFiner && bit::is_refined(st)))
+                return 0.0;
+              const Real ne = rhoArrays[nb](i, j, k);
+              if (rhoVacSkip > static_cast<Real>(0.0) && ne <= rhoVacSkip)
+                return 0.0;
+              const Real pe = amrex::max(peArrays[nb](i, j, k, 0), peMinLocal);
+              return pe / amrex::max(ne, rhoFloor);
+            });
     ParallelDescriptor::ReduceRealMax(teMax);
     maxEvolvedTe_[iLev] = (teMax > 0.0) ? teMax : electronTemperature;
   }
@@ -2408,14 +2453,26 @@ void Pic::add_ohmic_heating(int iLev, Real dt) {
 
   const Real gammaM1 = electronGamma - 1.0;
   const Real peMinLocal = peMin;
+  const Real rhoVacGate = pe_vacuum_density();
   const int nComps = nPeComps_;
   for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
        ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
     const Array4<Real const>& arrQ = centerPe[iLev][mfi].const_array();
+    const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].const_array();
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-      const Real dPe = dt * gammaM1 * arrQ(i, j, k);
+      Real weight = static_cast<Real>(1.0);
+      if (rhoVacGate > static_cast<Real>(0.0)) {
+        const Real ne = arrRho(i, j, k);
+        if (ne <= static_cast<Real>(0.0))
+          return;
+        if (ne < rhoVacGate) {
+          const Real w = ne / rhoVacGate;
+          weight = w * w;
+        }
+      }
+      const Real dPe = weight * dt * gammaM1 * arrQ(i, j, k);
       if (dPe > 0.0) {
         arrPe(i, j, k, 0) = amrex::max(arrPe(i, j, k, 0) + dPe, peMinLocal);
         if (nComps > 1) {
@@ -2909,15 +2966,11 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
 
   electron_velocity_at_nodes(iLev);
   // Keep cell-centered n_e fresh before advection so #ELECTRONBODY cold ghosts
-  // use the current step's exterior density.
-  nodePeRho[iLev].FillBoundary(Geom(iLev).periodicity());
-  average_node_to_center(nodePeRho[iLev], centerPeRho[iLev]);
+  // and vacuum regularization use the current step's smoothed exterior density.
+  update_electron_density_from_hybrid(iLev);
   advect_electron_pressure(iLev, dt);
   add_ohmic_heating(iLev, dt);
   apply_electron_pressure_sources(iLev, dt);
-
-  compute_electron_density(iLev, nodePeRho[iLev], centerPeRho[iLev], false);
-  compute_electron_temperature(iLev);
 
   // A no-op each when heatCondKappa0 is 0 / #ELECTRONCOLLISION is absent.
   apply_electron_heat_conduction(iLev, dt);
@@ -2926,6 +2979,81 @@ void Pic::update_Pe_hybrid(int iLev, Real dt) {
   if (useAnisoPe) {
     apply_electron_isotropization(iLev, dt);
   }
+
+  // One-sided, dt-consistent vacuum Pe regularization (disabled when
+  // peVacDensityFrac == 0), applied after thermal operators and before
+  // deliberate photochemical/body boundary conditions:
+  // - Empty cells (ne <= 0) cannot hold ghost pressure (reset to peMin).
+  // - Deep-vacuum cells (0 < ne < rhoVac) relax excess Pe > Pe_poly(ne)
+  //   point-implicitly at physical rate (c_s0 / dx_min) * (1 - w^2)^2 / w^2
+  //   (w = ne / rhoVac), which is C^1 smooth at w = 1, converges as dt -> 0,
+  //   never warms cold wakes, leaves normal plasma (ne >= rhoVac) untouched,
+  //   and scales CGL PePar proportionally to preserve PePar / PePerp.
+  const Real rhoVac = pe_vacuum_density();
+  if (rhoVac > static_cast<Real>(0.0)) {
+    const Real p0 = electronDensity0 * electronTemperature;
+    const Real invRho0 =
+        (electronDensity0 > 0.0) ? (1.0 / electronDensity0) : 0.0;
+    const Real gammaE = electronGamma;
+    const Real te0 = electronTemperature;
+    const Real peMinLocal = peMin;
+    const Real cs0 =
+        std::sqrt(amrex::max(gammaE * te0, static_cast<Real>(0.0)));
+    const Real* invDxGeom = Geom(iLev).InvCellSize();
+    const IntVect domLen = Geom(iLev).Domain().length();
+    Real maxInvDx = 0.0;
+    for (int d = 0; d < nDim; ++d) {
+      if (domLen[d] > 1) {
+        maxInvDx = amrex::max(maxInvDx, invDxGeom[d]);
+      }
+    }
+    const Real nu0Dt = dt * cs0 * maxInvDx;
+    const bool hasBody = use_body() && !cell_status(iLev).empty();
+    const int nComps = nPeComps_;
+    for (MFIter mfi(centerPeState[iLev], stream_ordered_mfi()); mfi.isValid();
+         ++mfi) {
+      const Box& box = mfi.validbox();
+      const Array4<Real>& arrPe = centerPeState[iLev][mfi].array();
+      const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].const_array();
+      const Array4<int const> arrStat =
+          hasBody ? cell_status(iLev)[mfi].const_array() : Array4<int const>();
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        if (hasBody && bit::is_body(arrStat(i, j, k)))
+          return;
+        const Real ne = amrex::max(arrRho(i, j, k), static_cast<Real>(0.0));
+        if (ne <= static_cast<Real>(0.0)) {
+          for (int c = 0; c < nComps; ++c)
+            arrPe(i, j, k, c) = peMinLocal;
+        } else if (ne < rhoVac) {
+          const Real pCur = arrPe(i, j, k, 0);
+          const Real pPoly = amrex::max(
+              polytropic_closure(ne, p0, invRho0, gammaE, te0), peMinLocal);
+          if (pCur > pPoly) {
+            const Real w = ne / rhoVac;
+            const Real w2 = w * w;
+            const Real oneMinusW2 = static_cast<Real>(1.0) - w2;
+            const Real alpha = nu0Dt * (oneMinusW2 * oneMinusW2) /
+                               amrex::max(w2, static_cast<Real>(1e-12));
+            const Real pNew = amrex::max((pCur + alpha * pPoly) /
+                                             (static_cast<Real>(1.0) + alpha),
+                                         peMinLocal);
+            arrPe(i, j, k, 0) = pNew;
+            if (nComps > 1) {
+              const Real scale = (pCur > static_cast<Real>(0.0))
+                                     ? (pNew / pCur)
+                                     : static_cast<Real>(1.0);
+              const Real pParMax = amrex::max(
+                  peMinLocal, static_cast<Real>(3.0) * pNew -
+                                  static_cast<Real>(2.0) * peMinLocal);
+              arrPe(i, j, k, 1) =
+                  std::clamp(arrPe(i, j, k, 1) * scale, peMinLocal, pParMax);
+            }
+          }
+        }
+      });
+    }
+  }
+
   apply_photochem_electron_bc(iLev, dt, false);
 
   apply_centerPe_BC(iLev);
@@ -3085,52 +3213,55 @@ void Pic::apply_electron_pressure_sources(int iLev, Real dt) {
 }
 
 //==========================================================
-// Electron velocity u_e = (J_i - J_tot) / (e * n_e) on the NODES, using
-// charge-weighted sums over all kinetic ion species so multi-species runs
-// stay consistent with compute_electron_density().
+// Electron velocity u_e = J_i / rho_q - J_tot / (4*pi*max(rho_q, rhoMinOhm))
+// on the NODES, using smoothed, body-masked, AMR-filled hybrid_moments(iLev).
+// Dividing J_i by true rho_q (rather than max(rho_q, rhoMinOhm)) avoids
+// artificial stagnation walls (div u_e << 0) whenever 0 < rho_q < rhoMinOhm,
+// while the Hall drift keeps the rhoMinOhm floor and tapers smoothly to 0 in
+// deep vacuum (rho_q < rhoVac).
 void Pic::electron_velocity_at_nodes(int iLev) {
   BL_PROFILE("Pic::electron_velocity_at_nodes");
 
-  curl_center_to_node(centerB[iLev], nodeJ[iLev], Geom(iLev).InvCellSize());
-  nodeJ[iLev].FillBoundary(Geom(iLev).periodicity());
+  if (useHallTerm ||
+      (useOhmicHeating && (etaResistivity > 0.0 || hasRegionalResistivity_))) {
+    curl_center_to_node(centerB[iLev], nodeJ[iLev], Geom(iLev).InvCellSize());
+    nodeJ[iLev].FillBoundary(Geom(iLev).periodicity());
+  }
 
-  nodePeRho[iLev].setVal(0.0);
-  nodePeVec[iLev].setVal(0.0);
-  for (int s : kineticSpecies_) {
-    const Real qomFactor = species_charge_to_mass(s);
-    if (qomFactor == 0.0)
-      continue;
-    for (MFIter mfi(nodePeRho[iLev], stream_ordered_mfi()); mfi.isValid();
-         ++mfi) {
-      const Box& box = mfi.validbox();
-      const Array4<Real>& arrNe = nodePeRho[iLev][mfi].array();
-      const Array4<Real>& arrJi = nodePeVec[iLev][mfi].array();
-      const Array4<Real const>& arrMom = nodePlasma[s][iLev][mfi].const_array();
-      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-        arrNe(i, j, k) += qomFactor * arrMom(i, j, k, iRho_);
-        for (int d = 0; d < nDim3; ++d) {
-          arrJi(i, j, k, d) += qomFactor * arrMom(i, j, k, iMx_ + d);
-        }
-      });
-    }
+  const MultiFab& hyb = hybrid_moments(iLev);
+  if (hyb.empty()) {
+    nodePeVec[iLev].setVal(0.0);
+    return;
   }
 
   const Real invFourPILocal = 1.0 / fourPI;
   const Real rhoFloor = rhoMinOhm;
+  const Real rhoTiny = amrex::max(static_cast<Real>(1e-6) * electronDensity0,
+                                  static_cast<Real>(1e-12));
+  const Real rhoVacHall = pe_vacuum_density();
+  const bool useHall = useHallTerm;
+  const int rhoComp = iRhoQ_;
+  const int jixComp = iJix_;
 
   for (MFIter mfi(nodePeVec[iLev], stream_ordered_mfi()); mfi.isValid();
        ++mfi) {
     const Box& box = mfi.validbox();
     const Array4<Real>& arrUe = nodePeVec[iLev][mfi].array();
-    const Array4<Real const>& arrNe = nodePeRho[iLev][mfi].const_array();
+    const Array4<Real const>& arrHyb = hyb[mfi].const_array();
     const Array4<Real const>& arrJ = nodeJ[iLev][mfi].const_array();
     parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
-      const Real rho = arrNe(i, j, k);
-      if (rho > 0.0) {
-        const Real invRho = 1.0 / amrex::max(rho, rhoFloor);
+      const Real rho = arrHyb(i, j, k, rhoComp);
+      if (rho > rhoTiny) {
+        const Real invRhoUi = static_cast<Real>(1.0) / rho;
+        Real hallCoef = useHall ? (invFourPILocal / amrex::max(rho, rhoFloor))
+                                : static_cast<Real>(0.0);
+        if (useHall && rhoVacHall > static_cast<Real>(0.0) &&
+            rho < rhoVacHall) {
+          hallCoef *= (rho / rhoVacHall);
+        }
         for (int d = 0; d < nDim3; ++d) {
-          arrUe(i, j, k, d) =
-              (arrUe(i, j, k, d) - arrJ(i, j, k, d) * invFourPILocal) * invRho;
+          arrUe(i, j, k, d) = arrHyb(i, j, k, jixComp + d) * invRhoUi -
+                              arrJ(i, j, k, d) * hallCoef;
         }
       } else {
         for (int d = 0; d < nDim3; ++d) {
@@ -3323,9 +3454,11 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         const Array4<Real>& arrOut = peAniso1[mfi].array();
         const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
         const Array4<Real const>& arrB = bTot[mfi].const_array();
+        const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].const_array();
         const Array4<int const> arrStat =
             hasBody ? cell_status(iLev)[mfi].const_array()
                     : Array4<int const>();
+        const Real rhoVacGate = pe_vacuum_density();
 
         parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
           amrex::ignore_unused(invDxZ);
@@ -3403,16 +3536,31 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
             bbGradEff = wB * bbGrad + (1.0 - wB) * (divUe / 3.0);
           }
 
+          Real parRate = 2.0 * bbGradEff;
+          Real perpRate = divUe - bbGradEff;
+          if (rhoVacGate > static_cast<Real>(0.0)) {
+            const Real neCell =
+                amrex::max(arrRho(i, j, k), static_cast<Real>(0.0));
+            if (neCell < rhoVacGate) {
+              const Real w = neCell / rhoVacGate;
+              const Real w2 = w * w;
+              if (parRate < static_cast<Real>(0.0))
+                parRate *= w2;
+              if (perpRate < static_cast<Real>(0.0))
+                perpRate *= w2;
+            }
+          }
+
           if (compExp) {
-            arrOut(i, j, k, 0) = amrex::max(
-                pAdv[0] * std::exp(-2.0 * bbGradEff * dtSub), peMinLocal);
-            arrOut(i, j, k, 1) = amrex::max(
-                pAdv[1] * std::exp(-(divUe - bbGradEff) * dtSub), peMinLocal);
+            arrOut(i, j, k, 0) =
+                amrex::max(pAdv[0] * std::exp(-parRate * dtSub), peMinLocal);
+            arrOut(i, j, k, 1) =
+                amrex::max(pAdv[1] * std::exp(-perpRate * dtSub), peMinLocal);
           } else {
-            arrOut(i, j, k, 0) = amrex::max(
-                pAdv[0] - dtSub * 2.0 * pAdv[0] * bbGradEff, peMinLocal);
-            arrOut(i, j, k, 1) = amrex::max(
-                pAdv[1] - dtSub * pAdv[1] * (divUe - bbGradEff), peMinLocal);
+            arrOut(i, j, k, 0) =
+                amrex::max(pAdv[0] - dtSub * pAdv[0] * parRate, peMinLocal);
+            arrOut(i, j, k, 1) =
+                amrex::max(pAdv[1] - dtSub * pAdv[1] * perpRate, peMinLocal);
           }
         });
       }
@@ -3487,8 +3635,10 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
       const Array4<Real const>& arrP1 = centerPeState[iLev][mfi].const_array();
       const Array4<Real>& arrPeNew = centerPe[iLev][mfi].array();
       const Array4<Real const>& arrUe = nodePeVec[iLev][mfi].const_array();
+      const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].const_array();
       const Array4<int const> arrStat =
           hasBody ? cell_status(iLev)[mfi].const_array() : Array4<int const>();
+      const Real rhoVacGate = pe_vacuum_density();
 
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
         amrex::ignore_unused(invDxZ);
@@ -3514,12 +3664,21 @@ void Pic::advect_electron_pressure(int iLev, Real dt) {
         const Real pAdv = amrex::max(
             0.5 * arrP0(i, j, k) + 0.5 * (arrP1(i, j, k, 0) - dtSub * divFlux1),
             peMinLocal);
+        Real divUeEff = divUe;
+        if (divUeEff < static_cast<Real>(0.0) &&
+            rhoVacGate > static_cast<Real>(0.0)) {
+          const Real ne = amrex::max(arrRho(i, j, k), static_cast<Real>(0.0));
+          if (ne < rhoVacGate) {
+            const Real w = ne / rhoVacGate;
+            divUeEff *= w * w;
+          }
+        }
         if (compExp) {
-          arrPeNew(i, j, k) =
-              amrex::max(pAdv * std::exp(-gammaM1 * divUe * dtSub), peMinLocal);
+          arrPeNew(i, j, k) = amrex::max(
+              pAdv * std::exp(-gammaM1 * divUeEff * dtSub), peMinLocal);
         } else {
           arrPeNew(i, j, k) =
-              amrex::max(pAdv - dtSub * gammaM1 * pAdv * divUe, peMinLocal);
+              amrex::max(pAdv - dtSub * gammaM1 * pAdv * divUeEff, peMinLocal);
         }
       });
     }
@@ -3564,6 +3723,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
 
   const Real peMinLocal = peMin;
   const Real rhoFloor = rhoMinOhm;
+  const Real rhoVac = pe_vacuum_density();
   const Real kappa0Eff = heatCondKappa0 * kappaScale;
   const Real fAlign = fieldAlignedConduction ? fieldAlignedFraction : 0.0;
   const Real bMin2 = fieldAlignedBMin * fieldAlignedBMin;
@@ -3579,18 +3739,24 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
   const int dkBodyMax = (nDim > 2 && !isFake2D) ? 1 : 0;
 
   // Ghost-filled density and total magnetic field (1 ghost layer is enough for
-  // face averages).
-  MultiFab rhoGhost(ba, dm, 1, 1);
-  MultiFab::Copy(rhoGhost, rho, 0, 0, 1, 0);
-  rhoGhost.FillBoundary(Geom(iLev).periodicity());
-  if (iLev > 0 && &rho == &centerPeRho[iLev] &&
-      !centerPeRho[iLev - 1].empty()) {
-    fill_fine_lev_bny_from_coarse(
-        centerPeRho[iLev - 1], rhoGhost, 0, 1, refRatio(iLev - 1),
-        Geom(iLev - 1), Geom(iLev), cell_status(iLev), *get_cell_interp());
+  // face averages). Reuse centerPeRho[iLev] directly when its ghosts are
+  // already populated by update_electron_density_from_hybrid().
+  const bool reuseRho = (&rho == &centerPeRho[iLev] && rho.nGrow() >= 1);
+  MultiFab rhoGhost;
+  if (!reuseRho) {
+    rhoGhost.define(ba, dm, 1, 1);
+    MultiFab::Copy(rhoGhost, rho, 0, 0, 1, 0);
+    rhoGhost.FillBoundary(Geom(iLev).periodicity());
+    if (iLev > 0 && &rho == &centerPeRho[iLev] &&
+        !centerPeRho[iLev - 1].empty()) {
+      fill_fine_lev_bny_from_coarse(
+          centerPeRho[iLev - 1], rhoGhost, 0, 1, refRatio(iLev - 1),
+          Geom(iLev - 1), Geom(iLev), cell_status(iLev), *get_cell_interp());
+    }
+    apply_pe_zero_gradient_bc(iLev, rhoGhost);
+    apply_fake2d_k_clamp(rhoGhost);
   }
-  apply_pe_zero_gradient_bc(iLev, rhoGhost);
-  apply_fake2d_k_clamp(rhoGhost);
+  const MultiFab& rhoUse = reuseRho ? rho : rhoGhost;
 
   MultiFab bGhost(ba, dm, nDim3, 1);
   if (bTot.nGrow() >= 1) {
@@ -3640,12 +3806,17 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
       const Box box = fbox & gbox;
       const Array4<Real>& arrTe = teMF[mfi].array();
       const Array4<Real const>& arrPe = peMF[mfi].const_array();
-      const Array4<Real const>& arrRho = rhoGhost[mfi].const_array();
+      const Array4<Real const>& arrRho = rhoUse[mfi].const_array();
       const Array4<int const> arrStat =
           hasBody ? cell_status(iLev)[mfi].const_array() : Array4<int const>();
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
         if (hasBody && bit::is_body(arrStat(i, j, k))) {
           arrTe(i, j, k) = isColdBody ? bodyTe : static_cast<Real>(0.0);
+          return;
+        }
+        if (rhoVac > static_cast<Real>(0.0) &&
+            arrRho(i, j, k) <= static_cast<Real>(0.0)) {
+          arrTe(i, j, k) = static_cast<Real>(0.0);
           return;
         }
         const Real ne = amrex::max(arrRho(i, j, k), rhoFloor);
@@ -3765,7 +3936,7 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
       const Box& fbox = mfi.validbox();
       const Array4<Real>& arrK = faceCond[d][mfi].array();
       const Array4<Real const>& arrT = teWork[mfi].const_array();
-      const Array4<Real const>& arrRho = rhoGhost[mfi].const_array();
+      const Array4<Real const>& arrRho = rhoUse[mfi].const_array();
       const Array4<Real const>& arrB = bGhost[mfi].const_array();
       const Array4<int const> arrStat =
           hasBody ? cell_status(iLev)[mfi].const_array() : Array4<int const>();
@@ -3784,6 +3955,14 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
         const bool isBodyL = hasBody && bit::is_body(arrStat(iL, jL, kL));
         const bool isBodyR = hasBody && bit::is_body(arrStat(i, j, k));
         if ((isBodyL && isBodyR) || (!isColdBody && (isBodyL || isBodyR))) {
+          arrK(i, j, k, 0) = 0.0;
+          arrK(i, j, k, 1) = 0.0;
+          arrK(i, j, k, 2) = 0.0;
+          return;
+        }
+        if (rhoVac > static_cast<Real>(0.0) &&
+            ((!isBodyL && arrRho(iL, jL, kL) <= static_cast<Real>(0.0)) ||
+             (!isBodyR && arrRho(i, j, k) <= static_cast<Real>(0.0)))) {
           arrK(i, j, k, 0) = 0.0;
           arrK(i, j, k, 1) = 0.0;
           arrK(i, j, k, 2) = 0.0;
@@ -3868,13 +4047,13 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
   // Maximum diffusion rate across cells on this level.
   Real maxDiffRate = 0.0;
   {
-    auto const& rhoArrays = rhoGhost.const_arrays();
+    auto const& rhoArrays = rhoUse.const_arrays();
     auto const& kX =
-        activeDir[ix_] ? faceCond[ix_].const_arrays() : rhoGhost.const_arrays();
+        activeDir[ix_] ? faceCond[ix_].const_arrays() : rhoUse.const_arrays();
     auto const& kY =
-        activeDir[iy_] ? faceCond[iy_].const_arrays() : rhoGhost.const_arrays();
+        activeDir[iy_] ? faceCond[iy_].const_arrays() : rhoUse.const_arrays();
     auto const& kZ = (nDim > 2 && activeDir[iz_]) ? faceCond[iz_].const_arrays()
-                                                  : rhoGhost.const_arrays();
+                                                  : rhoUse.const_arrays();
     const bool actX = activeDir[ix_];
     const bool actY = activeDir[iy_];
     const bool actZ = (nDim > 2 && activeDir[iz_]);
@@ -3889,6 +4068,9 @@ void Pic::solve_heat_conduction_scalar(int iLev, Real dt, MultiFab& state,
         [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
             noexcept -> GpuTuple<Real> {
               if (hasBody && bit::is_body(cStatArrays[nb](i, j, k)))
+                return 0.0;
+              if (rhoVac > static_cast<Real>(0.0) &&
+                  rhoArrays[nb](i, j, k) <= static_cast<Real>(0.0))
                 return 0.0;
               const Real ne = amrex::max(rhoArrays[nb](i, j, k), rhoFloor);
               Real lam = 0.0;
@@ -4214,6 +4396,7 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
     const Real invDxZ = (nDim > 2 && domLen[iz_] > 1) ? invDxGeom[iz_] : 0.0;
     const Real bMin2 = fieldAlignedBMin * fieldAlignedBMin;
     const Real rhoFloor = rhoMinOhm;
+    const Real rhoVac = pe_vacuum_density();
     const Real kappa0Perp = heatCondKappa0 * (2.0 / 3.0);
 
     MultiFab bHatMF(ba, dm, nDim3, 1);
@@ -4270,6 +4453,9 @@ void Pic::apply_electron_heat_conduction(int iLev, Real dt) {
       const Array4<Real const>& arrRho = centerPeRho[iLev][mfi].const_array();
 
       parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        if (rhoVac > static_cast<Real>(0.0) &&
+            arrRho(i, j, k) <= static_cast<Real>(0.0))
+          return;
         const Real ne = amrex::max(arrRho(i, j, k), rhoFloor);
         const Real pPar = amrex::max(arrS(i, j, k, 1), peMinLocal);
         const Real pPerp = amrex::max(arrPerp(i, j, k), peMinLocal);

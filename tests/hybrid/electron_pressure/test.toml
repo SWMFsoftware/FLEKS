@@ -73,3 +73,9 @@ requires = ["exo"]
 [cases.source_dilution]
 description = "Evolved electron pressure: photoionization Pe source dilution matches analytic Te(t)."
 requires = ["exo"]
+
+[cases.vacuum_stagnation]
+description = "Evolved electron pressure: high-Ohm-floor absorbing #BODY wake avoids stagnation-wall Pe spikes."
+
+[cases.vacuum_wake]
+description = "Evolved electron pressure: low-Ohm-floor true-vacuum wake behind absorbing #BODY stays finite and bounded."

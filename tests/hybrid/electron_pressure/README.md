@@ -33,6 +33,8 @@ Verification suite for the hybrid-PIC electron pressure models in FLEKS:
 | `biermann_2d` | 2D crossed `grad(ne) x grad(Te)` | Generates out-of-plane `Bz` via `-div(Pe)/rho_q` |
 | `body_neumann` | Absorbing `#BODY`, default Neumann `#ELECTRONBODY` | Bounded `Pe`, no rigid-piston spike, `Te == 0` inside body |
 | `body_cold` | Absorbing `#BODY`, `#ELECTRONBODY cold` + photochemical shell | `Te == bodyTeEV` inside `r < rPhotochem`, warm upstream, `Te == 0` inside body |
+| `vacuum_wake` | Absorbing `#BODY`, `#HALLTERM T`, low `rhoMinOhm = 0.01 n_sw` | Deep vacuum wake stays finite, `Pe/Te` bounded, upstream `Te` preserved |
+| `vacuum_stagnation` | Absorbing `#BODY`, `#HALLTERM T`, Mars-like `rhoMinOhm = 0.5 n_sw` | No stagnation-wall `Pe`/`Te` cavitation spike in `0 < rho < rhoMinOhm` |
 | `body_emission` | Absorbing `#BODY`, `#IONOSPHEREEMISSION` (`Te_emit = 1 eV`) | Shell `Pe` increases and `Te` mixes toward `1 eV` (above uncoupled dilution) |
 | `body_reservoir` | Absorbing `#BODY`, `#BODYRESERVOIR` (`Te_res = 1 eV`) | Reservoir `Pe` increases and `Te` matches `(n0*Te0 + dn*Te_res)/n` |
 | `source_dilution` | Uniform `#PHOTOIONIZATION` (`Te_new = 2 eV` vs `Te0 = 10 eV`) | Analytic `n(t)`, `Pe(t)`, `Te(t)` within `< 3%` |

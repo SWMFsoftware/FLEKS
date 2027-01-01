@@ -308,6 +308,9 @@ private:
   amrex::Real le2009B0 = 0.0;           // code units
   // Add the ambipolar E to the RK stages; needed once Pe is not polytropic.
   bool ambipolarInStages = true;
+  // Deep-vacuum density threshold as a fraction of electronDensity0
+  // (0 disables vacuum Pe regularization / Hall taper / compression gating).
+  amrex::Real peVacDensityFrac = 0.02;
   int nPeComps_ = 1;                // 1 (scalar Pe) or 2 (Pe, PePar)
   bool peStateInitialized_ = false; // centerPeState holds a valid field
   amrex::Vector<amrex::Real> maxEvolvedTe_;
@@ -578,14 +581,12 @@ private:
   amrex::Vector<int> centerNeutralDensFromSource_;
   amrex::Vector<amrex::MultiFab> centerPeTensor; // 6-comp symmetric Pe
                                                  // tensor
-  amrex::Vector<amrex::MultiFab> centerPeRho;    // n_e; read pointwise only
-                                                 // it carries no ghost BC
-  amrex::Vector<amrex::MultiFab> centerPeTe; // Te; conductivity scratch, NOT
-                                             // the reported Te
-  amrex::Vector<amrex::MultiFab> nodePeVec;  // u_e, then grad(Te), then q
-  amrex::Vector<amrex::MultiFab> nodePeRho;  // nodal ion charge density, then
-                                             // the collision stage's Pi
-  amrex::Vector<amrex::MultiFab> nodePeAux;  // (0) Te, (1..3) kappa_hat_dd
+  amrex::Vector<amrex::MultiFab> centerPeRho;    // smoothed n_e; ghosts filled
+                                                 // when cold-body BC or heat
+                                                 // conduction is active
+  amrex::Vector<amrex::MultiFab> nodePeVec;      // u_e, then grad(Te), then q
+  amrex::Vector<amrex::MultiFab> nodePeRho; // nodal ion charge density, then
+                                            // the collision stage's Pi
   amrex::Vector<amrex::Real> plasmaEnergy;
 
   bool isMomentsUpdated = false;
@@ -1815,10 +1816,13 @@ public:
   // coarse-fine interface nodes, which compute_ambipolar_E needs.
   void compute_electron_density(int iLev, amrex::MultiFab &nodalRho,
                                 amrex::MultiFab &cellRho, bool useGrownTile);
+  // Populate centerPeRho[iLev] from smoothed, body-masked, AMR-filled
+  // hybrid_moments(iLev) and fill its AMR and domain boundary ghosts.
+  void update_electron_density_from_hybrid(int iLev);
+  // Deep-vacuum density threshold for evolved Pe regularization.
+  amrex::Real pe_vacuum_density() const;
   void compute_node_electron_pressure(int iLev, const amrex::MultiFab &nodeNe,
                                       amrex::MultiFab &nodePe);
-  // Te = Pe/n_e at the cell centers, as conductivity scratch for the solver.
-  void compute_electron_temperature(int iLev);
   // Maximum evolved electron temperature (in code units) on active cells.
   amrex::Real max_evolved_Te(int iLev) const;
   void update_max_evolved_Te();
