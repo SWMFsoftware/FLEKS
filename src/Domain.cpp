@@ -22,18 +22,18 @@ bool Domain::find_parameter_owner(const std::string &command,
     "#ABSORB", "#ADAPTIVESOURCEPPC", "#AUTOSUBCYCLE", "#BFIELDBOXBOUNDARY",
     "#BODY", "#BODYBOUNDARY", "#BODYRESERVOIR", "#INNERBOUNDARY", "#BSUBCYCLE", "#CMAXE", "#COIL", "#COILWAVEFORM", "#COMOVING",
     "#CONSTANTPPV", "#CRUSTALFIELD", "#CRUSTALORIENTATION", "#DIPOLE", "#DISCONTINUITY", "#DISCRETIZATION",
-    "#DISCRETIZE", "#DIVB", "#DIVE", "#EFIELDSOLVER", "#ELECTRON",
+    "#DISCRETIZE", "#DIVB", "#DIVE", "#DYNAMICREGION", "#EFIELDSOLVER", "#ELECTRON",
     "#ELECTRONADVECTION", "#ELECTRONANISO", "#ELECTRONBODY", "#ELECTRONCOLLISION",
     "#ELECTRONCONDUCTION", "#ELECTRONHEATING", "#ELECTRONNEUTRALCOOLING", "#ELECTRONPRESSURE",
     "#ELECTRONTEMPERATURE", "#FADEEVIC", "#FASTMERGE",
     "#FIELDBOXBOUNDARY", "#FIELDINTEGRATOR", "#FIELDSUBCYCLE", "#FIXEDUMAX",
     "#FORCEFREEIC", "#GEMIC", "#HALLTERM", "#HYBRIDUPWIND", "#HYPERRESISTIVITY",
     "#INFLOW", "#IONOSPHERE", "#IONOSPHEREEMISSION", "#KINETICSOURCE", "#LAGGEDLIMITER", "#MAXCHARGEEXCHANGERATE",
-    "#MEMORY", "#MERGELIGHT", "#MINIMUMDENSITY", "#MINPARTICLESPERCELL", "#OHION",
+    "#MEMORY", "#MERGELIGHT", "#MINIMUMDENSITY", "#MINPARTICLESPERCELL", "#MOMENTFLUID", "#OHION",
     "#PARTICLEBOXBOUNDARY", "#PARTICLELEVRATIO", "#PARTICLEPUSHER", "#PARTICLES", "#PARTMODE",
-    "#PIC", "#PRESPLITTING", "#RANDOMPARTICLESLOCATION",
+    "#PIC", "#PICREGION", "#PRESPLITTING", "#RANDOMPARTICLESLOCATION",
     "#REGIONHYPERRESISTIVITY", "#REGIONRESISTIVITY", "#RESAMPLING", "#SPLITTING", "#OVERRIDESPLITTING",
-    "#RESISTIVITY", "#SELECTPARTICLE", "#SMOOTHE", "#SMOOTHJ", "#SMOOTHMOMENTS",
+    "#RESISTIVITY", "#SAVEDFLUID", "#SELECTPARTICLE", "#SMOOTHE", "#SMOOTHJ", "#SMOOTHMOMENTS",
     "#SOURCEPARTICLES", "#SUPID", "#TESTCASE", "#TOROIDALFIELD", "#TURBULENTINFLOW", "#UPWINDB", "#UPWINDE",
     "#VACUUM", "#WAVEBC", "#WAVEBCWINDOW", "#WAVEIC"
   };
@@ -234,7 +234,7 @@ void Domain::update(Real timeLimit) {
 
   regrid();
 
-  if (tc->loadBalance.is_time_to()) {
+  if (tc->loadBalance.is_time_to() || pic->needs_load_balance()) {
     load_balance();
   }
 
@@ -532,6 +532,11 @@ void Domain::set_ic() {
 
     fi->set_node_fluid();
 
+    // The boxes with the first PIC cells move to their processes before these
+    // cells get particles. Otherwise a few processes would create them all.
+    if (pic->find_first_pic_region())
+      load_balance();
+
     pic->fill_new_cells();
 
     write_plots(true);
@@ -673,6 +678,9 @@ void Domain::read_restart() {
     is.ignore(100000, '\n');
   }
 
+  // The region decides how the boxes are spread over the processes.
+  if (!doRestartFIOnly)
+    pic->read_restart_region();
   grid->restore_grid(bas);
 
   //----------------------------------------------------------------

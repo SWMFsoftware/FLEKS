@@ -224,6 +224,26 @@ def _check_restart_out(restart_out_dir, test_name):
         if not matches:
             return f"Missing MultiFab header matching {prefix}*_H in {restart_out_dir}"
 
+    if test_name and "momentfluid" in test_name.lower():
+        # The fluid state replaces the particles of a species. With a PIC region
+        # there are both, and the balance of the exchange between them.
+        is_mixed = "mixed" in test_name.lower()
+        is_region = "region" in test_name.lower()
+        prefixes = ["FLEKS1_fluid1"]
+        if not is_mixed:
+            prefixes.append("FLEKS1_fluid0")
+        if is_region:
+            prefixes.extend(["FLEKS1_exchange0", "FLEKS1_exchange1"])
+        for prefix in prefixes:
+            if not glob.glob(os.path.join(restart_out_dir, f"{prefix}*_H")):
+                return f"Missing {prefix}*_H in {restart_out_dir}"
+        # The map of a region that changes.
+        region_map = os.path.join(restart_out_dir, "FLEKS1_picRegion.txt")
+        if os.path.isfile(region_map) != test_name.lower().endswith("region_move"):
+            return f"{region_map} exists for a fixed region or is missing"
+        if not (is_mixed or is_region):
+            return None
+
     part_hdr = os.path.join(restart_out_dir, "FLEKS1_particles0", "Header")
     if not os.path.isfile(part_hdr):
         return f"Missing particle checkpoint header {part_hdr}"
@@ -290,6 +310,78 @@ def _build_restart_param(orig_param_text):
         "#STOP\n10                      MaxIter\n-1.0                    TimeMax",
     ]
     return "\n\n".join(parts) + "\n"
+
+
+def _run_extra(param, restart_in=None):
+    """Run a deck in a folder of its own.
+
+    Returns the exit code, the output and the path of a copy of the restart files.
+    """
+    path = os.path.join(RUN_DIR, "extra")
+    shutil.rmtree(path, ignore_errors=True)
+    saved = os.path.join(RUN_DIR, "extra_restart")
+    try:
+        for folder in ("plots", "restartOUT"):
+            os.makedirs(os.path.join(path, "PC", folder))
+        if restart_in:
+            shutil.copytree(restart_in, os.path.join(path, "PC", "restartIN"))
+        with open(os.path.join(path, "PARAM.in"), "w") as f:
+            f.write(param)
+        res = subprocess.run(
+            [os.path.realpath(os.path.join(RUN_DIR, "FLEKS.exe"))],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        shutil.rmtree(saved, ignore_errors=True)
+        shutil.move(os.path.join(path, "PC", "restartOUT"), saved)
+        return res.returncode, res.stdout + res.stderr, saved
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _check_needs_commands(restart_param, restart_out, commands, message):
+    """A restart without these commands must stop with a message. None if it does."""
+    param = restart_param
+    for command in commands:
+        param, n = re.subn(rf"(?m)^{command}\n(?:(?!#).*\n)*", "", param)
+        if n != 1:
+            return f"The deck has no {command}"
+    code, out, saved = _run_extra(param, restart_out)
+    shutil.rmtree(saved)
+    if code == 0 or message not in out:
+        return f"A restart without {commands} did not stop as expected"
+    return None
+
+
+def _check_former_fluid(orig_param, restart_param):
+    """Fluids that became particles leave old files in the restart folder. A
+    restart with fluids must not use them. None if it stops."""
+    # The second session also writes restart files, now without fluids.
+    param, n = re.subn(
+        r"(?ms)^#RUN\n.*?^#STOP",
+        "#RUN\n\n#MOMENTFLUID\nF\t\tuseMomentFluid\n\n#STOP",
+        orig_param,
+    )
+    if n != 1:
+        return "The deck needs one later session"
+    code, out, saved = _run_extra(param)
+    try:
+        if code != 0:
+            return "The change from fluids to particles failed"
+        if not glob.glob(os.path.join(saved, "*_fluid0_*")):
+            return "The restart folder has no old fluid files"
+        restart_in = saved + "_in"
+        shutil.rmtree(restart_in, ignore_errors=True)
+        os.rename(saved, restart_in)
+        code, out, saved = _run_extra(restart_param, restart_in)
+        shutil.rmtree(restart_in)
+        if code == 0 or "#MOMENTFLUID does not match" not in out:
+            return "A restart used the old files of fluids that became particles"
+        return None
+    finally:
+        shutil.rmtree(saved, ignore_errors=True)
 
 
 def validate_log(pic_diags=None, test_name=None):
@@ -390,6 +482,26 @@ def validate_log(pic_diags=None, test_name=None):
                 False,
                 f"Expected restarted log cycles {expected_cycles}, got {overlap_cycles}",
             )
+
+        if test_name and "region" in test_name.lower():
+            # Without both commands the run would be full PIC and lose the fluid.
+            cases = [(["#PICREGION"], "#PICREGION")]
+            cases.append((["#PICREGION", "#MOMENTFLUID"], "#MOMENTFLUID"))
+            if test_name.lower().endswith("region_move"):
+                # The region would jump back to its first position.
+                cases = [(["#DYNAMICREGION"] + c, name) for c, name in cases]
+                cases.append((["#DYNAMICREGION"], "#PICREGION"))
+            for commands, name in cases:
+                err = _check_needs_commands(
+                    restart_param, restart_out, commands, f"{name} does not match"
+                )
+                if err is not None:
+                    return False, err
+
+        if test_name and test_name.lower().endswith("momentfluid"):
+            err = _check_former_fluid(orig_param, restart_param)
+            if err is not None:
+                return False, err
 
         def _read_tallies_file(path):
             with open(path, "r") as tf:

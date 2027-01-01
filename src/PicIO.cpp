@@ -899,6 +899,7 @@ void Pic::save_restart_data() {
   }
 #endif
 
+  save_restart_region(prefix);
   if (usePIC && !parts.empty()) {
     constexpr int kNum = PicParticles::kNumRestartTallies;
     Vector<Real> tallyBuf(static_cast<size_t>(nSpecies) * kNum, 0.0);
@@ -939,6 +940,16 @@ void Pic::save_restart_data() {
   }
 
   for (int iPart = 0; iPart < parts.size(); iPart++) {
+    const int iFluid = fluid_index(iPart);
+    if (iFluid >= 0) {
+      write_restart_mf(momentFluid->get_state(iFluid),
+                       prefix + "_fluid" + std::to_string(iPart));
+      if (has_pic_region())
+        write_restart_mf(momentFluid->exchange_memory(iFluid),
+                         prefix + "_exchange" + std::to_string(iPart));
+    }
+    if (!has_particles(iPart))
+      continue;
     parts[iPart]->label_particles_outside_active_region();
     parts[iPart]->redistribute_particles();
     parts[iPart]->Checkpoint(restartDir,
@@ -970,12 +981,22 @@ void Pic::save_restart_header(std::ofstream& headerFile) {
                  << "\t\t\tsupID\n";
     }
     headerFile << "\n";
+
+    if (hasUsedFluid_) {
+      headerFile << "#SAVEDFLUID" + command_suffix;
+      headerFile << nSpecies << "\t\t\tnSpecies\n";
+      for (int i = 0; i < nSpecies; ++i)
+        headerFile << n_fluid_moment(i) << "\t\t\tnMoment\n";
+      headerFile << (has_pic_region() ? "T" : "F") << "\t\t\thasPicRegion\n";
+      headerFile << "\n";
+    }
   }
 }
 
 //==========================================================
 void Pic::read_restart() {
   Print() << "Pic::read_restart() start....." << std::endl;
+  check_restart_species();
 
   const std::string restartDir = component + "/restartIN/";
   const std::string prefix = restartDir + gridName;
@@ -1058,9 +1079,21 @@ void Pic::read_restart() {
   }
 
   for (int iPart = 0; iPart < parts.size(); iPart++) {
-    parts[iPart]->Restart(restartDir,
-                          gridName + "_particles" + std::to_string(iPart));
+    const int iFluid = fluid_index(iPart);
+    if (iFluid >= 0) {
+      read_restart_mf(momentFluid->get_state(iFluid),
+                      prefix + "_fluid" + std::to_string(iPart));
+      if (has_pic_region())
+        read_restart_mf(momentFluid->exchange_memory(iFluid),
+                        prefix + "_exchange" + std::to_string(iPart));
+    }
+    if (has_particles(iPart)) {
+      parts[iPart]->Restart(restartDir,
+                            gridName + "_particles" + std::to_string(iPart));
+    }
   }
+  if (momentFluid)
+    momentFluid->check_region();
   particlesInitialized = true;
 
   if (usePIC &&
@@ -1151,11 +1184,16 @@ void Pic::read_restart() {
     sum_moments();
     // div(E)-correction fields are full-PIC only.
     if (!useHybridPIC) {
-      if (finestLevel() == 0) {
+      if (!has_particle_species()) {
+        // sum_moments() has calculated the charge.
+      } else if (finestLevel() == 0) {
         sum_to_center(false);
-      } else if (doCorrectDivE && useSingleSolveDivE) {
+        // The first call only counts half of the charge of the particles.
+        if (momentFluid)
+          sum_to_center(false);
+      } else if (use_divE_correction() && useSingleSolveDivE) {
         sum_to_center_single_solve(false);
-      } else if (doCorrectDivE) {
+      } else if (use_divE_correction()) {
         for (int iLev = 0; iLev <= finestLevel(); ++iLev) {
           sum_to_center_amr(false, iLev);
         }
@@ -1271,15 +1309,19 @@ void Pic::check_particle_conservation(const Real* mass, const Real* count) {
   // Round-off of the sums: the particles change processes and order.
   const Real massTolerance = 1e-10;
   for (int i = 0; i < nSpecies; ++i) {
+    if (logCount0_[i] < 0)
+      logCount0_[i] = count[i];
     std::stringstream ss;
     if (logMass0_[i] > 0 &&
         std::abs(mass[i] / logMass0_[i] - 1) > massTolerance) {
       ss << "the mass of species " << i << " changed by the factor "
          << std::setprecision(15) << mass[i] / logMass0_[i]
          << " although nothing creates or removes particles.";
-    } else if (!doReSampling && count[i] != logCount0_[i]) {
+    } else if (!doReSampling && !has_pic_region() &&
+               count[i] != logCount0_[i]) {
       // The counts are integers and their sums are exact. Splitting and
-      // merging change the count, not the mass.
+      // merging change the count, not the mass. So does the exchange of
+      // particles with the fluids around a PIC region.
       ss << "the number of macroparticles of species " << i << " changed from "
          << static_cast<Long>(logCount0_[i]) << " to "
          << static_cast<Long>(count[i]) << " without resampling.";
@@ -1405,8 +1447,12 @@ void Pic::write_log(bool doForce, bool doCreateFile) {
       sums.insert(sums.end(), { nInject, mInject });
     }
     const int iMass = sums.size();
-    for (int i = 0; i < nSpecies; ++i)
-      sums.push_back(parts[i]->total_moments(true)[0]);
+    for (int i = 0; i < nSpecies; ++i) {
+      Real sum = has_particles(i) ? parts[i]->total_moments(true)[0] : 0.0;
+      if (fluid_index(i) >= 0)
+        sum += momentFluid->sum_mass(fluid_index(i));
+      sums.push_back(sum);
+    }
     // Mass injected through / removed across each face, per species.
     if (logFaces)
       for (int i = 0; i < nSpecies; ++i)

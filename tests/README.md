@@ -26,8 +26,9 @@ Test framework and utilities:
 | applications | `shock` | `applications/shock/` | 6 | 2d/3d | [README](applications/shock/README.md) |
 | basic | `adaptive_dt` | `basic/adaptive_dt/` | 2 | 2d/3d | [README](basic/adaptive_dt/README.md) |
 | basic | `freestream` | `basic/freestream/` | 5 | 2d/3d | [README](basic/freestream/README.md) |
+| basic | `moment_fluid` | `basic/moment_fluid/` | 23 | 2d/3d | [README](basic/moment_fluid/README.md) |
 | basic | `resample_cfl` | `basic/resample_cfl/` | 4 | 2d/3d | [README](basic/resample_cfl/README.md) |
-| basic | `restart` | `basic/restart/` | 3 | 2d/3d | [README](basic/restart/README.md) |
+| basic | `restart` | `basic/restart/` | 9 | 2d/3d | [README](basic/restart/README.md) |
 | basic | `singlecell` | `basic/singlecell/` | 1 | 2d/3d | [README](basic/singlecell/README.md) |
 | basic | `zerocurrent` | `basic/zerocurrent/` | 1 | 2d/3d | [README](basic/zerocurrent/README.md) |
 | boundary | `bc_absorb` | `boundary/bc_absorb/` | 4 | 2d/3d | [README](boundary/bc_absorb/README.md) |

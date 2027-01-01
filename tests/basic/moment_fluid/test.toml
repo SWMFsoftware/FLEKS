@@ -1,0 +1,79 @@
+group = "basic"
+
+[cases.full]
+description = "Five-moment fluids drifting across B with unresolved plasma period."
+smoke_3d = true
+
+[cases.wave5]
+description = "Standing ion acoustic wave, five-moment fluids."
+
+[cases.wave6]
+description = "Standing ion acoustic wave along B, six-moment fluids."
+
+[cases.alfven6]
+description = "Standing Alfven wave with p_perp = 2 p_par, six-moment fluids."
+
+[cases.aniso10]
+description = "Ion acoustic wave with p_perp = 0.05 p_par and adaptive steps, ten-moment fluids."
+
+[cases.drift5]
+description = "Ion acoustic wave in a drifting plasma, five-moment fluids."
+
+[cases.cross5]
+description = "Short wave in a plasma that drifts across B, five-moment fluids."
+
+[cases.stiff5]
+description = "Uniform drift across B with wpe*dt = 300, five-moment fluids."
+
+[cases.pair]
+description = "Sound wave in a pair plasma with a five- and a ten-moment species."
+
+[cases.mirror6]
+description = "Mirror-unstable plasma, six-moment fluids with the anisotropy limiter."
+
+[cases.firehose6]
+description = "Firehose-unstable plasma, six-moment fluids with the anisotropy limiter."
+
+[cases.stream5]
+description = "Streaming instability with adaptive steps, retries and energy repair."
+smoke_3d = true
+
+[cases.sheet6]
+description = "Double current sheet, six-moment electrons and ten-moment ions."
+
+[cases.sheet10]
+description = "Double current sheet, ten-moment fluids with heat closure."
+smoke_3d = true
+
+[cases.mixed_upwind]
+description = "Drift across B with #COMOVING, #UPWINDE and #UPWINDB, particles and a fluid in the same cells."
+
+[cases.convert]
+description = "Species change between particles and fluids in later sessions."
+smoke_3d = true
+
+[cases.convert10]
+description = "Position and pressure tensor when a drifting plasma changes its kind."
+smoke_3d = true
+
+[cases.region]
+description = "Flow through a fixed PIC region with a reentrant corner."
+
+[cases.region_upwind]
+description = "Drift across B through a PIC region with #COMOVING, #UPWINDE and #UPWINDB."
+
+[cases.region_edge]
+description = "Noise at the edges of PIC regions in a plasma at rest, ten-moment fluids."
+# Roundoff grows in the noise of the particles: one and two processes differ by 4e-6.
+rtol = 2e-5
+
+[cases.region_move]
+description = "PIC region that moves, splits and merges in a plasma that drifts across B."
+
+[cases.region_trigger]
+description = "PIC region that finds two drifting current sheets and follows them."
+smoke_3d = true
+
+[cases.region3d]
+description = "Flow through a fixed PIC region in three dimensions."
+dim = "3d"

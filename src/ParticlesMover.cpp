@@ -905,7 +905,7 @@ void Particles<NStructReal, NStructInt>::neutral_mover(Real dt) {
 template <int NStructReal, int NStructInt>
 void Particles<NStructReal, NStructInt>::divE_correct_position(
     const amrex::Vector<MultiFab>& phiMF, int iLev, amrex::Long* nClampedOut,
-    amrex::Long* nCheckedOut) {
+    amrex::Long* nCheckedOut, const MultiFab* isFluid) {
   timing_func("Pts:divE_correct_position");
 
   const Real sign = charge / fabs(charge);
@@ -951,6 +951,8 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
     const ActiveRegionBox& ab = ctx.ab;
 
     AoS& particles = item.ptile->GetArrayOfStructs();
+    const Array4<Real const> fluid =
+        isFluid ? (*isFluid)[item.grid].const_array() : Array4<Real const>();
     amrex::Long tileClamped = 0;
     amrex::Long tileChecked = 0;
 
@@ -1098,6 +1100,28 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
           p.pos(iDim) += eps_D[iDim];
         }
 
+        if (fluid) {
+          // The shift must not move a particle into a fluid cell. It stops at
+          // the face of its cell instead. An earlier shift can have moved it
+          // out of item.cell.
+          IntVect cell;
+          for (int iDim = 0; iDim < nDim; iDim++)
+            cell[iDim] =
+                fastfloor((p.pos(iDim) - ploLoc[iDim]) * invDxLoc[iDim]);
+          if (fluid(cell) != 0.0) {
+            constexpr Real eps = 1e-8;
+            for (int iDim = 0; iDim < nDim; iDim++) {
+              const Real old = p.pos(iDim) - eps_D[iDim];
+              const int oldCell =
+                  fastfloor((old - ploLoc[iDim]) * invDxLoc[iDim]);
+              const Real x0 = ploLoc[iDim] + oldCell * dx[iLev][iDim];
+              p.pos(iDim) =
+                  std::clamp<Real>(p.pos(iDim), x0 + eps * dx[iLev][iDim],
+                                   x0 + (1.0 - eps) * dx[iLev][iDim]);
+            }
+          }
+        }
+
         bool enteredBody = false;
         bool leftLevelValid = false;
         const bool outOfValidBox = !is_inside_valid_box(p, ab);
@@ -1165,7 +1189,8 @@ void Particles<NStructReal, NStructInt>::divE_correct_position(
       const Vector<MultiFab>&, Real, Real, int, Vector<MultiFab>*, bool);      \
   template void T::neutral_mover(Real);                                        \
   template void T::divE_correct_position(const Vector<MultiFab>&, int,         \
-                                         amrex::Long*, amrex::Long*);
+                                         amrex::Long*, amrex::Long*,           \
+                                         const MultiFab*);
 
 INSTANTIATE_PARTICLES_MOVER(PicParticles)
 #undef INSTANTIATE_PARTICLES_MOVER

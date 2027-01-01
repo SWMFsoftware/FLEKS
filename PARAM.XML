@@ -307,6 +307,9 @@ implementation. Optional sub-parameters include:
   gaussX, gaussY          Width of Gaussian perturbation
   waveLengthX, waveLengthY Wavelengths / domain size for perturbation
   pertType                Perturbation mode ("standard" or "gaussian")
+  uxFlow, uyFlow, uzFlow  Uniform flow of the whole configuration in code units, with
+                          E = -u x B. The flow must be perpendicular to the current: 0
+                          for uzFlow, and also for uxFlow with useUniformPressure
 </command>
 
 <command name="TESTPARTICLENUMBER">
@@ -1260,6 +1263,303 @@ every dt time. Exactly one of them must be positive.
 'off' switches the load balancing off (no dn and dt lines): the blocks keep
 the default distribution made at the grid generation and at every regrid.
 This is also the default without #LOADBALANCE.
+
+With #PICREGION the default distribution already gives every process an equal part
+of the region and of all cells. Load balancing then uses the work load of the cells
+inside the region only and still gives every process an equal number of cells.
+</command>
+
+<command name="MOMENTFLUID"
+         alias="MOMENTFLUID_FLEKS0,MOMENTFLUID_FLEKS1,MOMENTFLUID_FLEKS2"
+         multiple="T">
+  <parameter name="useMomentFluid" type="logical" default="F"/>
+  <if expr="$useMomentFluid">
+    <parameter name="nPass" type="integer" default="6" min="1"/>
+    <parameter name="closureK0" type="real" default="0.0" min="0"/>
+    <parameter name="useDissipation" type="logical" default="T"/>
+    <for from="1" to="$nS">
+      <parameter name="nMoment" type="integer" input="select">
+        <option value="0" name="0 (particles)"/>
+        <option value="5" default="T"/>
+        <option value="6"/>
+        <option value="10"/>
+      </parameter>
+    </for>
+    <parameter name="limiterRate" type="real" default="1.0" min="0"/>
+  </if>
+
+#MOMENTFLUID
+T                           useMomentFluid
+6                           nPass
+0.0                         closureK0
+T                           useDissipation
+5                           nMoment     Species 0
+10                          nMoment     Species 1
+1.0                         limiterRate
+
+Replace the particles of some or all species by moment fluids that use the implicit
+Maxwell solver of the full PIC method. A fluid species has no particles. The particle
+scheme does not change when this command is absent or useMomentFluid is F.
+
+A species with nMoment=0 keeps its particles. At least one species must be a fluid.
+Particles and fluids share the field solve, so the total energy is conserved, and the
+correction of the particle positions includes the charge of the fluids in Gauss's law.
+Particles need species whose charge is 1 or -1, and they keep their noise and
+their numerical heating in a fast drift across the magnetic field.
+
+A species with nMoment=5 has a scalar pressure with $\gamma=5/3$. A species with
+nMoment=6 has the pressures along and across the magnetic field, without heat
+flux. It is meant for species whose gyration is fast compared with the flow. Where
+the field is too weak to bind the particles, for example where it reverses through
+zero, the pressure becomes scalar. A species with nMoment=10 has the full pressure
+tensor. If fewer nMoment lines than species are given, the last value is used for the
+remaining species. The lines nMoment and limiterRate must carry these names, otherwise
+the code stops. The other parameters are read only if useMomentFluid is T.
+
+The nPass parameter is the number of alternating fluid transport and field
+solves per step. Each pass costs one GMRES solve that starts from the last pass.
+6 is recommended. With 1, 4, 5, 8 or 9 passes short waves grow slowly. With 2 or 6
+passes the time step can be twice as large as with other numbers. The code warns
+if the last pass still changes the field equation by more than 0.1\% of the largest
+change in the step.
+
+The closureK0 parameter is used by six- and ten-moment species. The pressure tensor
+relaxes to isotropy at the rate closureK0*vth/d, where vth is the thermal speed
+and d the inertial length of the species. This stands for the missing heat
+flux. 0 turns it off, and values around 1 are typical for reconnection.
+
+The limiterRate parameter is used by six-moment species. Where their
+anisotropy exceeds the threshold of the firehose or mirror instability it relaxes
+to the threshold at the rate limiterRate*Omega, where Omega is the smallest
+gyrofrequency of all species. The total energy does not change. 0 turns the
+limiter off. The six-moment model does not contain the saturation of these
+instabilities at small scales, so the limiter should normally stay on.
+
+The useDissipation parameter adds numerical diffusion at jumps that the grid
+does not resolve. It is zero in smooth flow. The diffusion also widens current
+sheets that have fewer than about 4 cells per half width. Shocks need it. A step
+that would give a negative density or pressure is repeated with more diffusion.
+With useDissipation=F it is not repeated. If a pressure is still too low, internal
+energy is moved from the surrounding cells. The code stops if this does not help or
+if a density is not positive.
+
+The total energy is conserved up to the tolerance of #EFIELDSOLVER, unless #UPWINDE,
+#UPWINDB or, with particles, #COMOVING is used. #UPWINDE and #UPWINDB remove field
+energy and do not heat the plasma. The code stops if the residual of the last field
+solve exceeds 100 times this tolerance. Mass and Gauss's law are conserved to roundoff.
+The transport is explicit, so the flow
+plus the fastest thermal wave (the electrons in most cases) should not cross more
+than one cell per step. The code calculates this number for every cell, and an upper bound
+with the extreme values of the neighbor cells, which is often twice as large. With
+useFixedDt=F in #TIMESTEPPING the code limits the step to 80\% of the value where the
+bound is 1. With a fixed step the code reports bounds above 1. It stops if the actual
+number exceeds 2 (or 1 if nPass is not 2 or 6), because waves then grow in every
+step. It also stops if the bound exceeds 3, or if the bound exceeds 1 and the last pass
+still changes the field equation by more than 1\%. Species with particles keep their
+usual limits in addition. The plasma frequency, the gyrofrequency and the light speed do
+not limit the step.
+
+This command needs the implicit field solver (#SOLVEEM T and no other type in
+#FIELDSOLVER), periodic boundaries and a single level. EFieldTol in #EFIELDSOLVER must
+be between 0 and 1, and EFieldIter at least 1. #DISCRETIZATION must have theta=0.5 and
+ratioDivC2C=0, which are the defaults with this command. #SMOOTHE, #SMOOTHJ, #BODY,
+sources, an intrinsic magnetic field, the initial condition of a beam, the coupling with
+SWMF and the AMReX E solver are refused. The initial density and
+temperature must be positive. The code warns if the initial div(E) does not match the
+net charge, because the difference never decays without particles.
+
+#COMOVING, #UPWINDE and #UPWINDB control the numerical heating of particles that drift
+fast across the magnetic field. They also work if only some species or cells have
+particles. Use #COMOVING together with #UPWINDB, because one of them alone is not
+enough. Fluids do not need these commands. They work as in full PIC with these additions:
+
+- #COMOVING leaves out the current of the net charge of all species, also of the fluids.
+  If all species are fluids, its only effect is that nSmoothBackGroundU smooths the
+  velocity that #UPWINDE and #UPWINDB use.
+- #UPWINDE only diffuses the part of E that has a curl in and next to fluid cells. The
+  diffusion of div(E) makes drifting fluids unstable. The limiter always uses the
+  electric field at the start of the step, as with #LAGGEDLIMITER T.
+- #UPWINDB of the type curl uses the magnetic field after the step instead of the old
+  one, because the light waves that the time step does not resolve would grow.
+
+In a later session nPass, closureK0 and limiterRate can change. A species can also
+change from particles to a fluid or back, with nMoment or useMomentFluid. A fluid
+keeps its number of moments, and useDissipation can only change together with a
+species. The fluid takes the density, velocity and pressure of the particles. The
+particles start with a normal distribution, so higher moments are lost. The change
+conserves the mass, momentum and energy of each species to roundoff. Small shifts of
+the particle positions keep Gauss's law. New particles use #PARTICLES, which the same
+session can change. It must give an even number of at least 6 particles per cell. The code prints how exact the change is.
+A species cannot change on GPUs.
+
+A restart file holds particles or a fluid for each species. The first session after a
+restart must use the nMoment of the run that wrote the file. A later session can
+change it. The code stops if the input does not agree with #SAVEDFLUID in the restart
+header.
+
+Default is useMomentFluid=F.
+</command>
+
+<command name="SAVEDFLUID"
+         alias="SAVEDFLUID_FLEKS0,SAVEDFLUID_FLEKS1,SAVEDFLUID_FLEKS2"
+         multiple="T">
+  <parameter name="nSpecies" type="integer" min="0" max="15" default="0"/>
+  <for from="1" to="$nSpecies">
+    <parameter name="nMoment" type="integer"/>
+  </for>
+  <parameter name="hasPicRegion" type="logical"/>
+
+#SAVEDFLUID
+2                           nSpecies
+0                           nMoment
+10                          nMoment
+F                           hasPicRegion
+
+How the restart files hold each species: nMoment is 0 for particles and the number of
+moments for a fluid of #MOMENTFLUID. hasPicRegion is T for a run with #PICREGION. The
+code stops if the input of the restart does not agree.
+
+This command should only exist in the restart file FLEKSX_restart.H. A run that has had
+a fluid keeps writing it after all species have become particles, because old fluid
+files can remain in the restart directory. Files without it hold particles. Files of
+fluids or PIC regions from development versions that did not write this command are not
+supported: the code cannot recognize them and would lose the fluid outside the region.
+</command>
+
+<command name="PICREGION" alias="PICREGION_FLEKS0,PICREGION_FLEKS1,PICREGION_FLEKS2"
+         multiple="T">
+  <parameter name="regionStr" type="string"/>
+
+#REGION
+sheet                       regionName
+box                         shape
+-10.0                       xMin
+10.0                        xMax
+-3.0                        yMin
+3.0                         yMax
+
+#PICREGION
++sheet                      regionStr
+
+Use particles for all species inside a region and the moment fluids of #MOMENTFLUID
+outside. The region is fixed without #DYNAMICREGION. The regionStr parameter is a list
+of regions that are defined by #REGION. The region is the union of the shapes with a +
+sign minus those with a - sign. The code stops if a name has no sign or no #REGION. A
+cell belongs to the region if its center is inside. The region can have several parts
+and can touch the periodic boundaries. It must contain some but not all cells. With
+#DYNAMICREGION, it can contain any number of cells, and "none" stands for an empty
+region.
+
+The particles inside use the unchanged scheme of the full PIC method with #PARTICLES. A
+particle that leaves the region becomes part of the fluid. New particles enter with the
+density, velocity and pressure tensor of the fluid next to the region. The exchange
+conserves the mass, momentum and energy at the edge and the charge in Gauss's law. The
+output variables contain the particles and the fluids.
+
+This command needs #MOMENTFLUID with useDissipation=T and an nMoment that is not 0 for
+every species, and #DIVE with the correction switched on. GPUs are refused. The
+region and the species cannot change in a later session. A restart needs the same region.
+
+The time step times the largest gyrofrequency should stay below 5. Above this limit the
+electric field at the edge of the region grows slowly at rest, and the code prints a
+warning. Use about 100 particles per cell. The code stops if too few particles are left in a
+cell at the edge.
+
+With several processes, every process gets an equal part of the region and of all cells.
+This works with whole blocks, so the region should contain several blocks per process.
+
+Without this command a species is either particles or a fluid everywhere.
+</command>
+
+<command name="DYNAMICREGION"
+         alias="DYNAMICREGION_FLEKS0,DYNAMICREGION_FLEKS1,DYNAMICREGION_FLEKS2"
+         multiple="T">
+  <parameter name="useDynamicRegion" type="logical" default="F"/>
+  <if expr="$useDynamicRegion">
+    <parameter name="nCellBlock" type="integer" min="1" default="4"/>
+    <parameter name="dnCheck" type="integer" min="1" default="10"/>
+    <parameter name="nBuffer" type="integer" min="0" default="1"/>
+    <parameter name="nHold" type="integer" min="0" default="100"/>
+    <parameter name="maxDrift" type="real" min="0" default="0.3"/>
+    <parameter name="maxAnisotropy" type="real" min="0" default="0"/>
+    <parameter name="maxTe" type="real" min="0" default="0"/>
+    <parameter name="uxRegion" type="real" default="0"/>
+    <parameter name="uyRegion" type="real" default="0"/>
+    <parameter name="uzRegion" type="real" default="0"/>
+  </if>
+
+#DYNAMICREGION
+T                           useDynamicRegion
+4                           nCellBlock
+10                          dnCheck
+1                           nBuffer
+100                         nHold
+0.3                         maxDrift
+0.0                         maxAnisotropy
+0.0                         maxTe [K]
+0.0                         uxRegion [km/s]
+0.0                         uyRegion [km/s]
+0.0                         uzRegion [km/s]
+
+Let the code choose the cells with particles during the run. The region consists of blocks
+of nCellBlock cells in each direction. At the start and then every dnCheck steps, the code
+finds the blocks that need particles:
+
+- Blocks where a trigger fires, and nBuffer blocks around them on every side.
+- Blocks with at least one cell center inside the shapes of #PICREGION. The shapes move
+  with the velocity (uxRegion, uyRegion, uzRegion) from their position at time 0 and return
+  through the periodic boundaries. Without a permanent region, regionStr is "none".
+
+These blocks enter the region at once. A block leaves the region when it was not needed for
+nHold steps.
+
+The triggers use the averages of the electrons and the magnetic field over a block. A
+trigger with the value 0 is off.
+
+- maxDrift: the drift J/(e n v) that carries the current J = curl(B)/(4 pi), with the
+  thermal speed v = sqrt(T/m). It finds current sheets.
+- maxAnisotropy: |P - p I|/(sqrt(3) p) with the pressure tensor P and its mean p. In PIC
+  blocks, P comes from the particles. A fluid with five moments has no anisotropy, so there
+  this trigger can only keep PIC blocks. One with six moments has only the difference
+  between the pressures along and across the magnetic field.
+- maxTe: the temperature. The value depends on the problem.
+
+In simulations of magnetic reconnection, maxDrift=0.3 together with a maxTe of 1.5 times
+the temperature of the inflow agreed with full PIC, and so did 0.6 with 2 times. The
+temperature alone did not: it has no particles in the current sheets at the start, and the
+reconnection was 29\% too slow. Low thresholds select much of the quiet plasma as well and
+make the run slow.
+
+The noise of 100 particles per cell in blocks of 4 x 4 cells gives a drift of up to about
+0.1 and an anisotropy of up to about 0.1. tools/replay_pic_region.py shows the values and
+the region for the plots of a finished run.
+
+The number of cells of the grid, and with triggers also of every grid box, must be a
+multiple of nCellBlock in every direction. Electrons must not cross the buffer between two
+checks. The code writes a warning if they can with the present time step.
+With several processes, the code balances
+the load when the changes of the region have made the work of the processes uneven,
+independent of #LOADBALANCE.
+
+The first cells of the region start with the particles of the initial condition, as without
+fluids. A cell that enters the region later gets #PARTICLES new particles with exactly the
+density, velocity and pressure tensor of the fluid. They have no noise in their mean
+velocity, so an instability that grows from this noise starts later there. This needs an
+even number of at least 6 particles per cell. A cell that leaves the region becomes a fluid
+with the moments of its particles, and what the particles know beyond that, for example a
+heat flux or a beam, is lost. The change keeps
+the mass of each species, the total momentum and energy, and the charge in Gauss's law. For
+the latter the density of the electrons changes in the leaving cells, with 100 particles
+per cell by up to about 20\%. The noise of 100 random particles is 10\%.
+
+The monitor output shows the share of the cells in the region, how many cells have entered
+and left it, the largest change of the electron density, and the number of blocks where
+each trigger fires. A trigger that fires in a fluid block shows a structure that is new or
+faster than the buffer. The restart files contain the region. These parameters cannot change
+in a later session. A restart with this command needs files that were written with it.
+
+This command needs #PICREGION and has the same limits.
+Default is useDynamicRegion=F.
 </command>
 
 <command name="DISCRETIZATION" alias="DISCRETIZE">
@@ -1517,6 +1817,9 @@ F                         useUpwindB
 Similar to the #UPWINDE command, but for the magnetic field equation. Optional
 fixedUpwindVel overrides the upwind reconstruction velocity with a constant;
 default 0.0 keeps the normal plasma-background-velocity reconstruction.
+An optional fourth line typeUpwindB selects "scalar" (default), which diffuses every
+component of B and switches on the hyperbolic cleaning of div(B), or "curl", which does
+not change div(B).
 
 </command>
 
@@ -2103,7 +2406,8 @@ E-field / B-field / sinusoidal-density-perturbation seeding; oblique + dir +
 waveLength give an oblique plane wave (wavelength in cells), otherwise the wave
 is x-aligned with kx = 2*pi*waveMode/Lx; guideField adds the uniform Bx0 guide
 field under the B perturbation (B1 = frac*Bx0); velKick adds the matching Alfven
-ion velocity kick; pert is the density perturbation amplitude.
+ion velocity kick; pert is the density perturbation amplitude (along dir if
+oblique).
 
 The presets carry no solver dependence: nothing keys off solveEM/useHybridPIC.
 Any of them can be used in a full-PIC deck as well.

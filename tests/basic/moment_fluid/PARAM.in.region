@@ -1,0 +1,130 @@
+#DESCRIPTION
+Plasma flow through a fixed PIC region with a reentrant corner. The plasma is a fluid
+outside: five-moment electrons and ten-moment ions. The flow is along B.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-8.0                    xMin
+8.0                     xMax
+-8.0                    yMin
+8.0                     yMax
+-0.5                    zMin
+0.5                     zMax
+
+#NCELL
+32                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+0.0                     closureK0
+T                       useDissipation
+5                       nMoment
+10                      nMoment
+1.0                     limiterRate
+
+#REGION
+low                     regionName
+box                     shape
+-4.0                    xMin
+4.0                     xMax
+-4.0                    yMin
+0.0                     yMax
+-9.0                    zMin
+9.0                     zMax
+
+#REGION
+high                    regionName
+box                     shape
+-4.0                    xMin
+0.0                     xMax
+-4.0                    yMin
+4.0                     yMax
+-9.0                    zMin
+9.0                     zMax
+
+#PICREGION
++low +high              regionStr
+
+#PLASMA
+2                       nSpecies
+0.04                    mass
+-1.0                    charge
+1.0                     mass
+1.0                     charge
+
+T = 5e-4 in code units.
+#UNIFORMSTATE
+1.0                     rho [/cc]
+5.0                     ux [km/s]
+3.0                     uy [km/s]
+0.0                     uz [km/s]
+605.73                  T [K]
+1.0                     rho [/cc]
+5.0                     ux [km/s]
+3.0                     uy [km/s]
+0.0                     uz [km/s]
+605.73                  T [K]
+1.4e-9                  bx [T]
+8.4e-10                 by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#TIMESTEPPING
+T                       useFixedDt
+0.5                     dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#EFIELDSOLVER
+1e-8                    EFieldTol
+400                     EFieldIter
+
+#MONITOR
+10                      dnReport
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var real8 pic       plotString
+50                      dn
+-1.0                    dt
+1                       dx
+qc divEc rhoS0 rhoS1 uxS0 uxS1 pS0 pS1 varName
+
+#PARTICLES
+10                      nParticle per cell in X
+10                      nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#STOP
+200                     MaxIter
+-1.0                    TimeMax

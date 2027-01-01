@@ -56,6 +56,8 @@ private:
   amrex::Real bg_ = 0.0;      // guide field along z (ratio to b0)
   amrex::Real nb_ = 0.2;      // background density ratio
   amrex::Real teOverTi_ = 0.2;
+  // Uniform flow of the whole configuration, in code units.
+  amrex::Real uFlow_[3] = { 0.0, 0.0, 0.0 };
 
   bool useDoubleCurrentSheet_ = false;
   bool isAsymmetryReconnection_ = false;

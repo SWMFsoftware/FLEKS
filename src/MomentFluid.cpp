@@ -1,0 +1,1467 @@
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <optional>
+#include <type_traits>
+
+#include <AMReX_ParallelDescriptor.H>
+#include <AMReX_ParallelReduce.H>
+#include <AMReX_Print.H>
+
+#include "FluidInterface.h"
+#include "GridUtility.h"
+#include "InitialCondition.h"
+#include "MomentFluid.h"
+#include "MomentFluidKernels.h"
+#include "Timer.h"
+
+using namespace amrex;
+using namespace moment_fluid;
+
+namespace {
+
+// Call f with the number of pressure components as a compile-time constant.
+template <class F> void with_constant(int nP, F const& f) {
+  if (nP == 1)
+    f(std::integral_constant<int, 1>{});
+  else if (nP == 2)
+    f(std::integral_constant<int, 2>{});
+  else
+    f(std::integral_constant<int, 6>{});
+}
+
+// Number of components of the pressure tensor on the nodes.
+constexpr int nTensor(int nP) { return (nP == 1) ? 1 : 6; }
+
+// adv = [G.(M v) + M.G v - v G.M] / 2 and div = G.M, where M (3 components)
+// and v (3 components from iV) are given in one layer of ghost cells. adv
+// approximates M.grad(v). Over all cells, v.adv sums to -|v|^2 div / 2.
+void bulk_advect(Box const& box, Array4<Real const> const& flux,
+                 Array4<Real const> const& vel, int iV, Array4<Real> const& adv,
+                 Array4<Real> const& div, InvDx const& invDx) {
+  const Box gbox = amrex::grow(box, 1);
+  const Box nodeBox = amrex::surroundingNodes(box);
+  FArrayBox cellFab(gbox, 9, The_Async_Arena());
+  FArrayBox nodeFab(nodeBox, 15, The_Async_Arena());
+  const Array4<Real> mv = cellFab.array();
+  const Array4<Real> node = nodeFab.array();
+  parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    for (int d = 0; d < 3; ++d)
+      for (int c = 0; c < 3; ++c)
+        mv(i, j, k, 3 * d + c) = flux(i, j, k, d) * vel(i, j, k, iV + c);
+  });
+  cells_to_nodes(nodeBox, cellFab.const_array(), 0, node, 0, 9);
+  cells_to_nodes(nodeBox, flux, 0, node, 9, 3);
+  cells_to_nodes(nodeBox, vel, iV, node, 12, 3);
+  const Array4<Real const> nd = nodeFab.const_array();
+  parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    Real divM = 0.0;
+    for (int d = 0; d < nDim; ++d)
+      divM += corner_diff<0>(nd, i, j, k, 9 + d, d, invDx);
+    div(i, j, k) = divM;
+    for (int c = 0; c < 3; ++c) {
+      Real sum = -vel(i, j, k, iV + c) * divM;
+      for (int d = 0; d < nDim; ++d) {
+        sum += corner_diff<0>(nd, i, j, k, 3 * d + c, d, invDx) +
+               flux(i, j, k, d) * corner_diff<0>(nd, i, j, k, 12 + c, d, invDx);
+      }
+      adv(i, j, k, c) = 0.5 * sum;
+    }
+  });
+}
+
+} // namespace
+
+//==========================================================
+MomentFluid::MomentFluid(const MomentFluidParam& paramIn,
+                         const FluidInterface& fi)
+    : param(paramIn) {
+  hasRegion = !param.picRegion.empty();
+  const int nS = fi.get_nS();
+  if (static_cast<int>(param.nMoment.size()) > nS)
+    Abort("Invalid #MOMENTFLUID: more nMoment lines than species.");
+  for (int i = 0; i < nS; ++i) {
+    const Real qom =
+        std::abs(fi.get_species_charge(i) / fi.get_species_mass(i));
+    if (qom > 0.0)
+      qomMin = (qomMin > 0.0) ? std::min(qomMin, qom) : qom;
+    const int nMom = param.n_moment(i);
+    if (nMom == 0)
+      continue;
+    if (nMom != 5 && nMom != 6 && nMom != 10)
+      Abort("Invalid #MOMENTFLUID: nMoment must be 0, 5, 6 or 10.");
+    Species sp;
+    sp.id = i;
+    sp.charge = fi.get_species_charge(i);
+    sp.mass = fi.get_species_mass(i);
+    sp.qom = sp.charge / sp.mass;
+    sp.nP = nMom - 4;
+    hasGyrotropic = hasGyrotropic || sp.nP == 2;
+    const int s = n_species();
+    species.push_back(sp);
+    if (sp.qom != 0.0 &&
+        (iNeutralizer < 0 ||
+         std::abs(sp.qom) > std::abs(species[iNeutralizer].qom)))
+      iNeutralizer = s;
+  }
+  const int nFluid = n_species();
+  if (nFluid == 0)
+    Abort("Invalid #MOMENTFLUID: at least one nMoment must not be 0.");
+  state.resize(nFluid);
+  for (auto& s : state)
+    s.resize(1);
+  for (auto* list :
+       { &midState, &newState, &rhoStar, &gradState, &slowForce, &stiff,
+         &ownDiff, &gyration, &relaxation, &totalFlux, &extraFlux, &gain })
+    list->resize(nFluid);
+  memory.resize(nFluid);
+  for (auto& m : memory)
+    m.resize(1);
+}
+
+//==========================================================
+void MomentFluid::update_param(const MomentFluidParam& paramIn) {
+  if (paramIn.useDissipation != param.useDissipation)
+    Abort("#MOMENTFLUID: useDissipation cannot change in a later session, "
+          "unless nMoment changes too.");
+  if (paramIn.picRegion != param.picRegion)
+    Abort("#PICREGION cannot change in a later session.");
+  if (!(paramIn.dynamicRegion == param.dynamicRegion))
+    Abort("#DYNAMICREGION cannot change in a later session.");
+  param = paramIn;
+}
+
+//==========================================================
+void MomentFluid::define(const BoxArray& ba, const DistributionMapping& dm,
+                         const Geometry& geomIn) {
+  geom = geomIn;
+  for (int d = 0; d < nDim; ++d) {
+    invDx[d] = geom.InvCellSize(d);
+    isActive[d] = geom.Domain().length(d) > 1;
+  }
+
+  const BoxArray nodeBA = amrex::convert(ba, IntVect::TheNodeVector());
+  for (int s = 0; s < n_species(); ++s) {
+    const int nP = species[s].nP;
+    const int nState = iP_ + nP;
+    // The copy to the new boxes also reads the ghost cells.
+    if (!state[s][0].empty())
+      state[s][0].FillBoundary(geom.periodicity());
+    distribute_FabArray(state[s][0], ba, dm, nState, 2);
+    distribute_FabArray(midState[s], ba, dm, nState, 1, false);
+    distribute_FabArray(newState[s], ba, dm, nState, 1, false);
+    distribute_FabArray(rhoStar[s], ba, dm, 1, 1, false);
+    distribute_FabArray(gradState[s], ba, dm, 9 + 3 * nP + 1, 0, false);
+    distribute_FabArray(slowForce[s], ba, dm, 3, 0, false);
+    distribute_FabArray(stiff[s], ba, dm, 1, 1, false);
+    if (nP == 2)
+      distribute_FabArray(gyration[s], ba, dm, 1, 1, false);
+    if (nP > 1)
+      distribute_FabArray(relaxation[s], ba, dm, 1, 0, false);
+    if (param.useDissipation)
+      distribute_FabArray(ownDiff[s], nodeBA, dm, 4, 0, false);
+  }
+  distribute_FabArray(cellB, ba, dm, 3, 1, false);
+  distribute_FabArray(cellDB, ba, dm, 3, 1, false);
+  distribute_FabArray(response, ba, dm, 9, 1, false);
+  if (param.useDissipation) {
+    distribute_FabArray(faceSwitch, ba, dm, 3, 1, false);
+    distribute_FabArray(nodeMassDiff, nodeBA, dm, 3, 0, false);
+    distribute_FabArray(forced, ba, dm, 1, 1, false);
+    distribute_FabArray(cellWork, ba, dm, 1, 0, false);
+    // Replaced, not defined again: a second define() does not release the old
+    // maps, so AMReX would keep their communication data and use them for a
+    // new map at the same address.
+    isBoxDiffusive = LayoutData<int>(ba, dm);
+  }
+  define_mask(ba, dm);
+}
+
+//==========================================================
+void MomentFluid::init_state(FluidInterface& fi, const InitialCondition* ic,
+                             const MultiFab& centerB) {
+  // The hooks and the interface run on the host.
+  std::optional<HostStaging<FArrayBox> > hostFluid;
+  if (fi.has_node_fluid(0))
+    hostFluid.emplace(fi.get_node_fluid(0), false);
+  HostFabCache hostB;
+  Long nBad = 0;
+  for (int s = 0; s < n_species(); ++s) {
+    const int nP = species[s].nP;
+    const int id = species[s].id;
+    const Real mass = species[s].mass;
+    for (MFIter mfi(state[s][0]); mfi.isValid(); ++mfi) {
+      const Array4<Real const> cb = hostB.array(centerB, mfi);
+      auto set_cell = [&](const MFIter&, int i, int j, int k,
+                          const Array4<Real>& arr) {
+        const IntVect ijk{ AMREX_D_DECL(i, j, k) };
+        RealVect xyz;
+        for (int d = 0; d < nDim; ++d)
+          xyz[d] = geom.CellCenter(ijk[d], d);
+
+        // The same hooks that modify the macroparticles of an initial
+        // condition, evaluated at the cell center.
+        ParticleICState ps;
+        ps.iSpec = id;
+        ps.nPerCell = 1;
+        ps.x = xyz[0];
+        ps.y = xyz[1];
+        ps.z = (nDim > 2) ? xyz[nDim - 1] : 0.0;
+        ps.charge = species[s].charge;
+        ps.q = 1.0;
+        if (ic && ic->modifies_weights())
+          ic->modify_particle_weight(ps);
+
+        const Real uth = fi.get_uth_iso(mfi, xyz, id, 0);
+        ps.uThermal = ps.vThermal = ps.wThermal = uth;
+        if (ic && ic->modifies_thermal_velocity())
+          ic->modify_particle_thermal_velocity(ps);
+
+        ps.temperature = uth * uth * mass;
+        ps.uBulk = fi.get_ux(mfi, xyz, id, 0);
+        ps.vBulk = fi.get_uy(mfi, xyz, id, 0);
+        ps.wBulk = fi.get_uz(mfi, xyz, id, 0);
+        if (ic && ic->modifies_velocities())
+          ic->modify_particle_velocity(ps);
+
+        const Real rho =
+            mass * fi.get_number_density(mfi, xyz, id, 0) * ps.q * ps.qScale;
+        arr(i, j, k, iR_) = rho;
+        arr(i, j, k, iU_) = ps.uBulk;
+        arr(i, j, k, iU_ + 1) = ps.vBulk;
+        arr(i, j, k, iU_ + 2) = ps.wBulk;
+        const Real p[6] = { rho * ps.uThermal * ps.uThermal,
+                            rho * ps.vThermal * ps.vThermal,
+                            rho * ps.wThermal * ps.wThermal,
+                            0.0,
+                            0.0,
+                            0.0 };
+        if (!(rho > 0.0 && p[0] + p[1] + p[2] > 0.0))
+          ++nBad;
+        const Real b[3] = { cb(i, j, k, 0), cb(i, j, k, 1), cb(i, j, k, 2) };
+        store_pressure(arr, i, j, k, nP, p, b);
+      };
+      host_fill_fab(state[s][0], mfi, mfi.validbox(), set_cell);
+    }
+  }
+  ParallelDescriptor::ReduceLongSum(nBad);
+  if (nBad > 0)
+    Abort("#MOMENTFLUID needs a positive initial density and temperature "
+          "everywhere.");
+}
+
+//==========================================================
+// The ghost cells of the state must be filled.
+MomentFluid::TransportRate MomentFluid::max_transport_rate() {
+  Real norm2 = 0.0;
+  for (int d = 0; d < nDim; ++d)
+    if (isActive[d])
+      norm2 += invDx[d] * invDx[d];
+  const Real invLength = std::sqrt(norm2);
+  const InvDx inv = invDx;
+  const GpuArray<bool, nDim3> active = isActive;
+
+  Real rate[2] = { 0.0, 0.0 };
+  for (int s = 0; s < n_species(); ++s) {
+    const int nP = species[s].nP;
+    for (MFIter mfi(stiff[s]); mfi.isValid(); ++mfi) {
+      const Array4<Real const> a = state[s][0][mfi].const_array();
+      const Array4<Real> p = stiff[s][mfi].array();
+      parallel_for_omp(
+          mfi.fabbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            p(i, j, k) = max_stiffness(a, IntVect{ AMREX_D_DECL(i, j, k) }, nP);
+          });
+    }
+
+    auto const& ma = state[s][0].const_arrays();
+    auto const& mp = stiff[s].const_arrays();
+    auto const& mOn = mask.const_arrays();
+    const auto local = ParReduce(
+        TypeList<ReduceOpMax, ReduceOpMax>{}, TypeList<Real, Real>{},
+        state[s][0], IntVect(0),
+        [=] AMREX_GPU_DEVICE(int nb, int i, int j,
+                             int k) noexcept -> GpuTuple<Real, Real> {
+          Array4<Real const> const& a = ma[nb];
+          Array4<Real const> const& p = mp[nb];
+          Array4<Real const> const& on = mOn[nb];
+          if (on(i, j, k) == 0.0)
+            return { 0.0, 0.0 };
+          // A dense or hot neighbor sets the bound of a light cell.
+          const IntVect cell{ AMREX_D_DECL(i, j, k) };
+          Real pMax = 0.0, rhoMin = a(i, j, k, iR_);
+          Real flux[3] = { 0.0, 0.0, 0.0 };
+          Loop(Box(cell - 1, cell + 1), [&](int i2, int j2, int k2) {
+            if (on(i2, j2, k2) == 0.0)
+              return;
+            const Real rho = a(i2, j2, k2, iR_);
+            pMax = amrex::max(pMax, p(i2, j2, k2));
+            rhoMin = amrex::min(rhoMin, rho);
+            for (int d = 0; d < 3; ++d)
+              flux[d] =
+                  amrex::max(flux[d], std::abs(rho * a(i2, j2, k2, iU_ + d)));
+          });
+          Real bound = invLength * std::sqrt(pMax / rhoMin);
+          for (int d = 0; d < nDim; ++d)
+            if (active[d])
+              bound += flux[d] / a(i, j, k, iR_) * inv[d];
+          return { transport_rate(a, cell, p(i, j, k), inv, active), bound };
+        });
+    rate[0] = std::max(rate[0], amrex::get<0>(local));
+    rate[1] = std::max(rate[1], amrex::get<1>(local));
+  }
+  ParallelDescriptor::ReduceRealMax(rate, 2);
+  return { rate[0], rate[1] };
+}
+
+//==========================================================
+MomentFluid::TransportRate MomentFluid::begin_step(const MultiFab& nodeB,
+                                                   Real dtIn) {
+  timing_func("Fluid::begin_step");
+  dt = dtIn;
+  average_B(nodeB);
+  Vector<MultiFab*> all;
+  for (auto& levels : state)
+    all.push_back(&levels[0]);
+  amrex::FillBoundary(all, geom.periodicity());
+  if (param.useDissipation)
+    forced.setVal(0.0);
+  return max_transport_rate();
+}
+
+//==========================================================
+void MomentFluid::average_B(const MultiFab& nodeB) {
+  for (MFIter mfi(cellB); mfi.isValid(); ++mfi) {
+    const Array4<Real const> nb = nodeB[mfi].const_array();
+    const Array4<Real> cb = cellB[mfi].array();
+    parallel_for_omp(mfi.validbox(), 3,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
+                       cb(i, j, k, n) = corner_mean<0>(nb, i, j, k, n);
+                     });
+  }
+  cellB.FillBoundary(geom.periodicity());
+}
+
+//==========================================================
+void MomentFluid::prepare() {
+  timing_func("Fluid::prepare");
+  calc_sensor();
+
+  for (int s = 0; s < n_species(); ++s) {
+    with_constant(species[s].nP, [&](auto nP) { predict_density<nP>(s); });
+    if (species[s].nP == 2)
+      calc_gyration(s);
+    if (species[s].nP == 6)
+      calc_relaxation(s);
+  }
+  amrex::FillBoundary(GetVecOfPtrs(rhoStar), geom.periodicity());
+  if (isDiffusive)
+    set_viscosity_density();
+
+  response.setVal(0.0);
+  for (int s = 0; s < n_species(); ++s) {
+    add_species_response(s);
+    MultiFab::Copy(midState[s], state[s][0], 0, 0, state[s][0].nComp(), 1);
+  }
+}
+
+//==========================================================
+// The density that linearizes the momentum equation, and the gradients of the
+// state at the start of the step.
+template <int nP> void MomentFluid::predict_density(int s) {
+  const Real h2 = 0.5 * dt;
+  const InvDx inv = invDx;
+
+  for (MFIter mfi(rhoStar[s]); mfi.isValid(); ++mfi) {
+    const bool useDiff = isDiffusive && isBoxDiffusive[mfi];
+    const Box& box = mfi.validbox();
+    const Box gbox = amrex::grow(box, 1);
+    const Box nodeBox = amrex::surroundingNodes(box);
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    FArrayBox cellFab(gbox, 3, The_Async_Arena());
+    FArrayBox nodeFab(nodeBox, 6 + nP + 3, The_Async_Arena());
+    const Array4<Real> mom = cellFab.array();
+    const Array4<Real> node = nodeFab.array();
+    parallel_for_omp(gbox, 3,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+                       mom(i, j, k, c) = a(i, j, k, iR_) * a(i, j, k, iU_ + c);
+                     });
+    cells_to_nodes(nodeBox, cellFab.const_array(), 0, node, 0, 3);
+    cells_to_nodes(nodeBox, a, iU_, node, 3, 3 + nP);
+    if (useDiff) {
+      const Array4<Real> flux(node, 6 + nP, 3);
+      diffusive_flux(nodeBox, nodeMassDiff[mfi].const_array(), a, iR_, flux,
+                     inv);
+    }
+    const Array4<Real const> nd = nodeFab.const_array();
+    const Array4<Real> rs = rhoStar[s][mfi].array();
+    const Array4<Real> grad = gradState[s][mfi].array();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      Real div = 0.0;
+      for (int d = 0; d < nDim; ++d) {
+        div += corner_diff<0>(nd, i, j, k, d, d, inv);
+        if (useDiff)
+          div += corner_diff<0>(nd, i, j, k, 6 + nP + d, d, inv);
+      }
+      // Only a weight in the momentum equation, so the bound does not affect
+      // conservation.
+      const Real rho = a(i, j, k, iR_);
+      rs(i, j, k) = amrex::max(rho - h2 * div, Real(0.5) * rho);
+      for (int c = 0; c < 3 + nP; ++c)
+        for (int d = 0; d < 3; ++d)
+          grad(i, j, k, 3 * c + d) = corner_diff<0>(nd, i, j, k, 3 + c, d, inv);
+    });
+  }
+}
+
+//==========================================================
+// The response of the current to E, and div(rhoStar u).
+void MomentFluid::add_species_response(int s) {
+  const Real h2 = 0.5 * dt;
+  const Real qom = species[s].qom;
+  const InvDx inv = invDx;
+  const int iDiv = gradState[s].nComp() - 1;
+  for (MFIter mfi(rhoStar[s]); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    const Box gbox = amrex::grow(box, 1);
+    const Box nodeBox = amrex::surroundingNodes(box);
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real const> rs = rhoStar[s][mfi].const_array();
+    const Array4<Real const> cb = cellB[mfi].const_array();
+    const Array4<Real> resp = response[mfi].array();
+    const Array4<Real const> on = mask[mfi].const_array();
+    FArrayBox cellFab(gbox, 3, The_Async_Arena());
+    FArrayBox nodeFab(nodeBox, 3, The_Async_Arena());
+    const Array4<Real> mom = cellFab.array();
+    parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      const Real b[3] = { h2 * qom * cb(i, j, k, 0), h2 * qom * cb(i, j, k, 1),
+                          h2 * qom * cb(i, j, k, 2) };
+      const Real c0 = qom * rs(i, j, k) * h2 * qom /
+                      (1.0 + b[0] * b[0] + b[1] * b[1] + b[2] * b[2]) *
+                      on(i, j, k);
+      resp(i, j, k, 0) += c0 * (1.0 + b[0] * b[0]);
+      resp(i, j, k, 1) += c0 * (b[2] + b[0] * b[1]);
+      resp(i, j, k, 2) += c0 * (-b[1] + b[0] * b[2]);
+      resp(i, j, k, 3) += c0 * (-b[2] + b[1] * b[0]);
+      resp(i, j, k, 4) += c0 * (1.0 + b[1] * b[1]);
+      resp(i, j, k, 5) += c0 * (b[0] + b[1] * b[2]);
+      resp(i, j, k, 6) += c0 * (b[1] + b[2] * b[0]);
+      resp(i, j, k, 7) += c0 * (-b[0] + b[2] * b[1]);
+      resp(i, j, k, 8) += c0 * (1.0 + b[2] * b[2]);
+      for (int c = 0; c < 3; ++c)
+        mom(i, j, k, c) = rs(i, j, k) * a(i, j, k, iU_ + c);
+    });
+    cells_to_nodes(nodeBox, cellFab.const_array(), 0, nodeFab.array(), 0, 3);
+    const Array4<Real const> nd = nodeFab.const_array();
+    const Array4<Real> grad = gradState[s][mfi].array();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      Real div = 0.0;
+      for (int d = 0; d < nDim; ++d)
+        div += corner_diff<0>(nd, i, j, k, d, d, inv);
+      grad(i, j, k, iDiv) = div;
+    });
+  }
+}
+
+//==========================================================
+// Six moments. gyration: 1 where the gyration ties the pressure to the magnetic
+// field, 0 where the field is too weak or changes too fast in space.
+// relaxation: the anisotropy relaxes with the rate nu to exp(-nu dt) of its
+// value at the end of the step for any nu dt, if the midpoint uses tanh(nu dt /
+// 2).
+void MomentFluid::calc_gyration(int s) {
+  const Real qom = std::abs(species[s].qom);
+  const Real closure = param.closureK0;
+  const Real h2 = 0.5 * dt;
+  const InvDx inv = invDx;
+  for (MFIter mfi(gyration[s]); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    const Box nodeBox = amrex::surroundingNodes(box);
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real const> cb = cellB[mfi].const_array();
+    const Array4<Real> gyro = gyration[s][mfi].array();
+    const Array4<Real> relax = relaxation[s][mfi].array();
+    FArrayBox nodeFab(nodeBox, 6, The_Async_Arena());
+    cells_to_nodes(nodeBox, cb, 0, nodeFab.array(), 0, 3);
+    cells_to_nodes(nodeBox, a, iU_, nodeFab.array(), 3, 3);
+    const Array4<Real const> nd = nodeFab.const_array();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      Real b2 = 0.0, gradB2 = 0.0, gradU2 = 0.0;
+      for (int c = 0; c < 3; ++c) {
+        b2 += cb(i, j, k, c) * cb(i, j, k, c);
+        for (int d = 0; d < nDim; ++d) {
+          const Real gb = corner_diff<0>(nd, i, j, k, c, d, inv);
+          const Real gu = corner_diff<0>(nd, i, j, k, 3 + c, d, inv);
+          gradB2 += gb * gb;
+          gradU2 += gu * gu;
+        }
+      }
+      const Real rho = a(i, j, k, iR_);
+      const Real vth =
+          (rho > 0.0) ? std::sqrt(a(i, j, k, iP_) / rho) : Real(0.0);
+      // Squared frequencies: motion in the nonuniform field, and gyration.
+      const Real weak = qom * vth * std::sqrt(gradB2) + gradU2;
+      const Real strong = qom * qom * b2;
+      const Real ratio = (strong > 0.0) ? weak / strong : 0.0;
+      const Real chi = (strong > 0.0) ? 1.0 / (1.0 + ratio * ratio) : 0.0;
+      gyro(i, j, k) = chi;
+      const Real rate = closure * vth * qom * std::sqrt(fourPI * rho) +
+                        (1.0 - chi) * std::sqrt(weak);
+      relax(i, j, k) = std::tanh(h2 * rate);
+    });
+  }
+  gyration[s].FillBoundary(geom.periodicity());
+}
+
+//==========================================================
+// The same relaxation for the closure of ten moments.
+void MomentFluid::calc_relaxation(int s) {
+  const Real qom = std::abs(species[s].qom);
+  const Real closure = param.closureK0;
+  const Real h2 = 0.5 * dt;
+  for (MFIter mfi(relaxation[s]); mfi.isValid(); ++mfi) {
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real> relax = relaxation[s][mfi].array();
+    parallel_for_omp(mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j,
+                                                          int k) noexcept {
+      const Real rho = a(i, j, k, iR_);
+      const Real trace =
+          a(i, j, k, iP_) + a(i, j, k, iP_ + 1) + a(i, j, k, iP_ + 2);
+      const Real vth = std::sqrt(amrex::max(trace, Real(0.0)) / (3.0 * rho));
+      const Real wp = qom * std::sqrt(fourPI * rho);
+      relax(i, j, k) = std::tanh(h2 * vth * closure * wp);
+    });
+  }
+}
+
+//==========================================================
+void MomentFluid::transport(const MultiFab& nodeE, MultiFab& nodeJ,
+                            const MultiFab* nodeFlow) {
+  timing_func("Fluid::transport");
+  calc_B_change(nodeE);
+
+  for (int s = 0; s < n_species(); ++s)
+    with_constant(species[s].nP, [&](auto nP) { transport_species<nP>(s); });
+
+  // Only now replace the last pass: the neutral mass exchange of a species uses
+  // the densities of the others, and all of them must be from the same pass.
+  std::swap(midState, newState);
+  amrex::FillBoundary(GetVecOfPtrs(midState), geom.periodicity());
+
+  for (int s = 0; s < n_species(); ++s)
+    add_species_current(s, nodeJ, nodeFlow);
+}
+
+//==========================================================
+// Change of the magnetic field at the midpoint, averaged like cellB.
+void MomentFluid::calc_B_change(const MultiFab& nodeE) {
+  const Real h2 = 0.5 * dt;
+  const InvDx inv = invDx;
+  for (MFIter mfi(cellDB); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    const Box gbox = amrex::grow(box, 1);
+    const Box nodeBox = amrex::surroundingNodes(box);
+    FArrayBox cellFab(gbox, 3, The_Async_Arena());
+    FArrayBox nodeFab(nodeBox, 3, The_Async_Arena());
+    const Array4<Real const> e = nodeE[mfi].const_array();
+    const Array4<Real> cdb = cellFab.array();
+    parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      cdb(i, j, k, 0) = -h2 * (corner_diff<0>(e, i, j, k, 2, 1, inv) -
+                               corner_diff<0>(e, i, j, k, 1, 2, inv));
+      cdb(i, j, k, 1) = -h2 * (corner_diff<0>(e, i, j, k, 0, 2, inv) -
+                               corner_diff<0>(e, i, j, k, 2, 0, inv));
+      cdb(i, j, k, 2) = -h2 * (corner_diff<0>(e, i, j, k, 1, 0, inv) -
+                               corner_diff<0>(e, i, j, k, 0, 1, inv));
+    });
+    cells_to_nodes(nodeBox, cellFab.const_array(), 0, nodeFab.array(), 0, 3);
+    const Array4<Real const> nd = nodeFab.const_array();
+    const Array4<Real> db = cellDB[mfi].array();
+    parallel_for_omp(box, 3,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
+                       db(i, j, k, n) = corner_mean<0>(nd, i, j, k, n);
+                     });
+  }
+  if (hasGyrotropic)
+    cellDB.FillBoundary(geom.periodicity());
+}
+
+//==========================================================
+// Add the current of the midpoint state for E = 0 to the nodes.
+void MomentFluid::add_species_current(int s, MultiFab& nodeJ,
+                                      const MultiFab* nodeFlow) const {
+  const InvDx inv = invDx;
+  const Real qom = species[s].qom;
+  for (MFIter mfi(midState[s]); mfi.isValid(); ++mfi) {
+    const bool useDiff = isDiffusive && isBoxDiffusive[mfi];
+    const Box gbox = amrex::grow(mfi.validbox(), 1);
+    const Box nodeBox = amrex::surroundingNodes(mfi.validbox());
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real const> y = midState[s][mfi].const_array();
+    const Array4<Real const> rs = rhoStar[s][mfi].const_array();
+    FArrayBox cellFab(gbox, 3, The_Async_Arena());
+    const Array4<Real> cur = cellFab.array();
+    const Array4<Real const> on = mask[mfi].const_array();
+    const Array4<Real const> flow =
+        nodeFlow ? (*nodeFlow)[mfi].const_array() : Array4<Real const>();
+    parallel_for_omp(
+        gbox, 3, [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+          cur(i, j, k, c) = qom * mass_flux(a, y, rs, i, j, k, c) * on(i, j, k);
+          if (flow)
+            cur(i, j, k, c) -=
+                qom * y(i, j, k, iR_) * corner_mean<0>(flow, i, j, k, c);
+        });
+    const Array4<Real const> cc = cellFab.const_array();
+    const Array4<Real> out = nodeJ[mfi].array();
+    const Array4<Real const> diff =
+        useDiff ? nodeMassDiff[mfi].const_array() : Array4<Real const>();
+    parallel_for_omp(
+        nodeBox, 3, [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+          out(i, j, k, c) += corner_mean<-1>(cc, i, j, k, c);
+          if (useDiff)
+            out(i, j, k, c) -= qom * diff(i, j, k, c) *
+                               corner_diff<-1>(y, i, j, k, iR_, c, inv);
+        });
+  }
+}
+
+//==========================================================
+// The pressure forces and the mass diffusion are differences of large numbers,
+// so the roundoff follows the flow plus sound speed, also without a flow.
+Real MomentFluid::sum_current2() const {
+  Real sum = 0.0;
+  for (int s = 0; s < n_species(); ++s) {
+    const Real qom = species[s].qom;
+    auto const& ma = state[s][0].const_arrays();
+    auto const& mp = stiff[s].const_arrays();
+    auto const& my = midState[s].const_arrays();
+    auto const& mr = rhoStar[s].const_arrays();
+    auto const& mOn = mask.const_arrays();
+    sum += ParReduce(
+        TypeList<ReduceOpSum>{}, TypeList<Real>{}, midState[s], IntVect(0),
+        [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+            noexcept -> GpuTuple<Real> {
+              if (mOn[nb](i, j, k) == 0.0)
+                return 0.0;
+              Real u2 = 0.0;
+              for (int c = 0; c < 3; ++c)
+                u2 += my[nb](i, j, k, iU_ + c) * my[nb](i, j, k, iU_ + c);
+              const Real sound2 = mp[nb](i, j, k) / ma[nb](i, j, k, iR_);
+              const Real speed = std::sqrt(u2) + std::sqrt(sound2);
+              const Real flux = qom * mr[nb](i, j, k) * speed;
+              return flux * flux;
+            });
+  }
+  return sum;
+}
+
+//==========================================================
+template <int nP> void MomentFluid::transport_species(int s) {
+  const Real h2 = 0.5 * dt;
+  const Real qom = species[s].qom;
+  const InvDx inv = invDx;
+  // Products on cells and nodes: rhoStar u (3), linearized rho u u (6), and
+  // u0 rho (3).
+  constexpr int nProd = 12;
+  // First component of the pressure tensor on the nodes.
+  constexpr int iT = (nP == 2) ? nProd + 3 + nP : nProd + 3;
+
+  for (MFIter mfi(newState[s]); mfi.isValid(); ++mfi) {
+    const bool useDiff = isDiffusive && isBoxDiffusive[mfi];
+    const Box& box = mfi.validbox();
+    const Box gbox = amrex::grow(box, 1);
+    const Box nodeBox = amrex::surroundingNodes(box);
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real const> y = midState[s][mfi].const_array();
+    const Array4<Real const> rs = rhoStar[s][mfi].const_array();
+
+    FArrayBox cellFab(gbox, nProd, The_Async_Arena());
+    FArrayBox nodeFab(nodeBox, iT + nTensor(nP), The_Async_Arena());
+    const Array4<Real> prod = cellFab.array();
+    parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      const Real r = rs(i, j, k);
+      const Real u0 = a(i, j, k, iU_), v0 = a(i, j, k, iU_ + 1),
+                 w0 = a(i, j, k, iU_ + 2);
+      const Real u = y(i, j, k, iU_), v = y(i, j, k, iU_ + 1),
+                 w = y(i, j, k, iU_ + 2);
+      prod(i, j, k, 0) = r * u;
+      prod(i, j, k, 1) = r * v;
+      prod(i, j, k, 2) = r * w;
+      prod(i, j, k, 3) = r * (2.0 * u - u0) * u0;
+      prod(i, j, k, 4) = r * (2.0 * v - v0) * v0;
+      prod(i, j, k, 5) = r * (2.0 * w - w0) * w0;
+      prod(i, j, k, 6) = r * (u0 * v + u * v0 - u0 * v0);
+      prod(i, j, k, 7) = r * (u0 * w + u * w0 - u0 * w0);
+      prod(i, j, k, 8) = r * (v0 * w + v * w0 - v0 * w0);
+      const Real rho = y(i, j, k, iR_);
+      prod(i, j, k, 9) = u0 * rho;
+      prod(i, j, k, 10) = v0 * rho;
+      prod(i, j, k, 11) = w0 * rho;
+    });
+    cells_to_nodes(nodeBox, cellFab.const_array(), 0, nodeFab.array(), 0,
+                   nProd);
+    cells_to_nodes(nodeBox, y, iU_, nodeFab.array(), nProd, 3 + nP);
+    if constexpr (nP == 2) {
+      FArrayBox tensorFab(gbox, 6, The_Async_Arena());
+      pressure_tensor(s, mfi, y, true, tensorFab);
+      cells_to_nodes(nodeBox, tensorFab.const_array(), 0, nodeFab.array(), iT,
+                     6);
+    }
+
+    FArrayBox diffFab;
+    if (useDiff) {
+      diffFab.resize(box, 4 + nP, The_Async_Arena());
+      add_transport_diffusion(s, mfi, diffFab);
+    }
+
+    const Array4<Real const> nd = nodeFab.const_array();
+    const Array4<Real const> diff =
+        useDiff ? diffFab.const_array() : Array4<Real const>();
+    const Array4<Real const> g0 = gradState[s][mfi].const_array();
+    const Array4<Real const> cb = cellB[mfi].const_array();
+    const Array4<Real const> db = cellDB[mfi].const_array();
+    const Array4<Real> out = newState[s][mfi].array();
+    const Array4<Real> force = slowForce[s][mfi].array();
+    const Array4<Real const> gyro =
+        (nP == 2) ? gyration[s][mfi].const_array() : Array4<Real const>();
+    const Array4<Real const> relax =
+        (nP > 1) ? relaxation[s][mfi].const_array() : Array4<Real const>();
+
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      // CUDA cannot capture a variable first inside "if constexpr".
+      amrex::ignore_unused(gyro, relax, iT);
+      const Real r = rs(i, j, k);
+      PassCell<nP> cell;
+      const auto &u0 = cell.u0, &u = cell.u;
+      for (int c = 0; c < 3; ++c) {
+        cell.u0[c] = a(i, j, k, iU_ + c);
+        cell.u[c] = y(i, j, k, iU_ + c);
+        for (int d = 0; d < 3; ++d) {
+          cell.gu0[c][d] = g0(i, j, k, 3 * c + d);
+          cell.gu[c][d] = corner_diff<0>(nd, i, j, k, nProd + c, d, inv);
+        }
+      }
+      for (int c = 0; c < nP; ++c) {
+        cell.p0[c] = a(i, j, k, iP_ + c);
+        cell.p[c] = y(i, j, k, iP_ + c);
+        cell.heat[c] = useDiff ? diff(i, j, k, 4 + c) : Real(0.0);
+        for (int d = 0; d < 3; ++d) {
+          cell.gp0[c][d] = g0(i, j, k, 9 + 3 * c + d);
+          cell.gp[c][d] = corner_diff<0>(nd, i, j, k, nProd + 3 + c, d, inv);
+        }
+      }
+
+      const Real div0 = g0(i, j, k, 3 * (3 + nP));
+      Real divB = 0.0, divF = -div0;
+      for (int d = 0; d < nDim; ++d) {
+        divB += corner_diff<0>(nd, i, j, k, d, d, inv);
+        divF += corner_diff<0>(nd, i, j, k, 9 + d, d, inv);
+      }
+      divF += divB;
+      if (useDiff)
+        divF += diff(i, j, k, 3);
+      out(i, j, k, iR_) = a(i, j, k, iR_) - h2 * divF;
+
+      // Velocity: linearized advection, pressure and the change of B.
+      Real f[3];
+      for (int c = 0; c < 3; ++c) {
+        Real adv = -u[c] * div0 - u0[c] * divB + u0[c] * div0;
+        for (int d = 0; d < nDim; ++d) {
+          adv += corner_diff<0>(nd, i, j, k, 3 + sym(c, d), d, inv) +
+                 r * linearized(u[d], u0[d], cell.gu[c][d], cell.gu0[c][d]);
+        }
+        f[c] = 0.5 * adv;
+        if constexpr (nP == 1) {
+          f[c] += cell.gp[0][c];
+        } else {
+          for (int d = 0; d < nDim; ++d)
+            if constexpr (nP == 6)
+              f[c] += cell.gp[sym(c, d)][d];
+            else
+              f[c] += corner_diff<0>(nd, i, j, k, iT + sym(c, d), d, inv);
+        }
+        if (useDiff)
+          f[c] += diff(i, j, k, c);
+        force(i, j, k, c) = f[c];
+      }
+      const Real c0 = h2 * qom;
+      const Real b[3] = { c0 * cb(i, j, k, 0), c0 * cb(i, j, k, 1),
+                          c0 * cb(i, j, k, 2) };
+      const Real b1[3] = { c0 * db(i, j, k, 0), c0 * db(i, j, k, 1),
+                           c0 * db(i, j, k, 2) };
+      const Real hr = h2 / r;
+      const Real z[3] = { u0[0] + u0[1] * b1[2] - u0[2] * b1[1] - hr * f[0],
+                          u0[1] + u0[2] * b1[0] - u0[0] * b1[2] - hr * f[1],
+                          u0[2] + u0[0] * b1[1] - u0[1] * b1[0] - hr * f[2] };
+      Real un[3];
+      rotate_velocity(z, b, un);
+      for (int c = 0; c < 3; ++c)
+        out(i, j, k, iU_ + c) = un[c];
+
+      Real pn[nP];
+      if constexpr (nP == 1) {
+        new_pressure_5(cell, h2, pn);
+      } else if constexpr (nP == 2) {
+        Real bMid[3], dir[3];
+        for (int c = 0; c < 3; ++c)
+          bMid[c] = cb(i, j, k, c) + db(i, j, k, c);
+        const Real chi = unit_vector(bMid, dir) * gyro(i, j, k);
+        new_pressure_6(cell, h2, dir, chi, relax(i, j, k), pn);
+      } else {
+        new_pressure_10(cell, h2, b, b1, relax(i, j, k), pn);
+      }
+      for (int c = 0; c < nP; ++c)
+        out(i, j, k, iP_ + c) = pn[c];
+    });
+  }
+}
+
+//==========================================================
+void MomentFluid::add_response(const MultiFab& nodeE, MultiFab& outMF,
+                               Real coef) const {
+  for (MFIter mfi(response); mfi.isValid(); ++mfi) {
+    const Box gbox = amrex::grow(mfi.validbox(), 1);
+    const Box nodeBox = amrex::surroundingNodes(mfi.validbox());
+    FArrayBox cellFab(gbox, 3, The_Async_Arena());
+    const Array4<Real> cur = cellFab.array();
+    const Array4<Real const> e = nodeE[mfi].const_array();
+    const Array4<Real const> m = response[mfi].const_array();
+    parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      const Real ex = coef * corner_mean<0>(e, i, j, k, 0);
+      const Real ey = coef * corner_mean<0>(e, i, j, k, 1);
+      const Real ez = coef * corner_mean<0>(e, i, j, k, 2);
+      cur(i, j, k, 0) =
+          m(i, j, k, 0) * ex + m(i, j, k, 1) * ey + m(i, j, k, 2) * ez;
+      cur(i, j, k, 1) =
+          m(i, j, k, 3) * ex + m(i, j, k, 4) * ey + m(i, j, k, 5) * ez;
+      cur(i, j, k, 2) =
+          m(i, j, k, 6) * ex + m(i, j, k, 7) * ey + m(i, j, k, 8) * ez;
+    });
+    const Array4<Real const> cc = cellFab.const_array();
+    const Array4<Real> out = outMF[mfi].array();
+    parallel_for_omp(nodeBox, 3,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+                       out(i, j, k, c) += corner_mean<-1>(cc, i, j, k, c);
+                     });
+  }
+}
+
+//==========================================================
+void MomentFluid::add_field_kick(const MultiFab& nodeE) {
+  for (int s = 0; s < n_species(); ++s) {
+    const Real c0 = 0.5 * dt * species[s].qom;
+    for (MFIter mfi(midState[s]); mfi.isValid(); ++mfi) {
+      const Array4<Real> y = midState[s][mfi].array();
+      const Array4<Real const> e = nodeE[mfi].const_array();
+      const Array4<Real const> cb = cellB[mfi].const_array();
+      parallel_for_omp(mfi.fabbox(),
+                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                         Real z[3], b[3], v[3];
+                         for (int c = 0; c < 3; ++c) {
+                           z[c] = c0 * corner_mean<0>(e, i, j, k, c);
+                           b[c] = c0 * cb(i, j, k, c);
+                         }
+                         rotate_velocity(z, b, v);
+                         for (int c = 0; c < 3; ++c)
+                           y(i, j, k, iU_ + c) += v[c];
+                       });
+    }
+  }
+}
+
+//==========================================================
+Long MomentFluid::make_candidate(const MultiFab& nodeE) {
+  timing_func("Fluid::make_candidate");
+  if (isDiffusive)
+    calc_diffusion_work(nodeE);
+
+  for (int s = 0; s < n_species(); ++s)
+    with_constant(species[s].nP,
+                  [&](auto nP) { candidate_velocity<nP>(s, nodeE); });
+
+  Vector<MultiFab*> all = GetVecOfPtrs(newState);
+  const int n = n_species();
+  amrex::FillBoundary(all, Vector<int>(n, iU_), Vector<int>(n, 3),
+                      Vector<IntVect>(n, IntVect(1)),
+                      Vector<Periodicity>(n, geom.periodicity()));
+
+  Long nBad = 0;
+  for (int s = 0; s < n; ++s) {
+    candidate_energy(s);
+    nBad += count_bad_cells(s);
+  }
+  return nBad;
+}
+
+//==========================================================
+// Work of E on the diffusive charge flux, divided by the total pressure at the
+// start of the step. The species share it in proportion to their pressure.
+void MomentFluid::calc_diffusion_work(const MultiFab& nodeE) {
+  const InvDx inv = invDx;
+  cellWork.setVal(0.0);
+  MultiFab nodeWork(nodeMassDiff.boxArray(), nodeMassDiff.DistributionMap(), 1,
+                    0);
+  nodeWork.setVal(0.0);
+  MultiFab pressure(cellWork.boxArray(), cellWork.DistributionMap(), 1, 0);
+  pressure.setVal(0.0);
+  for (int s = 0; s < n_species(); ++s) {
+    const Real qom = species[s].qom;
+    const int nP = species[s].nP;
+    for (MFIter mfi(cellWork); mfi.isValid(); ++mfi) {
+      if (!isBoxDiffusive[mfi])
+        continue;
+      const Array4<Real const> a = state[s][0][mfi].const_array();
+      const Array4<Real const> y = midState[s][mfi].const_array();
+      const Array4<Real const> e = nodeE[mfi].const_array();
+      const Array4<Real const> diff = nodeMassDiff[mfi].const_array();
+      const Array4<Real> work = nodeWork[mfi].array();
+      const Array4<Real> pTot = pressure[mfi].array();
+      parallel_for_omp(amrex::surroundingNodes(mfi.validbox()),
+                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                         for (int d = 0; d < 3; ++d)
+                           work(i, j, k) -=
+                               qom * diff(i, j, k, d) * e(i, j, k, d) *
+                               corner_diff<-1>(y, i, j, k, iR_, d, inv);
+                       });
+      parallel_for_omp(mfi.validbox(),
+                       [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                         pTot(i, j, k) += mean_pressure(a, i, j, k, nP);
+                       });
+    }
+  }
+  for (MFIter mfi(cellWork); mfi.isValid(); ++mfi) {
+    if (!isBoxDiffusive[mfi])
+      continue;
+    const Array4<Real const> work = nodeWork[mfi].const_array();
+    const Array4<Real const> pTot = pressure[mfi].const_array();
+    const Array4<Real> out = cellWork[mfi].array();
+    parallel_for_omp(
+        mfi.validbox(), [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+          out(i, j, k) = corner_mean<0>(work, i, j, k, 0) / pTot(i, j, k);
+        });
+  }
+}
+
+//==========================================================
+// Fluxes of a candidate besides the centered ones of the fluid, as a divergence
+// in the cells: mass, momentum (3) and energy. Returns false if there are none.
+bool MomentFluid::extra_divergence(int s, const MFIter& mfi,
+                                   bool useNewVelocity,
+                                   FArrayBox& divFab) const {
+  const bool useDiff = isDiffusive && isBoxDiffusive[mfi];
+  if (!useDiff && !isExchanged)
+    return false;
+  divFab.resize(mfi.validbox(), 5, The_Async_Arena());
+  divFab.setVal<RunOn::Device>(0.0);
+  if (useDiff)
+    add_diffusion_divergence(s, mfi, useNewVelocity, divFab);
+  if (isExchanged)
+    add_interface_divergence(s, mfi, useNewVelocity, divFab);
+  return true;
+}
+
+//==========================================================
+// New density and velocity. The first pressure slot gets the new total energy
+// without the kinetic energy flux of the new velocity.
+template <int nP>
+void MomentFluid::candidate_velocity(int s, const MultiFab& nodeE) {
+  const Real h = dt;
+  const Real qom = species[s].qom;
+  const InvDx inv = invDx;
+
+  for (MFIter mfi(newState[s]); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    const Box gbox = amrex::grow(box, 1);
+    const Box nodeBox = amrex::surroundingNodes(box);
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real const> y = midState[s][mfi].const_array();
+    const Array4<Real const> rs = rhoStar[s][mfi].const_array();
+    const Array4<Real const> force = slowForce[s][mfi].const_array();
+    const Array4<Real const> e = nodeE[mfi].const_array();
+    const Array4<Real> out = newState[s][mfi].array();
+
+    // Mass flux and flux of internal energy.
+    FArrayBox cellFab(gbox, 6, The_Async_Arena());
+    const Array4<Real> flux = cellFab.array();
+    parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      const Real eInt = 1.5 * mean_pressure(y, i, j, k, nP);
+      for (int c = 0; c < 3; ++c) {
+        flux(i, j, k, c) = mass_flux(a, y, rs, i, j, k, c);
+        flux(i, j, k, 3 + c) = eInt * y(i, j, k, iU_ + c);
+      }
+    });
+    FArrayBox nodeFab(nodeBox, 3 + 3 + nTensor(nP), The_Async_Arena());
+    cells_to_nodes(nodeBox, cellFab.const_array(), 3, nodeFab.array(), 0, 3);
+    cells_to_nodes(nodeBox, y, iU_, nodeFab.array(), 3, 3);
+    // Pressure of the midpoint: one or six components.
+    FArrayBox tensorFab;
+    Array4<Real const> pMid(y, iP_, nTensor(nP == 2 ? 1 : nP));
+    if constexpr (nP == 2) {
+      tensorFab.resize(gbox, 6, The_Async_Arena());
+      pressure_tensor(s, mfi, y, true, tensorFab);
+      pMid = tensorFab.const_array();
+    }
+    cells_to_nodes(nodeBox, pMid, 0, nodeFab.array(), 6, nTensor(nP));
+
+    // adv: 0-2 M.grad(u) and 3 div(M), 4-7 the same for u0.
+    FArrayBox advFab(box, 8, The_Async_Arena());
+    const Array4<Real> adv = advFab.array();
+    bulk_advect(box, cellFab.const_array(), y, iU_, Array4<Real>(adv, 0, 3),
+                Array4<Real>(adv, 3, 1), inv);
+    bulk_advect(box, cellFab.const_array(), a, iU_, Array4<Real>(adv, 4, 3),
+                Array4<Real>(adv, 7, 1), inv);
+    FArrayBox extraFab;
+    const bool hasExtra = extra_divergence(s, mfi, false, extraFab);
+
+    const Array4<Real const> nd = nodeFab.const_array();
+    const Array4<Real const> ad = advFab.const_array();
+    const Array4<Real const> extra =
+        hasExtra ? extraFab.const_array() : Array4<Real const>();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      // CUDA cannot capture a variable first inside "if constexpr".
+      amrex::ignore_unused(nd, pMid, inv);
+      // Divergence of the fluxes of mass, momentum and energy, and the work of
+      // E on the mass flux.
+      Real divM = ad(i, j, k, 3), push[3], heat = 0.0, work = 0.0;
+      Real u0[3], u[3];
+      for (int c = 0; c < 3; ++c) {
+        u0[c] = a(i, j, k, iU_ + c);
+        u[c] = y(i, j, k, iU_ + c);
+      }
+      for (int c = 0; c < 3; ++c) {
+        // Pressure force and pressure work.
+        Real gp = 0.0;
+        if constexpr (nP == 1) {
+          gp = corner_diff<0>(nd, i, j, k, 6, c, inv);
+          heat += pMid(i, j, k) * corner_diff<0>(nd, i, j, k, 3 + c, c, inv);
+        } else {
+          for (int d = 0; d < nDim; ++d) {
+            gp += corner_diff<0>(nd, i, j, k, 6 + sym(c, d), d, inv);
+            heat += pMid(i, j, k, sym(c, d)) *
+                    corner_diff<0>(nd, i, j, k, 3 + c, d, inv);
+          }
+        }
+        heat += u[c] * gp;
+        push[c] = ad(i, j, k, c) + u[c] * divM + gp;
+        // Kinetic energy flux of the old velocity.
+        heat += 0.5 * u0[c] * (ad(i, j, k, 4 + c) + 0.5 * u0[c] * divM);
+        work += flux(i, j, k, c) * corner_mean<0>(e, i, j, k, c);
+      }
+      for (int d = 0; d < nDim; ++d)
+        heat += corner_diff<0>(nd, i, j, k, d, d, inv);
+      if (extra) {
+        divM += extra(i, j, k, 0);
+        for (int c = 0; c < 3; ++c)
+          push[c] += extra(i, j, k, 1 + c);
+        heat += extra(i, j, k, 4);
+      }
+
+      const Real rho0 = a(i, j, k, iR_), rho = y(i, j, k, iR_);
+      const Real rho1 = rho0 - h * divM;
+      out(i, j, k, iR_) = rho1;
+      const Real inv1 = (rho1 > 0.0) ? 1.0 / rho1 : 0.0;
+      Real ke0 = 0.0;
+      for (int c = 0; c < 3; ++c) {
+        // Lorentz impulse per unit mass, from the solved midpoint velocity.
+        const Real impulse =
+            2.0 * (u[c] - u0[c]) + h * force(i, j, k, c) / rs(i, j, k);
+        out(i, j, k, iU_ + c) =
+            inv1 * (rho0 * u0[c] + rho * impulse - h * push[c]);
+        ke0 += 0.5 * u0[c] * u0[c];
+      }
+      out(i, j, k, iP_) = rho0 * ke0 + 1.5 * mean_pressure(a, i, j, k, nP) +
+                          h * (qom * work - heat);
+    });
+  }
+  if (hasRegion)
+    reset_particle_velocity(s);
+}
+
+//==========================================================
+// Add the kinetic energy flux of the new velocity and subtract the kinetic
+// energy: the first pressure slot then has the new internal energy.
+void MomentFluid::candidate_energy(int s) {
+  const Real h = dt;
+  for (MFIter mfi(newState[s]); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    const Box gbox = amrex::grow(box, 1);
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real const> y = midState[s][mfi].const_array();
+    const Array4<Real const> rs = rhoStar[s][mfi].const_array();
+    const Array4<Real> out = newState[s][mfi].array();
+    FArrayBox cellFab(gbox, 3, The_Async_Arena());
+    const Array4<Real> flux = cellFab.array();
+    parallel_for_omp(gbox, 3,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+                       flux(i, j, k, c) = mass_flux(a, y, rs, i, j, k, c);
+                     });
+    // 0-2 M.grad(u) and 3 div(M).
+    FArrayBox advFab(box, 4, The_Async_Arena());
+    const Array4<Real> adv = advFab.array();
+    bulk_advect(box, cellFab.const_array(), newState[s][mfi].const_array(), iU_,
+                Array4<Real>(adv, 0, 3), Array4<Real>(adv, 3, 1), invDx);
+    FArrayBox extraFab;
+    const bool hasExtra = extra_divergence(s, mfi, true, extraFab);
+
+    const Array4<Real const> ad = advFab.const_array();
+    const Array4<Real const> extra =
+        hasExtra ? extraFab.const_array() : Array4<Real const>();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      Real heat = extra ? extra(i, j, k, 4) : Real(0.0), ke = 0.0;
+      for (int c = 0; c < 3; ++c) {
+        const Real v = out(i, j, k, iU_ + c);
+        heat += 0.5 * v * (ad(i, j, k, c) + 0.5 * v * ad(i, j, k, 3));
+        ke += 0.5 * v * v;
+      }
+      out(i, j, k, iP_) = out(i, j, k, iP_) - h * heat - out(i, j, k, iR_) * ke;
+    });
+  }
+}
+
+//==========================================================
+// Global number of fluid cells where the density or the internal energy of the
+// candidate is too small.
+Long MomentFluid::count_bad_cells(int s) const {
+  const int nP = species[s].nP;
+  auto const& mNew = newState[s].const_arrays();
+  auto const& mOld = state[s][0].const_arrays();
+  auto const& mOn = mask.const_arrays();
+  return count_cells(
+      newState[s], [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k) noexcept {
+        return mOn[nb](i, j, k) != 0.0 &&
+               !is_good_candidate(mNew[nb], mOld[nb], i, j, k, nP);
+      });
+}
+
+//==========================================================
+void MomentFluid::accept() {
+  for (int s = 0; s < n_species(); ++s)
+    with_constant(species[s].nP, [&](auto nP) { accept_species<nP>(s); });
+  isExchanged = false;
+  clear_particle_cells();
+}
+
+template <int nP> void MomentFluid::accept_species(int s) {
+  auto const& mNew = newState[s].arrays();
+  auto const& mMid = midState[s].const_arrays();
+  auto const& mOld = state[s][0].arrays();
+  auto const& mOn = mask.const_arrays();
+  Long nMix = ParReduce(
+      TypeList<ReduceOpSum>{}, TypeList<Long>{}, newState[s], IntVect(0),
+      [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+          noexcept -> GpuTuple<Long> {
+            Array4<Real> const& a = mOld[nb];
+            Array4<Real const> const& y = mMid[nb];
+            Array4<Real> const& n = mNew[nb];
+            if (mOn[nb](i, j, k) == 0.0)
+              return 0;
+            const Real pMean = n(i, j, k, iP_) / 1.5;
+            for (int c = 0; c < iP_; ++c)
+              a(i, j, k, c) = n(i, j, k, c);
+            if constexpr (nP == 1) {
+              a(i, j, k, iP_) = pMean;
+              return 0;
+            } else if constexpr (nP == 2) {
+              // Same shape with the conservative energy. Both pressures are
+              // positive for -3/2 < (p_par - p_perp)/p < 3.
+              const Real old = 2.0 * y(i, j, k, iP_) - a(i, j, k, iP_);
+              const Real skew = 2.0 * y(i, j, k, iP_ + 1) - a(i, j, k, iP_ + 1);
+              const Real shape = (old > 0.0) ? skew / old : 0.0;
+              const Real safe =
+                  amrex::max(-1.5 * (1.0 - floorRatio),
+                             amrex::min(shape, 3.0 * (1.0 - floorRatio)));
+              a(i, j, k, iP_) = pMean;
+              a(i, j, k, iP_ + 1) = pMean * safe;
+              return (safe != shape || !(old > 0.0)) ? 1 : 0;
+            } else {
+              // Shape of the extrapolated tensor with the conservative trace.
+              Real p[6];
+              for (int c = 0; c < 6; ++c)
+                p[c] = 2.0 * y(i, j, k, iP_ + c) - a(i, j, k, iP_ + c);
+              const Real old = (p[0] + p[1] + p[2]) / 3.0;
+              for (int c = 0; c < 6; ++c)
+                p[c] = (old > 0.0) ? p[c] / old : ((c < 3) ? 1.0 : 0.0);
+              const Real low = extreme_eigenvalue<false>(p);
+              Real mix = 0.0;
+              if (low < floorRatio)
+                mix = (floorRatio - low) / (1.0 - low);
+              for (int c = 0; c < 6; ++c)
+                a(i, j, k, iP_ + c) =
+                    pMean * ((1.0 - mix) * p[c] + ((c < 3) ? mix : 0.0));
+              return (mix > 0.0 || !(old > 0.0)) ? 1 : 0;
+            }
+          });
+  nMixed += nMix;
+}
+
+//==========================================================
+// Relax the anisotropy of the six-moment species to the thresholds of the
+// firehose and mirror instabilities, summed over these species. A common factor
+// for their anisotropies keeps the mean pressures and thus the energy.
+void MomentFluid::limit_anisotropy(const MultiFab& centerB) {
+  if (!hasGyrotropic || param.limiterRate <= 0.0)
+    return;
+
+  Vector<int> list;
+  for (int s = 0; s < n_species(); ++s)
+    if (species[s].nP == 2)
+      list.push_back(s);
+  // The slowest gyration sets the growth rate of the instabilities.
+  const Real rate = dt * param.limiterRate * qomMin;
+  const int nList = static_cast<int>(list.size());
+
+  MultiFab factor(centerB.boxArray(), centerB.DistributionMap(), 1, 0);
+  for (MFIter mfi(factor); mfi.isValid(); ++mfi) {
+    const Box& box = mfi.validbox();
+    // Pressure and anisotropy of every six-moment species.
+    FArrayBox allFab(box, 2 * nList, The_Async_Arena());
+    const Array4<Real> all = allFab.array();
+    for (int m = 0; m < nList; ++m) {
+      const Array4<Real const> a = state[list[m]][0][mfi].const_array();
+      parallel_for_omp(
+          box, 2, [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+            all(i, j, k, 2 * m + c) = a(i, j, k, iP_ + c);
+          });
+    }
+    const Array4<Real const> cb = centerB[mfi].const_array();
+    const Array4<Real> out = factor[mfi].array();
+    parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+      const Real b2 = cb(i, j, k, 0) * cb(i, j, k, 0) +
+                      cb(i, j, k, 1) * cb(i, j, k, 1) +
+                      cb(i, j, k, 2) * cb(i, j, k, 2);
+      const Real tension = b2 / fourPI;
+      auto is_unstable = [&](Real scale) {
+        Real fire = -tension, mirror = -0.5 * tension;
+        for (int m = 0; m < nList; ++m) {
+          const Real p = all(i, j, k, 2 * m);
+          const Real skew = scale * all(i, j, k, 2 * m + 1);
+          const Real par = p + 2.0 / 3.0 * skew, perp = p - skew / 3.0;
+          fire += skew;
+          if (par > 0.0) // no fluid in the PIC cells
+            mirror += perp * (perp / par - 1.0);
+        }
+        return fire > 0.0 || mirror > 0.0;
+      };
+      out(i, j, k) = 1.0;
+      if (!is_unstable(1.0))
+        return;
+      Real low = 0.0, high = 1.0;
+      for (int iter = 0; iter < 40; ++iter) {
+        const Real mid = 0.5 * (low + high);
+        if (is_unstable(mid))
+          high = mid;
+        else
+          low = mid;
+      }
+      out(i, j, k) =
+          1.0 - (1.0 - low) * (1.0 - std::exp(-rate * std::sqrt(b2)));
+    });
+    for (int m = 0; m < nList; ++m) {
+      const Array4<Real> a = state[list[m]][0][mfi].array();
+      parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        a(i, j, k, iP_ + 1) *= out(i, j, k);
+      });
+    }
+  }
+}
+
+//==========================================================
+// Pressure tensor of species s in the cells of tensorFab for the state y. The
+// tensor of six moments follows the magnetic field at the start of the step, or
+// at the midpoint with useMidB.
+void MomentFluid::pressure_tensor(int s, const MFIter& mfi,
+                                  const Array4<Real const>& y, bool useMidB,
+                                  FArrayBox& tensorFab) const {
+  const int nP = species[s].nP;
+  const Box& box = tensorFab.box();
+  const Array4<Real> out = tensorFab.array();
+  if (nP != 2) {
+    parallel_for_omp(box, 6,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+                       out(i, j, k, c) = (nP == 6) ? y(i, j, k, iP_ + c)
+                                         : (c < 3) ? y(i, j, k, iP_)
+                                                   : 0.0;
+                     });
+    return;
+  }
+  const Array4<Real const> cb = cellB[mfi].const_array();
+  const Array4<Real const> db =
+      useMidB ? cellDB[mfi].const_array() : Array4<Real const>();
+  const Array4<Real const> gyro = gyration[s][mfi].const_array();
+  parallel_for_omp(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+    Real b[3], dir[3];
+    for (int c = 0; c < 3; ++c)
+      b[c] = cb(i, j, k, c) + (db ? db(i, j, k, c) : Real(0.0));
+    const Real skew = unit_vector(b, dir) * gyro(i, j, k) * y(i, j, k, iP_ + 1);
+    for (int c = 0; c < 6; ++c)
+      out(i, j, k, c) = gyrotropic(y(i, j, k, iP_), skew, dir, c);
+  });
+}
+
+//==========================================================
+// Before moments are calculated outside of a step. begin_step() does the same
+// again.
+void MomentFluid::update_ghosts_and_gyration(int s, const MultiFab& nodeB) {
+  state[s][0].FillBoundary(geom.periodicity());
+  if (species[s].nP == 2) {
+    average_B(nodeB);
+    calc_gyration(s);
+  }
+}
+
+//==========================================================
+Real MomentFluid::fill_node_moments(int s, const MultiFab& nodeB,
+                                    MultiFab& nodeMoments, bool addBulk) {
+  update_ghosts_and_gyration(s, nodeB);
+  nodeMoments.setVal(0.0);
+  for (MFIter mfi(state[s][0]); mfi.isValid(); ++mfi) {
+    const Box gbox = amrex::grow(mfi.validbox(), 1);
+    const Box nodeBox = amrex::surroundingNodes(mfi.validbox());
+    const Array4<Real const> a = state[s][0][mfi].const_array();
+    const Array4<Real> out = nodeMoments[mfi].array();
+    FArrayBox cellFab(gbox, 3, The_Async_Arena());
+    const Array4<Real> mom = cellFab.array();
+    parallel_for_omp(gbox, 3,
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+                       mom(i, j, k, c) = a(i, j, k, iR_) * a(i, j, k, iU_ + c);
+                     });
+    cells_to_nodes(nodeBox, a, iR_, out, iRho_, 1);
+    cells_to_nodes(nodeBox, cellFab.const_array(), 0, out, iMx_, 3);
+    FArrayBox tensorFab(gbox, 6, The_Async_Arena());
+    pressure_tensor(s, mfi, a, false, tensorFab);
+    cells_to_nodes(nodeBox, tensorFab.const_array(), 0, out, iPxx_, 6);
+    if (addBulk) {
+      FArrayBox bulkFab(gbox, 6, The_Async_Arena());
+      const Array4<Real> bulk = bulkFab.array();
+      parallel_for_omp(gbox, [=] AMREX_GPU_DEVICE(int i, int j,
+                                                  int k) noexcept {
+        for (int c = 0; c < 3; ++c)
+          for (int d = c; d < 3; ++d)
+            bulk(i, j, k, sym(c, d)) = mom(i, j, k, c) * a(i, j, k, iU_ + d);
+      });
+      const Array4<Real const> b = bulkFab.const_array();
+      parallel_for_omp(
+          nodeBox, 6,
+          [=] AMREX_GPU_DEVICE(int i, int j, int k, int c) noexcept {
+            out(i, j, k, iPxx_ + c) += corner_mean<-1>(b, i, j, k, c);
+          });
+    }
+  }
+  nodeMoments.FillBoundary(geom.periodicity());
+
+  const int nP = species[s].nP;
+  auto const& ma = state[s][0].const_arrays();
+  const Real sum = ParReduce(
+      TypeList<ReduceOpSum>{}, TypeList<Real>{}, state[s][0], IntVect(0),
+      [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+          noexcept -> GpuTuple<Real> {
+            Array4<Real const> const& a = ma[nb];
+            const Real p = mean_pressure(a, i, j, k, nP);
+            const Real u2 = a(i, j, k, iU_) * a(i, j, k, iU_) +
+                            a(i, j, k, iU_ + 1) * a(i, j, k, iU_ + 1) +
+                            a(i, j, k, iU_ + 2) * a(i, j, k, iU_ + 2);
+            return 1.5 * p + 0.5 * a(i, j, k, iR_) * u2;
+          });
+  return sum * cell_volume();
+}
+
+//==========================================================
+void MomentFluid::fill_net_charge(MultiFab& centerCharge) {
+  centerCharge.setVal(0.0);
+  add_net_charge(centerCharge);
+  centerCharge.FillBoundary(geom.periodicity());
+}
+
+//==========================================================
+void MomentFluid::add_net_charge(MultiFab& centerCharge) const {
+  for (int s = 0; s < n_species(); ++s)
+    MultiFab::Saxpy(centerCharge, species[s].qom, state[s][0], iR_, 0, 1, 0);
+}
+
+//==========================================================
+Real MomentFluid::sum_mass(int s) const {
+  return state[s][0].sum(iR_, true) * cell_volume();
+}
+
+//==========================================================
+GpuArray<Real, 5> MomentFluid::total_moments(int s) const {
+  const int nP = species[s].nP;
+  auto const& ma = state[s][0].const_arrays();
+  const auto sums = ParReduce(
+      TypeList<ReduceOpSum, ReduceOpSum, ReduceOpSum, ReduceOpSum,
+               ReduceOpSum>{},
+      TypeList<Real, Real, Real, Real, Real>{}, state[s][0], IntVect(0),
+      [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k)
+          noexcept -> GpuTuple<Real, Real, Real, Real, Real> {
+            Array4<Real const> const& a = ma[nb];
+            const Real rho = a(i, j, k, iR_);
+            const Real u = a(i, j, k, iU_), v = a(i, j, k, iU_ + 1),
+                       w = a(i, j, k, iU_ + 2);
+            const Real p = mean_pressure(a, i, j, k, nP);
+            return { rho, rho * u, rho * v, rho * w,
+                     1.5 * p + 0.5 * rho * (u * u + v * v + w * w) };
+          });
+  GpuArray<Real, 5> total = { amrex::get<0>(sums), amrex::get<1>(sums),
+                              amrex::get<2>(sums), amrex::get<3>(sums),
+                              amrex::get<4>(sums) };
+  for (auto& x : total)
+    x *= cell_volume();
+  ParallelDescriptor::ReduceRealSum(total.data(), 5);
+  return total;
+}
+
+//==========================================================
+void MomentFluid::get_tensor_state(int s, const MultiFab& nodeB,
+                                   MultiFab& stateMF) {
+  update_ghosts_and_gyration(s, nodeB);
+  MultiFab::Copy(stateMF, state[s][0], iR_, 0, 4, 0);
+  for (MFIter mfi(stateMF); mfi.isValid(); ++mfi) {
+    FArrayBox tensorFab(stateMF[mfi], amrex::make_alias, 4, 6);
+    pressure_tensor(s, mfi, state[s][0][mfi].const_array(), false, tensorFab);
+  }
+}
+
+//==========================================================
+Long MomentFluid::set_from_moments(int s, const MultiFab& nodeB,
+                                   const MultiFab& momentMF) {
+  const int nP = species[s].nP;
+  average_B(nodeB);
+  for (MFIter mfi(momentMF); mfi.isValid(); ++mfi) {
+    const Array4<Real const> m = momentMF[mfi].const_array();
+    const Array4<Real const> cb = cellB[mfi].const_array();
+    const Array4<Real> a = state[s][0][mfi].array();
+    parallel_for_omp(mfi.validbox(),
+                     [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                       state_from_moments(m, cb, a, i, j, k, nP);
+                     });
+  }
+
+  auto const& ma = state[s][0].const_arrays();
+  return count_cells(
+      state[s][0], [=] AMREX_GPU_DEVICE(int nb, int i, int j, int k) noexcept {
+        return !(ma[nb](i, j, k, iR_) > 0.0 &&
+                 mean_pressure(ma[nb], i, j, k, nP) > 0.0);
+      });
+}
+
+//==========================================================
+Real MomentFluid::sum_absolute_charge() const {
+  Real sum = 0.0;
+  for (int s = 0; s < n_species(); ++s)
+    sum += std::abs(species[s].qom) * state[s][0].sum(iR_, true);
+  ParallelDescriptor::ReduceRealSum(sum);
+  return sum;
+}
+
+//==========================================================
+void MomentFluid::report(const std::string& prefix) {
+  ParallelDescriptor::ReduceLongSum(nMixed);
+  Print() << prefix << "moment fluid: largest dissipation switch "
+          << std::setprecision(3) << maxSwitch << ", retries " << nRetry
+          << ", energy repairs " << nBorrow << ", isotropized cells " << nMixed
+          << ", change in the last pass " << maxPassChange << std::endl;
+  if (maxPassChange > 1e-3)
+    Print() << prefix
+            << "moment fluid: warning: the passes did not converge. Increase "
+               "nPass in #MOMENTFLUID or reduce the time step.\n";
+  nRetry = nBorrow = nMixed = 0;
+  maxSwitch = maxPassChange = 0.0;
+}

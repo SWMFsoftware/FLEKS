@@ -42,33 +42,7 @@ void Pic::fill_new_cells() {
       parts[i]->set_is_target_ppc_defined(isTargetPPCDefined);
     }
   }
-  if (initEM) {
-    // Tracker-only runs refresh retained fields at every coupling without
-    // changing the shared mesh's new-cell classification.
-    // The first PIC fill also initializes retained fluid-restart cells.
-    fill_E_B_fields(!usePIC || !particlesInitialized);
-  }
-  init_regional_fields();
-
-  // Every registered InitialCondition plug-in seeds its fields through the
-  // narrow PicICFields facade (LightWave, HybridWave, ConvectionWave, ...). The
-  // hybrid-wave velocity kick and all per-particle modifications are applied
-  // inside fill_particles() via the plugin.
-  if (ic_) {
-    PicICFields icf = ic_fields();
-    ic_->set_fields(icf);
-    for (int iLev = 0; iLev < n_lev(); ++iLev) {
-      apply_centerB_BC(iLev, centerB[iLev], 0.0, 0.0);
-    }
-    for (int iLev = 0; iLev < n_lev(); ++iLev) {
-      average_center_to_node(centerB[iLev], nodeB[iLev]);
-      nodeB[iLev].FillBoundary(Geom(iLev).periodicity());
-      if (iLev == 0) {
-        apply_field_bc(node_status(iLev), nodeB[iLev], 0, 3, &Pic::get_node_B,
-                       iLev, true, 0.0, 0.0);
-      }
-    }
-  }
+  fill_new_fields();
 
   if (usePIC) {
     // Macroparticle seeding (and any per-particle modifications such as the
@@ -139,9 +113,13 @@ void Pic::fill_new_cells() {
 #endif
       if (finestLevel() == 0) {
         sum_to_center(false);
-      } else if (doCorrectDivE && useSingleSolveDivE) {
+        // The first call has no older charge of the particles and only counts
+        // half of the present one, but all of the charge of the fluids.
+        if (momentFluid)
+          sum_to_center(false);
+      } else if (use_divE_correction() && useSingleSolveDivE) {
         sum_to_center_single_solve(false);
-      } else if (doCorrectDivE) {
+      } else if (use_divE_correction()) {
         for (int iLev = 0; iLev < n_lev(); iLev++) {
           sum_to_center_amr(false, iLev);
         }
@@ -156,6 +134,38 @@ void Pic::fill_new_cells() {
   }
 
   doNeedFillNewCell = false;
+}
+
+//==========================================================
+// E and B of the initial condition.
+void Pic::fill_new_fields() {
+  if (initEM) {
+    // Tracker-only runs refresh retained fields at every coupling without
+    // changing the shared mesh's new-cell classification.
+    // The first PIC fill also initializes retained fluid-restart cells.
+    fill_E_B_fields(!usePIC || !particlesInitialized);
+  }
+  init_regional_fields();
+
+  // Every registered InitialCondition plug-in seeds its fields through the
+  // narrow PicICFields facade (LightWave, HybridWave, ConvectionWave, ...). The
+  // hybrid-wave velocity kick and all per-particle modifications are applied
+  // inside fill_particles() via the plugin.
+  if (ic_) {
+    PicICFields icf = ic_fields();
+    ic_->set_fields(icf);
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      apply_centerB_BC(iLev, centerB[iLev], 0.0, 0.0);
+    }
+    for (int iLev = 0; iLev < n_lev(); ++iLev) {
+      average_center_to_node(centerB[iLev], nodeB[iLev]);
+      nodeB[iLev].FillBoundary(Geom(iLev).periodicity());
+      if (iLev == 0) {
+        apply_field_bc(node_status(iLev), nodeB[iLev], 0, 3, &Pic::get_node_B,
+                       iLev, true, 0.0, 0.0);
+      }
+    }
+  }
 }
 
 //==========================================================
@@ -302,8 +312,10 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
       }
 
       if (hasPicSolverEM) {
-        distribute_FabArray(nodeMM[iLev], node_box_array(iLev),
-                            DistributionMap(iLev), 1, 1, doMoveData);
+        // The moment fluids compute their response to E without a matrix.
+        if (has_particle_species())
+          distribute_FabArray(nodeMM[iLev], node_box_array(iLev),
+                              DistributionMap(iLev), 1, 1, doMoveData);
         if (nodeMM_comm_data.size() != n_lev()) {
           nodeMM_comm_data.resize(n_lev());
         }
@@ -518,6 +530,14 @@ void Pic::distribute_arrays(MeshChangeReason reason) {
       }
     }
   }
+
+  if (has_pic_region()) {
+    momentFluid->set_region(grid.pic_region());
+    balancedLoad_ = 0.0;
+    needsLoadBalance_ = false;
+  }
+  if (momentFluid)
+    momentFluid->define(boxArray(0), DistributionMap(0), Geom(0));
 
   (void)hasDivESolver;
 }
@@ -1302,6 +1322,19 @@ const amrex::Vector<amrex::MultiFab>& Pic::total_node_E(
 
 //==========================================================
 void Pic::fill_particles() {
+  if (momentFluid) {
+    if (!particlesInitialized) {
+      momentFluid->init_state(*fi, ic_.get(), centerB[0]);
+      momentFluid->clear_particle_cells();
+      // Particles have noise, and their charge is corrected.
+      if (!has_particle_species())
+        check_moment_fluid_charge();
+    }
+    if (!has_particle_species()) {
+      particlesInitialized = true;
+      return;
+    }
+  }
   inject_particles_for_new_cells();
   particlesInitialized = true;
   inject_particles_for_boundary_cells();
@@ -1959,6 +1992,8 @@ void Pic::re_sampling() {
         pInfo.doPreSplitting || (pInfo.isPPVconstant && !is_fake_2d());
     bool splitInVelocity = false;
     for (int i = 0; i < nSpecies; ++i) {
+      if (!has_particles(i))
+        continue;
       if (splitType == 'F') {
         splitInVelocity = parts[i]->is_neutral();
       } else if (splitType == 'V') {
@@ -1991,6 +2026,9 @@ void Pic::particle_mover(int pushStage) {
 
   Real dt = tc->get_dt();
   Real dtnext = tc->get_next_dt();
+  if (positionLead_ < 0.0)
+    positionLead_ = 0.5 * dt;
+  positionLead_ += 0.5 * (dtnext - dt);
 
   const Vector<MultiFab>& nodeEbase = solveEM ? nodeEth : nodeE;
   const Vector<MultiFab>& nodeEpush = total_node_E(nodeEbase);
@@ -2016,6 +2054,8 @@ void Pic::particle_mover(int pushStage) {
   reset_body_net_charge_inc();
 
   for (int i : kineticSpecies_) {
+    if (!has_particles(i))
+      continue;
     const bool isCharged = (parts[i]->get_charge() != 0.0);
     parts[i]->mover(nodeEpush, nodeB, nodeB0, eBg, uBg,
                     (isCharged ? dtVel : dt), (isCharged ? dtNextVel : dtnext),
@@ -2023,7 +2063,8 @@ void Pic::particle_mover(int pushStage) {
   }
 
   for (int i : kineticSpecies_) {
-    parts[i]->redistribute_particles();
+    if (has_particles(i))
+      parts[i]->redistribute_particles();
   }
 
   accumulate_body_net_charge();
@@ -2279,6 +2320,8 @@ void Pic::calc_mass_matrix() {
         (use_intrinsic_B() && !nodeB0[iLev].empty()) ? &nodeB0[iLev] : nullptr;
 
     for (int i = 0; i < nSpecies; ++i) {
+      if (!has_particles(i))
+        continue;
       if (useExplicitPIC) {
         parts[i]->calc_jhat(jHat[iLev], nodeB[iLev], nodeB0Lev, tc->get_dt());
       } else {
@@ -2530,13 +2573,18 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev, bool fullMoments) {
 
   timing_func(nameFunc);
 
+  // With particles sum_to_center() adds the charge of the fluids.
+  if (!has_particle_species())
+    update_moment_fluid_charge();
+
   const bool traceOnly = useHybridPIC && !fullMoments;
   const int nActive = traceOnly ? 5 : nMoments;
 
   plasmaEnergy[iTot] = 0;
   for (int i = 0; i < nSpecies; ++i) {
-    Real energy =
-        parts[i]->sum_moments(nodePlasma[i], nodeB, tc->get_dt(), traceOnly);
+    Real energy = momentFluid ? sum_moments_with_fluid(i)
+                              : parts[i]->sum_moments(nodePlasma[i], nodeB,
+                                                      tc->get_dt(), traceOnly);
     plasmaEnergy[i] = energy;
     plasmaEnergy[iTot] += energy;
 
@@ -2565,7 +2613,8 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev, bool fullMoments) {
     }
 
     for (int i = 0; i < nSpecies; ++i) {
-      parts[i]->convert_to_fluid_moments(nodePlasma[i], traceOnly);
+      if (has_particles(i))
+        parts[i]->convert_to_fluid_moments(nodePlasma[i], traceOnly);
     }
 
     for (int i : kineticSpecies_) {
@@ -2750,6 +2799,8 @@ void Pic::sum_moments(bool updateDt, bool seedHybridPrev, bool fullMoments) {
         tc->set_dt(dt);
       }
     }
+
+    limit_fluid_dt();
 
     if (!usePhysicsDt) {
       maxCFL = 0.0;
@@ -2979,7 +3030,9 @@ void Pic::update(bool doReportIn) {
     update_U0_E0();
   }
 
-  if (solveEM) {
+  if (momentFluid) {
+    update_moment_fluid();
+  } else if (solveEM) {
     refresh_intrinsic_fields(tStepStart);
 #ifdef _MI_COUPLING_
     if (is_body_ionosphere()) {
@@ -3007,7 +3060,9 @@ void Pic::update(bool doReportIn) {
   }
 #endif
 
-  if (useExplicitPIC) {
+  if (momentFluid) {
+    // E, B, the fluids and the particles are advanced together above.
+  } else if (useExplicitPIC) {
     advance_explicit_full_pic();
   } else if (solveEM) {
     advance_particles_and_sources(0);
@@ -3119,7 +3174,7 @@ void Pic::update(bool doReportIn) {
     refresh_intrinsic_fields(tStepEnd);
   }
 
-  if ((solveEM || useExplicitPIC) && doCorrectDivE) {
+  if ((solveEM || useExplicitPIC) && use_divE_correction()) {
     if (finestLevel() == 0) {
       divE_correction();
     } else if (useSingleSolveDivE) {
@@ -3896,7 +3951,8 @@ void Pic::warn_target_ppc_clearance(int npresplitcells) {
   // With #DIVE active, div(E) skips one additional boundary/edge layer inside
   // the inflow face beyond the #PRESPLITTING stencil (npresplitcells + 2 L0
   // cells vs. npresplitcells + 1 without #DIVE).
-  const int minInflowClearance = npresplitcells + (doCorrectDivE ? 2 : 1);
+  const int minInflowClearance =
+      npresplitcells + (use_divE_correction() ? 2 : 1);
   const BoxArray& ba1 = boxArray(1);
   if (!ba1.empty()) {
     const Box domain0 = Geom(0).Domain();
@@ -3938,7 +3994,8 @@ void Pic::warn_target_ppc_clearance(int npresplitcells) {
                   << "), below the recommended minimum of "
                   << minInflowClearance << " L0 cells (" << npresplitcells
                   << " presplit"
-                  << (doCorrectDivE ? " + 2 div(E)/boundary" : " + 1 boundary")
+                  << (use_divE_correction() ? " + 2 div(E)/boundary"
+                                            : " + 1 boundary")
                   << ") for #PRESPLITTING.\n";
         }
       }

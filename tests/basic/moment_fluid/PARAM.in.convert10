@@ -1,0 +1,147 @@
+#DESCRIPTION
+Changes between particles and a ten-moment (electrons) or six-moment (ions) fluid
+with a flow along an oblique magnetic field and an anisotropic pressure. A density
+wave moves with the flow, so its phase shows where the particles are put.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-8.0                    xMin
+8.0                     xMax
+-8.0                    yMin
+8.0                     yMax
+-0.5                    zMin
+0.5                     zMax
+
+#NCELL
+32                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#MOMENTFLUID
+F                       useMomentFluid
+
+#PLASMA
+2                       nSpecies
+0.04                    mass
+-1.0                    charge
+1.0                     mass
+1.0                     charge
+
+T = 5e-4 in code units.
+#UNIFORMSTATE
+1.0                     rho [/cc]
+50.0                    ux [km/s]
+50.0                    uy [km/s]
+0.0                     uz [km/s]
+605.73                  T [K]
+1.0                     rho [/cc]
+50.0                    ux [km/s]
+50.0                    uy [km/s]
+0.0                     uz [km/s]
+605.73                  T [K]
+0.7381e-8               bx [T]
+0.7381e-8               by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#TESTCASE
+IonAcousticWave
+0.3                     pert
+1                       waveMode
+4.0                     anisoTPerpOverTPar
+
+#TIMESTEPPING
+T                       useFixedDt
+0.25                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#EFIELDSOLVER
+1e-8                    EFieldTol
+400                     EFieldIter
+
+#MONITOR
+10                      dnReport
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var real8 pic       plotString
+10                      dn
+-1.0                    dt
+1                       dx
+qc divEc rhoS0 pXXS0 pYYS0 pZZS0 pXYS0 pXZS0 pYZS0 rhoS1 pXXS1 pYYS1 pZZS1 pXYS1 pXZS1 pYZS1 varName
+
+#PARTICLES
+10                      nParticle per cell in X
+10                      nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#STOP
+10                      MaxIter
+-1.0                    TimeMax
+
+#RUN
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+0.0                     closureK0
+T                       useDissipation
+10                      nMoment
+6                       nMoment
+1.0                     limiterRate
+
+#STOP
+20                      MaxIter
+-1.0                    TimeMax
+
+#RUN
+
+#MOMENTFLUID
+F                       useMomentFluid
+
+#STOP
+30                      MaxIter
+-1.0                    TimeMax
+
+#RUN
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+0.0                     closureK0
+T                       useDissipation
+10                      nMoment
+6                       nMoment
+1.0                     limiterRate
+
+#STOP
+40                      MaxIter
+-1.0                    TimeMax

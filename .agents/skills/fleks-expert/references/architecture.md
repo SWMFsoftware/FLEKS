@@ -62,6 +62,7 @@ uncluttered.
 | `Particles` | `Particles.h` | Templated particle container (`PicParticles`, `PTParticles`) |
 | `TestParticles` | `TestParticles.h` | Test particle class (trajectory recording, I/O) |
 | `FluidInterface` | `FluidInterface.h` | Fluid/MHD state variables on the PIC grid |
+| `MomentFluid` | `MomentFluid.h` | Five-, six- and ten-moment fluid state and operators (`#MOMENTFLUID`) |
 | `LinearSolver` | `LinearSolver.h` | GMRES Krylov solver for the implicit E field |
 | `TimeCtr` | `TimeCtr.h` | Time step management, CFL, event scheduling |
 | `PlotWriter` | `PlotWriter.h` | Output formatting (IDL, AMReX, HDF5, VTK, Tecplot) |
@@ -132,6 +133,41 @@ FLEKS provides three simulation field solver modes selected via `#FIELDSOLVER` (
   allocations and performance untouched.
 - Enabled by `#FIELDSOLVER explicit`; key file: `src/PicExplicit.cpp`. Standalone
   tests ship a `PARAM.in.explicit` variant.
+
+### Moment fluids (`#MOMENTFLUID`, with `#FIELDSOLVER implicit`)
+
+- Replaces the particles of some or all species by five-, six- (p_par, p_perp) or
+  ten-moment fluids, chosen per species. A species can change between particles and
+  a fluid in a later session.
+- `#PICREGION` keeps particles in a fixed region with the fluids outside. The two
+  exchange mass, momentum and energy across the edge.
+- `#DYNAMICREGION` changes this region during the run, in blocks of cells: triggers on
+  the electrons (drift, anisotropy, temperature) or shapes that move.
+  `Pic::update_pic_region` converts the cells at the start of a step. It must keep the
+  charge of every fluid cell and of every connected part of the region equal to
+  div(E)/(4 pi), because nothing later in the step can repair it.
+- Shares the implicit Maxwell operator. `Pic::update_moment_fluid` alternates
+  explicit transport and GMRES solves `nPass` times. The fluid response is a 3x3
+  matrix per cell, applied in `update_E_M_dot_E`.
+- Uses theta = 0.5 and ratioDivC2C = 0. Energy is conserved to the solver
+  tolerance; mass and Gauss's law to round-off.
+- Refuses AMR, non-periodic boundaries, bodies, sources, SWMF coupling and
+  several field options. `Pic::check_moment_fluid_options` has the list.
+- `#COMOVING`, `#UPWINDE` and `#UPWINDB` work in every mix of particles and fluids
+  (`src/PicFluidUpwind.cpp`). In fluid cells the diffusion of E must not change div(E).
+- With an adaptive step, `Pic::limit_fluid_dt` must not change the step that the
+  particles were already pushed for. `positionLead_` is how far they are ahead.
+- **Constraint:** the fluid adapts to PIC. Do not change the mover, the deposits,
+  the time levels or the Gauss's law correction for it. Without the command,
+  results must stay identical.
+- Key files: `src/MomentFluid*.cpp`, `src/PicMomentFluid.cpp`,
+  `src/PicFluidUpwind.cpp`,
+  `src/ParticlesInterface.cpp`, `src/ParticlesFluid.cpp`, `src/PicRegionMap.cpp`,
+  `src/PicDynamicRegion.cpp`;
+  algorithm in `doc/Algorithm.tex`; design and results in
+  `docs/plans/2026-12-22-pic-multifluid.md` and
+  `docs/plans/2026-12-26-dynamic-pic-region.md`; tests in
+  `tests/basic/moment_fluid/`.
 
 ## Algorithm summary
 

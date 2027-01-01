@@ -634,7 +634,15 @@ void Pic::calc_fullpic_dt(Real& dtNext, bool& doImmediateCut, bool doReport) {
         tier3Reason = "GMRES iterations";
       }
     }
-    if (sumB2Vol > 0.0) {
+    Real b2VolMin = 0.0;
+    if (momentFluid) {
+      // Without noise, B of an unmagnetized plasma is only roundoff, and its
+      // relative change means nothing.
+      Real energy = plasmaEnergy[iTot];
+      ParallelDescriptor::ReduceRealSum(energy);
+      b2VolMin = 1e-12 * 2.0 * fourPI * energy;
+    }
+    if (sumB2Vol > b2VolMin) {
       epsB = lastFullPicStepDt * std::sqrt(sumDB2Vol / sumB2Vol);
       if (epsB > dBRelMax) {
         const Real cand = lastFullPicStepDt * (dBRelMax / epsB);
@@ -644,7 +652,7 @@ void Pic::calc_fullpic_dt(Real& dtNext, bool& doImmediateCut, bool doReport) {
         }
       }
     }
-    if (doCorrectDivE && lastDivEClampFrac > divEClampMax) {
+    if (use_divE_correction() && lastDivEClampFrac > divEClampMax) {
       const Real cand =
           lastFullPicStepDt * std::sqrt(divEClampMax / lastDivEClampFrac);
       if (cand < dtTier3) {

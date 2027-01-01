@@ -11,6 +11,12 @@ Two field solvers, selected per run:
 - **Hybrid PIC** — kinetic ions + massless fluid electrons, generalized Ohm's
   law, explicit Faraday advance (`#HYBRIDPIC`).
 
+`#MOMENTFLUID` replaces the particles of some or all species by five-, six- or
+ten-moment fluids that use the implicit field solver. `#PICREGION` keeps particles
+in a fixed region, and `#DYNAMICREGION` changes the region during the run. None of
+them may change the full PIC algorithm (see `docs/plans/2026-12-22-pic-multifluid.md`
+and `docs/plans/2026-12-26-dynamic-pic-region.md`).
+
 ## Single source of truth
 
 | Content | Location |

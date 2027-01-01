@@ -1,0 +1,140 @@
+#DESCRIPTION
+The double current sheet of PARAM.in.sheet10 with twice the resolution. It drifts across
+the box by 18 cells. The drift of the electrons selects the blocks around the sheets for the
+particles (#DYNAMICREGION), also at the start, and the blocks then follow the sheets.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-1.80541                xMin  [code units; Lx = 12.8 d_i = 3.6108 code units]
+ 1.80541                xMax
+-1.80541                yMin
+ 1.80541                yMax
+-0.5                    zMin  [thin invariant direction, 1 cell]
+ 0.5                    zMax
+
+#NCELL
+64                      nCellX
+64                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#PLASMA
+2                       nSpecies
+1.0                     mass        Species 0: ions
+1.0                     charge
+0.04                    mass        Species 1: electrons (mi/me = 25)
+-1.0                    charge
+
+#UNIFORMSTATE
+13.03188                rho [/cc]   Species 0: ions (nb = 0.20 code units = 0.20 * 65.15939)
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+40168.0                 T [K]       ions (Ti_code = 5/(48*pi) ~ 0.03316 code units, Ti/Te = 5)
+13.031875               rho [/cc]   Species 1: electrons (rho_e = rho_i * me/mi = 13.03188 * 0.04)
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+8033.6                  T [K]       electrons (Te_code = 1/(48*pi) ~ 0.00663 code units, Ti/Te = 5)
+0.0                     bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+1.0                     closureK0
+T                       useDissipation
+10                      nMoment
+1.0                     limiterRate
+
+#TESTCASE
+gem
+
+#GEMIC
+1.0                     b0       [asymptotic magnetic field B0 = 1.0]
+0.0397887               tp       [tp = Ti_code + Te_code = 1/(8*pi) yields delta_n = 1.0, so n(0) = nb + n0 = 1.2]
+0.14105                 lambda0  [current sheet half-width = 0.5 d_i = 0.5 / sqrt(4*pi) code units]
+0.0                     apert
+0.25                    uyFlow   [the whole configuration moves with 0.9 Alfven speeds]
+T                       useDoubleCurrentSheet
+1.8                     gaussX
+0.45                    gaussY
+0.2                     nb       [background density ratio nb = 0.2]
+0.2                     teOverTi [Te / Ti = 0.2]
+
+#PICREGION
+none                    regionStr
+
+#DYNAMICREGION
+T                       useDynamicRegion
+4                       nCellBlock
+5                       dnCheck
+1                       nBuffer
+20                      nHold
+0.3                     maxDrift
+0.0                     maxAnisotropy
+0.0                     maxTe [K]
+0.0                     uxRegion [km/s]
+0.0                     uyRegion [km/s]
+0.0                     uzRegion [km/s]
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI  [m; lNorm = 100 km]
+1.0e5                   uNormSI  [m/s; uNorm = 100 km/s]
+
+#MONITOR
+10                      dnReport
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#EFIELDSOLVER
+1e-6                    EFieldTol
+200                     EFieldIter
+
+#PARTICLES
+10                      nParticle per cell in X
+10                      nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#RESAMPLING
+F                       doReSampling
+
+#SAVEPLOT
+1                       nPlot
+z=0 var real8 pic       plotString
+50                      dn
+-1.0                    dt
+1                       dx
+rhoS0 rhoS1 pXXS1 pYYS1 pZZS1 pXYS1 pXZS1 pYZS1 Bx By Bz qc divEc varName
+
+#STOP
+200                     MaxIter
+-1.0                    TimeMax

@@ -13,3 +13,18 @@ description = "Restart regression test (Hybrid PIC, FIELDSOLVER hybrid)."
 
 [cases.implicit]
 description = "Restart regression test (Semi-Implicit Full PIC, FIELDSOLVER implicit)."
+
+[cases.momentfluid]
+description = "Restart regression test (moment fluids, MOMENTFLUID)."
+
+[cases.momentfluid6]
+description = "Restart regression test (six-moment fluids, MOMENTFLUID)."
+
+[cases.momentfluid_mixed]
+description = "Restart regression test (electrons as particles, ions as a fluid)."
+
+[cases.momentfluid_region]
+description = "Restart regression test (moment fluids with a fixed PIC region)."
+
+[cases.momentfluid_region_move]
+description = "Restart regression test (moment fluids with a moving PIC region)."

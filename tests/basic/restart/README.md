@@ -1,7 +1,8 @@
 # Restart Regression Tests (`tests/restart/`)
 
 Standalone checkpoint/restart regression tests verifying bitwise/round-off
-trajectory continuity across all three FLEKS field solvers:
+trajectory continuity across all three FLEKS field solvers and the moment fluids.
+The decks with electrons and ions start charge neutral (equal number densities):
 
 | Variant | Input Deck | Field Solver | Key Exercised Restart State |
 | :--- | :--- | :--- | :--- |
@@ -9,6 +10,11 @@ trajectory continuity across all three FLEKS field solvers:
 | Implicit | `PARAM.in.implicit` | `#FIELDSOLVER implicit` | Nodal `E`/`B`, cell-centered `B`, multi-species particles |
 | Explicit | `PARAM.in.explicit` | `#FIELDSOLVER explicit` (`leapfrog`) | Nodal `E`/`B`, cell-centered `B`, multi-species particles |
 | Hybrid | `PARAM.in.hybrid` | `#FIELDSOLVER hybrid` (`rk4` + `#HALLTERM` + `#ELECTRONPRESSURE`) | Nodal `E`/`B`, cell-centered `B`, `nodeHybridMomentsPrev`, smoothed moments, `centerPeState`, ion particles |
+| Moment fluid | `PARAM.in.momentfluid` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, five- and ten-moment fluid states. After a change to particles, a restart with fluids must stop instead of reading the old fluid files |
+| Six-moment fluid | `PARAM.in.momentfluid6` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, mean pressure and anisotropy |
+| Mixed species | `PARAM.in.momentfluid_mixed` | `#FIELDSOLVER implicit` + `#MOMENTFLUID` | Nodal `E`/`B`, cell-centered `B`, electron particles and a five-moment ion fluid |
+| PIC region | `PARAM.in.momentfluid_region` | `#FIELDSOLVER implicit` + `#PICREGION` | Nodal `E`/`B`, cell-centered `B`, fluids outside and particles inside the region, balance of the exchange. A restart without `#PICREGION`, or without both `#PICREGION` and `#MOMENTFLUID`, must stop |
+| Moving PIC region | `PARAM.in.momentfluid_region_move` | `#FIELDSOLVER implicit` + `#PICREGION` + `#DYNAMICREGION` | The same, and the map of the region (`FLEKS1_picRegion.txt`). The region changes before and after the checkpoint, and blocks wait for the end of their hold time. A restart without `#DYNAMICREGION` must stop as well |
 
 ## Validation Protocol
 

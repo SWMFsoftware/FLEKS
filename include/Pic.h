@@ -21,6 +21,7 @@
 #endif
 #include "LinearSolver.h"
 #include "MeshChange.h"
+#include "MomentFluid.h"
 #include "OHInterface.h"
 #include "Particles.h"
 #include "ReadParam.h"
@@ -619,6 +620,48 @@ private:
 
   FieldSolver fsolver;
 
+  // Moment fluids that replace the particles of all species (#MOMENTFLUID).
+  // The particle containers then stay empty.
+  MomentFluidParam momentFluidParam;
+  std::unique_ptr<MomentFluid> momentFluid;
+  // #UPWINDE with fluids: the coefficients of curl(E) in the cells, and 1 on
+  // the nodes that touch only PIC cells. See calc_fluid_upwind_E().
+  amrex::MultiFab fluidUpwindE, picUpwindNode;
+  // Changes of the dynamic PIC region since the last report.
+  struct RegionReport {
+    amrex::Long nEntered = 0, nLeft = 0;
+    // Largest relative change that keeps Gauss's law in a leaving cell.
+    amrex::Real electronChange = 0.0;
+    // Largest difference between the charge of a part of the region and div(E),
+    // relative to the charge of its particles without signs.
+    amrex::Real chargeError = 0.0;
+    // Blocks where a trigger fired at the last check, for each trigger.
+    amrex::Long nFired[3] = { 0, 0, 0 };
+    // How often a trigger fired in a block of the fluid.
+    amrex::Long nLate = 0;
+    // Largest distance in cells that the electrons of these blocks move between
+    // two checks.
+    amrex::Real nCellHot = 0.0;
+  } regionReport_;
+  // region_imbalance() after the last load balance, or 0 if it is not known.
+  amrex::Real balancedLoad_ = 0.0;
+  bool needsLoadBalance_ = false;
+  // Fastest electrons of the blocks where a trigger fired at the last check, in
+  // cells per unit of time.
+  amrex::Real electronSpeed_ = 0.0;
+  // Input that #MOMENTFLUID replaces, for a later session without fluids.
+  amrex::Real thetaInput_ = 0.51, coefDiffInput_ = 0.1;
+  // Moments of every species in the restart files, 0 for particles, and if
+  // there was a PIC region. Empty if the files do not tell.
+  std::vector<int> savedMoment_;
+  bool savedRegion_ = false;
+  // True if the run has or had a fluid. Its restart folder can hold old fluid
+  // files after the fluids have become particles.
+  bool hasUsedFluid_ = false;
+  // Time by which the positions of the particles are ahead of their velocities,
+  // half of the coming step. < 0 before the first push.
+  amrex::Real positionLead_ = -1.0;
+
   bool doCorrectDivE = true;
   int nDivECorrection = 3;
 
@@ -925,7 +968,8 @@ private:
     }
     return true;
   }
-  // Mass and macroparticle count of each species at the first log line.
+  // Mass and macroparticle count of each species at the first log line. The
+  // count is negative if the next line has to set it again.
   amrex::Vector<amrex::Real> logMass0_, logCount0_;
   void check_particle_conservation(const amrex::Real *mass,
                                    const amrex::Real *count);
@@ -1209,9 +1253,15 @@ public:
                      &amrex::cell_bilinear_interp);
   }
 
-  void set_stateOH(OHInterface *in) { stateOH = in; }
+  void set_stateOH(OHInterface *in) {
+    reject_moment_fluid_source(in != nullptr);
+    stateOH = in;
+  }
   void set_sourceOH(OHInterface *in) { sourcePT2OH = in; }
-  void set_fluid_source(SourceInterface *in) { source = in; }
+  void set_fluid_source(SourceInterface *in) {
+    reject_moment_fluid_source(in != nullptr);
+    source = in;
+  }
 
   //--------------Initialization begin-------------------------------
   void pre_regrid();
@@ -1220,6 +1270,7 @@ public:
   void distribute_arrays(MeshChangeReason reason = MeshChangeReason::Topology);
 
   void fill_new_cells();
+  void fill_new_fields();
   void fill_E_B_fields(bool fillAll = false);
 
   void fill_new_node_E(bool fillAll, int iLevFill);
@@ -1286,6 +1337,7 @@ public:
     if (useHybridPIC && (hasRegionalResistivity_ || hasRegionalHyper_)) {
       regionShapes = shapes;
     }
+    define_pic_region(shapes);
   }
   void init_regional_fields();
   void init_regional_fields(int iLev);
@@ -1347,7 +1399,8 @@ public:
 
     ensure_wave_bc_initialized();
     for (int i : kineticSpecies_) {
-      parts[i]->add_particles_domain(!particlesInitialized);
+      if (has_particles(i))
+        parts[i]->add_particles_domain(!particlesInitialized, fluid_cells());
     }
   }
 
@@ -1357,7 +1410,8 @@ public:
 
     ensure_wave_bc_initialized();
     for (int i : kineticSpecies_) {
-      parts[i]->inject_particles_at_boundary();
+      if (has_particles(i))
+        parts[i]->inject_particles_at_boundary();
     }
   }
 
@@ -1374,7 +1428,140 @@ public:
   void validate_bc_pairing(const amrex::Geometry &gm, bool isStandalone);
   //------------Coupler related end--------------
 
+  //-------------Moment fluids (src/PicMomentFluid.cpp)-------------
+  void init_moment_fluid();
+  void check_moment_fluid_options() const;
+  void check_pic_region_options() const;
+  // Index of a species in momentFluid, -1 if it has only particles.
+  int fluid_index(int iSpecies) const {
+    return momentFluid ? momentFluid->index_of(iSpecies) : -1;
+  }
+  // Number of moments of a species, 0 if it has only particles.
+  int n_fluid_moment(int iSpecies) const {
+    const int iFluid = fluid_index(iSpecies);
+    return iFluid < 0 ? 0 : momentFluid->n_moment(iFluid);
+  }
+  // True if the fluid species are particles in a part of the domain.
+  bool has_pic_region() const {
+    return momentFluid && momentFluid->has_region();
+  }
+  // Moments of a species on the nodes from its particles and its fluid. Returns
+  // the local energy sum.
+  amrex::Real sum_moments_with_fluid(int iSpecies);
+  bool has_particles(int iSpecies) const {
+    return fluid_index(iSpecies) < 0 || has_pic_region();
+  }
+  // True if at least one species has particles.
+  bool has_particle_species() const {
+    return !momentFluid || momentFluid->n_species() < nSpecies ||
+           has_pic_region();
+  }
+  // Not 0 in the cells outside the PIC region. Null without a region.
+  const amrex::MultiFab *fluid_cells() const {
+    return has_pic_region() ? &momentFluid->fluid_mask() : nullptr;
+  }
+  // Without particles there is nothing to correct: the fluid conserves charge.
+  bool use_divE_correction() const {
+    return doCorrectDivE && has_particle_species();
+  }
+  void check_particle_charge() const;
+
+  // Dynamic PIC region (src/PicDynamicRegion.cpp).
+  void define_pic_region(const amrex::Vector<std::shared_ptr<Shape> > &shapes);
+  // Read the blocks of the region before the grid is distributed.
+  void read_restart_region();
+  void save_restart_region(const std::string &prefix) const;
+  // Let the triggers choose the first PIC cells from the initial condition,
+  // before the particles exist. fill_new_cells() then fills them as in full
+  // PIC. Returns true if the boxes should move to other processes first.
+  bool find_first_pic_region();
+  // Change the region at the start of a step and convert the cells that enter
+  // or leave it.
+  void update_pic_region();
+  void convert_pic_cells();
+  amrex::Vector<int> find_pic_triggers();
+  amrex::MultiFab get_electron_state();
+  amrex::Real region_imbalance() const;
+  // The PIC region has changed so much that the boxes should move to other
+  // processes.
+  bool needs_load_balance() const { return needsLoadBalance_; }
+  // Remove the particles of the cells with change < 0. Returns their moments
+  // for every fluid.
+  amrex::Vector<amrex::MultiFab> take_leaving_cells(
+      const amrex::iMultiFab &change);
+  // Parts of take_leaving_cells().
+  amrex::Vector<amrex::MultiFab> get_smooth_moments(
+      const amrex::iMultiFab &change);
+  void remove_leaving_particles(const amrex::iMultiFab &change,
+                                const amrex::iMultiFab &isEdge,
+                                const amrex::Vector<amrex::Real> &factor);
+  void report_pic_region();
+  amrex::Real max_transport_number() const;
+  // Stop if a restart would not use all the files of its species.
+  void check_restart_species() const;
+  // Replace the particles of some species by fluids or the reverse.
+  void convert_species(std::unique_ptr<MomentFluid> newFluid);
+  // Parts of convert_species().
+  amrex::MultiFab particle_center_moments(int iSpecies, amrex::Real shift);
+  amrex::GpuArray<amrex::Real, 5> total_species_moments(int iSpecies);
+  amrex::Real convert_to_fluid(const std::vector<int> &iSpecies,
+                               MomentFluid &newFluid,
+                               const amrex::MultiFab &target,
+                               amrex::Real shift);
+  amrex::Real convert_to_particles(const std::vector<int> &iSpecies,
+                                   amrex::Real shift);
+  void report_species_change(int iSpecies,
+                             const amrex::GpuArray<amrex::Real, 5> &before);
+  // Shift the particles of the given species until their charge density at the
+  // cell centers is the target. Returns the largest remaining difference
+  // relative to the mean charge density of these species.
+  amrex::Real fit_particle_charge(const std::vector<int> &iSpecies,
+                                  const amrex::MultiFab &target);
+  // The sources are created after the parameters are read.
+  void reject_moment_fluid_source(bool hasSource) const {
+    if (hasSource && momentFluid)
+      amrex::Abort("#MOMENTFLUID does not support source terms.");
+  }
+  void update_moment_fluid();
+  // Give the fluid the moments of the particles in the PIC cells.
+  void fill_pic_cells();
+  // Push the particles and exchange them with the fluid across the faces of the
+  // PIC region.
+  void advance_particles_and_interface();
+  // Charge density of the fluids and div(E) for the output.
+  void update_moment_fluid_charge();
+  // Warn if the initial state violates Gauss's law.
+  void check_moment_fluid_charge();
+  void limit_fluid_dt(bool isNewFluid = false);
+  // Parts of update_moment_fluid(). The two solve functions return the
+  // tolerance of the residual.
+  amrex::Real check_transport_number(
+      const MomentFluid::TransportRate &rate) const;
+  void check_gyration_number() const;
+  amrex::Real solve_moment_fluid(const amrex::MultiFab &rhsMF, int iLev);
+  amrex::Real solve_moment_fluid_passes(const amrex::MultiFab &rhsMF, int iLev);
+  void check_moment_fluid_residual(amrex::Real norm, amrex::Real tolerance);
+  void set_interface_flux();
+  // The velocity of the comoving frame if #COMOVING leaves the current of the
+  // net charge out in all cells, otherwise null.
+  const amrex::MultiFab *comoving_flow(int iLev) const {
+    const bool useFrame =
+        solveFieldInCoMov && has_particle_species() && !has_pic_region();
+    return useFrame ? &uBg[iLev] : nullptr;
+  }
+  amrex::Real load_moment_fluid_rhs(const amrex::MultiFab &rhsMF, int iLev);
+  void calc_moment_fluid_residual(const amrex::MultiFab &rhsMF,
+                                  amrex::MultiFab &residual, int iLev);
+  // Upwind diffusion of E and B with fluids (src/PicFluidUpwind.cpp).
+  void calc_fluid_upwind_E(int iLev);
+  void add_fluid_upwind_E(const amrex::MultiFab &vecMF,
+                          amrex::MultiFab &matvecMF, int iLev) const;
+  void add_fluid_upwind_B(int iLev);
+
   //-------------Electric field solver begin-------------
+  // The part of update_E_M_dot_E() that belongs to the particles.
+  void apply_mass_matrix(const amrex::MultiFab &inMF, amrex::MultiFab &outMF,
+                         int iLev);
   void update_E();
   void update_E_impl();
   void update_E_composite();

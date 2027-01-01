@@ -29,6 +29,7 @@
 #include "Constants.h"
 #include "GpuBackend.h"
 #include "InnerBody.h"
+#include "PicRegionMap.h"
 #include "RefineRegions.h"
 #include "TimeCtr.h"
 
@@ -69,6 +70,9 @@ protected:
   amrex::Vector<std::string> refineRegionsStr;
   RefineRegions refineRegions;
 
+  // The cells with particles (#PICREGION).
+  PicRegionMap picRegion;
+
   bool isNewGrid = true;
 
   bool isGridEmpty = false;
@@ -94,6 +98,11 @@ private:
   amrex::AmrInfo gridAmrInfo;
 
   void finish_regrid();
+
+  // Spread the PIC region and all cells evenly over the processes. cellCost is
+  // the work for the particles of a cell, by default the same in all of them.
+  amrex::DistributionMapping calc_pic_region_map(
+      const amrex::MultiFab* cellCost = nullptr) const;
 
 public:
   Grid(amrex::Geometry const& gm, amrex::AmrInfo const& amrInfo,
@@ -161,6 +170,8 @@ public:
     }
     return vol;
   }
+
+  PicRegionMap& pic_region() { return picRegion; }
 
   const RefineRegions* get_refine_regions() const { return &refineRegions; }
 

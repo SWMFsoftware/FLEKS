@@ -86,7 +86,6 @@ int gmres(std::function<void(const Real *, Real *, const int)> matvec,
 #endif
 
   int nKrylov1 = nKrylov + 1;
-  const size_t krylovSize = static_cast<size_t>(n) * (nKrylov + 2);
   const size_t hhSize = static_cast<size_t>(nKrylov1) * nKrylov;
 
   std::vector<Real> cFallback;
@@ -107,12 +106,27 @@ int gmres(std::function<void(const Real *, Real *, const int)> matvec,
     s.resize(nKrylov);
   if (rs.size() < static_cast<size_t>(nKrylov1))
     rs.resize(nKrylov1);
-  if (krylovBuffer.size() < std::max<size_t>(1, krylovSize))
-    krylovBuffer.resize(std::max<size_t>(1, krylovSize));
   if (hhBuffer.size() < hhSize)
     hhBuffer.resize(hhSize);
 
+  // The Krylov vectors take n values each. Most solves need far fewer than
+  // nKrylov of them, so the buffer grows with the iterations.
   auto *Krylov_II = krylovBuffer.data();
+  auto make_room = [&](const int nVector) {
+    const size_t size = std::max<size_t>(1, static_cast<size_t>(n) * nVector);
+    if (krylovBuffer.capacity() < size)
+      krylovBuffer.reserve(
+          std::min(std::max(size, 2 * krylovBuffer.capacity()),
+                   std::max<size_t>(1, static_cast<size_t>(n) * nKrylov1)));
+    if (krylovBuffer.size() < size)
+      krylovBuffer.resize(size);
+    Krylov_II = krylovBuffer.data();
+  };
+  // The offset can exceed the range of int.
+  auto krylov = [&](const int j) {
+    return Krylov_II + static_cast<size_t>(j) * n;
+  };
+  make_room(std::min(nKrylov1, 8));
   auto *hh = hhBuffer.data();
 
   constexpr Real epsmac = (sizeof(Real) == 8) ? Real(1e-16) : Real(1e-8);
@@ -186,25 +200,26 @@ int gmres(std::function<void(const Real *, Real *, const int)> matvec,
       int i1;
       its += 1;
       i1 = i + 1;
+      make_room(i1 + 1);
 
       // Krylov_II[i1]:=A*Krylov_II[i]
-      matvec(&Krylov_II[i * n], &Krylov_II[i1 * n], iLev);
+      matvec(krylov(i), krylov(i1), iLev);
 
       // Modified Gram-Schmidt
-      Real *AMREX_RESTRICT v_i1 = &Krylov_II[i1 * n];
+      Real *AMREX_RESTRICT v_i1 = krylov(i1);
       for (int j = 0; j <= i; ++j) {
-        const Real *AMREX_RESTRICT v_j = &Krylov_II[j * n];
+        const Real *AMREX_RESTRICT v_j = krylov(j);
         Real t = dot_product_mpi(v_j, v_i1, n, iComm);
         hh[i * nKrylov1 + j] = t;
-        Real *const AMREX_RESTRICT vNew = &Krylov_II[i1 * n];
-        const Real *const AMREX_RESTRICT vOld = &Krylov_II[j * n];
+        Real *const AMREX_RESTRICT vNew = krylov(i1);
+        const Real *const AMREX_RESTRICT vOld = krylov(j);
         parallel_for_host_1d(n, [=](int k) { vNew[k] -= t * vOld[k]; });
       }
       Real cDot = sqrt(dot_product_mpi(v_i1, v_i1, n, iComm));
       hh[i * nKrylov1 + i1] = cDot;
       if (cDot != 0.0) {
         cDot = 1.0 / cDot;
-        Real *const AMREX_RESTRICT vNew = &Krylov_II[i1 * n];
+        Real *const AMREX_RESTRICT vNew = krylov(i1);
         parallel_for_host_1d(n, [=](int k) { vNew[k] *= cDot; });
       }
       // Done with modified Gram-Schmidt and Arnoldi step.
@@ -258,7 +273,7 @@ int gmres(std::function<void(const Real *, Real *, const int)> matvec,
     // Form linear combination to get solution.
     for (int j = 0; j < i; ++j) {
       const Real rsj = rs[j];
-      const Real *const AMREX_RESTRICT v = &Krylov_II[j * n];
+      const Real *const AMREX_RESTRICT v = krylov(j);
       Real *const AMREX_RESTRICT s_ptr = sol;
       parallel_for_host_1d(n, [=](int k) { s_ptr[k] += rsj * v[k]; });
     }

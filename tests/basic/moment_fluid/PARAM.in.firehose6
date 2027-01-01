@@ -1,0 +1,113 @@
+#DESCRIPTION
+The state of PARAM.in.mirror6 with p_par = 5 p_perp in a weaker field, beyond the
+threshold of the firehose instability. The limiter must bring the anisotropy back
+to the threshold without a change of the total energy. Without it the wave grows.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-8.0                    xMin
+8.0                     xMax
+-1.0                    yMin
+1.0                     yMax
+-0.5                    zMin
+0.5                     zMax
+
+#NCELL
+32                      nCellX
+4                       nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+4                       maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#SOLVEEM
+T                       solveEM
+
+#DISCRETIZATION
+0.5                     theta
+0.0                     ratioDivC2C
+
+#MOMENTFLUID
+T                       useMomentFluid
+6                       nPass
+0.0                     closureK0
+T                       useDissipation
+6                       nMoment
+1.0                     limiterRate
+
+#PLASMA
+2                       nSpecies
+0.04                    mass
+-1.0                    charge
+1.0                     mass
+1.0                     charge
+
+rho_i = 7.958, p_par = 0.0024 and B = 0.096 in code units.
+#UNIFORMSTATE
+518.53                  rho [/cc]
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+365.37                  T [K]      along B
+518.53                  rho [/cc]
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+365.37                  T [K]      along B
+1.0e-9                  bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#TESTCASE
+ConvectionWave
+0.01                    frac
+1                       waveMode
+0.2                     anisoTPerpOverTPar
+
+#TIMESTEPPING
+T                       useFixedDt
+1.0                     dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#EFIELDSOLVER
+1e-8                    EFieldTol
+400                     EFieldIter
+
+#MONITOR
+50                      dnReport
+
+#SAVELOG
+1                       dnSavePic
+1                       dnSavePT
+
+#SAVEPLOT
+1                       nPlot
+z=0 var real8 pic       plotString
+800                      dn
+-1.0                    dt
+1                       dx
+{fluid}                 varName
+
+#PARTICLES
+1                       nParticle per cell in X
+1                       nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#STOP
+800                     MaxIter
+-1.0                    TimeMax

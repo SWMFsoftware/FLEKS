@@ -325,6 +325,7 @@ In simulations featuring high-speed plasma flows, shocks, and sharp boundary lay
 \end{enumerate}
 
 \subsection{Comoving frame field solving}
+\label{sec:comoving}
 
 When plasmas possess large bulk drift velocities (such as in the supersonic solar wind), solving fields in the stationary laboratory frame Doppler-shifts high-frequency wave modes and requires resolving fast advection. FLEKS provides the option to solve the electromagnetic fields in the frame comoving with the plasma bulk flow:
 
@@ -826,6 +827,258 @@ Two time-advancement algorithms are provided via \texttt{\#FIELDINTEGRATOR}:
 \subsection{Memory footprint and computational efficiency}
 
 Unlike the semi-implicit full PIC solver, which allocates auxiliary GMRES Krylov vectors, preconditioner blocks, and mass-matrix MultiFabs on each AMR level, the explicit full PIC solver operates directly on the core $(\mathbf{E}, \mathbf{B}, \mathbf{J})$ MultiFabs. This reduces peak memory usage per grid cell by approximately $60\%$ and avoids iterative linear solver convergence checks, making it well-suited for high-resolution relativistic and laser-plasma or electromagnetic shock regimes.
+
+\section{Moment fluids with the implicit Maxwell solver}
+\label{sec:moment_fluid}
+
+\texttt{\#MOMENTFLUID} replaces the particles of some or all species by five-, six- or ten-moment fluids. The fluids use the field equation of Section~\ref{sec:full_pic}, and a fluid species has no particles. The full PIC algorithm does not change: with \texttt{useMomentFluid} set to F, or without the command, the code runs as before. The mode needs a periodic, uniform, single-level grid. The derivation, the linear stability tests and the nonlinear tests are in \texttt{docs/plans/2026-12-22-pic-multifluid.md}.
+
+\subsection{Operators and stored state}
+
+Each species stores the mass density $\rho$, the velocity $\mathbf{u}$ and the pressure at cell centers and at integer time levels, together with $\mathbf{E}^n$ and $\mathbf{B}^n$. The stored pressure is
+\begin{itemize}
+  \item five moments: the scalar $p$, with $\gamma = 5/3$;
+  \item six moments: the mean pressure $p = (p_\parallel + 2p_\perp)/3$ and the anisotropy $\Delta = p_\parallel - p_\perp$;
+  \item ten moments: the six components of the tensor $\mathbf{P}$.
+\end{itemize}
+Let $W$ be the average from nodes to cells, $W^\dagger$ its adjoint from cells to nodes, and $D$ the node-to-cell gradient. The fluid equations use the gradient $\mathbf{G} = D W^\dagger$ and the averaged magnetic field $\mathcal{B} = W W^\dagger \mathbf{B}$. Both averages are essential. With $\mathbf{B}$ in place of $\mathcal{B}$, a plasma that drifts across the magnetic field develops growing short waves. The charge-to-mass ratio is $a = q/m$, $h = \Delta t$, and bars mark midpoint values.
+
+\subsection{Midpoint equations}
+
+The advection of a vector $\mathbf{v}$ by the mass flux $\mathbf{M}$ is
+\begin{equation}
+A(\mathbf{M},\mathbf{v}) = \tfrac12\left[\mathbf{G}\cdot(\mathbf{M}\mathbf{v}) + \mathbf{M}\cdot\mathbf{G}\mathbf{v} - \mathbf{v}\,\mathbf{G}\cdot\mathbf{M}\right],
+\end{equation}
+which satisfies $\sum \mathbf{v}\cdot A(\mathbf{M},\mathbf{v}) = -\tfrac12\sum |\mathbf{v}|^2\,\mathbf{G}\cdot\mathbf{M}$ over all cells, like the continuous operator. With the predicted density $\tilde\rho = \rho^n - \frac h2 \mathbf{G}\cdot(\rho\mathbf{u})^n$, the midpoint velocity, mass flux and density of each species satisfy
+\begin{align}
+\bar{\mathbf{u}} &= \mathbf{u}^n - \frac{h}{2\tilde\rho}\left[N(\bar{\mathbf{u}}) + \mathbf{G}\cdot\bar{\mathbf{P}}\right] + \frac{ha}{2}\left[W\bar{\mathbf{E}} + \bar{\mathbf{u}}\times\mathcal{B}^n + \mathbf{u}^n\times(\bar{\mathcal{B}} - \mathcal{B}^n)\right], \\
+N(\mathbf{v}) &= A(\tilde\rho\mathbf{u}^n,\mathbf{v}) + A(\tilde\rho\mathbf{v},\mathbf{u}^n) - A(\tilde\rho\mathbf{u}^n,\mathbf{u}^n), \\
+\bar{\mathbf{M}} &= \tilde\rho\bar{\mathbf{u}} + \mathbf{u}^n(\bar\rho - \tilde\rho), \qquad \bar\rho = \rho^n - \tfrac h2 \mathbf{G}\cdot\bar{\mathbf{M}}.
+\end{align}
+The fluid current in Amp\`ere's law is $\bar{\mathbf{J}} = \sum_s a_s W^\dagger\bar{\mathbf{M}}_s$. The mode uses $\theta = 1/2$ and \texttt{ratioDivC2C} $= 0$, because $\theta > 1/2$ makes a drifting fluid unstable.
+
+\subsection{Pressure}
+
+For five moments the midpoint pressure is
+\begin{equation}
+\bar p = p^n - \tfrac h2\left[Q(\mathbf{u}^n,\bar p) + Q(\bar{\mathbf{u}},p^n) - Q(\mathbf{u}^n,p^n)\right], \qquad Q(\mathbf{u},p) = \mathbf{u}\cdot\mathbf{G}p + \gamma p\,\mathbf{G}\cdot\mathbf{u}.
+\end{equation}
+For ten moments the tensor is advanced in the same way with the compression and shear terms of $\mathbf{P}$. The rotation of $\mathbf{P}$ by the magnetic field is solved exactly in each cell, so the gyroperiod does not have to be resolved. The input \texttt{closureK0} $= k_0 d_s$, where $d_s$ is the inertial length of the species, relaxes $\mathbf{P}$ to isotropy at the rate $\nu = k_0 v_{th}$ and stands for the missing heat flux.
+
+For six moments the tensor is
+\begin{equation}
+\mathbf{P} = p\mathbf{I} + \chi\Delta\left(\mathbf{b}\mathbf{b} - \tfrac13\mathbf{I}\right), \qquad \chi = \frac{\Omega^4}{\Omega^4 + \omega_w^4}, \qquad \omega_w^2 = |a|\sqrt{p/\rho}\;|\mathbf{G}\mathcal{B}| + |\mathbf{G}\mathbf{u}|^2,
+\end{equation}
+where $\Omega = |a||\mathcal{B}|$ and $\mathbf{b} = \mathbf{B}/|\mathbf{B}|$. In a strong field $\chi = 1$, and $p$ and $\Delta$ follow the double-adiabatic equations. Near a magnetic null $\chi$ goes to zero and the species behaves like a five-moment fluid. Where $\sum_s\Delta_s > B^2/4\pi$ (firehose) or $\sum_s p_{\perp s}(p_{\perp s}/p_{\parallel s} - 1) > B^2/8\pi$ (mirror), a limiter relaxes $\Delta$ to the threshold at the rate \texttt{limiterRate} times the smallest gyrofrequency. The mean pressure, and with it the energy, does not change. \texttt{closureK0} relaxes $\Delta$ as it does the ten-moment tensor.
+
+\subsection{Solution in passes}
+
+The coupled equations are solved by \texttt{nPass} alternating passes (6 by default), starting from $\bar{\mathbf{E}} = \mathbf{E}^n$:
+\begin{enumerate}
+  \item \emph{Transport.} Evaluate all gradients from the last pass and apply the local magnetic rotations. This gives $\bar\rho$, the pressure and the current for $\bar{\mathbf{E}} = 0$.
+  \item \emph{Field solve.} Solve eq.~\eqref{eq:esolve_operator} with GMRES. The mass matrix is replaced by the local fluid response $\delta\mathbf{J} = \frac h2 \sum_s a_s^2 W^\dagger[\tilde\rho_s\boldsymbol{\alpha}_s W\bar{\mathbf{E}}]$, a $3\times3$ matrix per cell, where $\boldsymbol{\alpha}_s$ is the rotation by $\frac h2 a_s\mathcal{B}^n$. The solve starts from the last $\bar{\mathbf{E}}$.
+  \item \emph{Kick.} Add $\frac h2 a\,\boldsymbol{\alpha}W\bar{\mathbf{E}}$ to the velocity.
+\end{enumerate}
+All passes are solved to the same absolute residual
+\begin{equation}
+\epsilon = \max\left(\texttt{EFieldTol}\cdot\max_{\text{passes}}\|\mathbf{r}\|,\; 100\,\epsilon_{\text{mach}}\max(\|\mathbf{R}\|, 4\pi\theta h\|\hat{\mathbf{J}}\|, 4\pi\theta hJ_{\text{th}})\right),
+\label{eq:fluid_tolerance}
+\end{equation}
+where $\mathbf{r}$ is the residual before the solve of each pass, $\mathbf{R}$ the right-hand side without the current, and $\hat{\mathbf{J}}$ the current for $\bar{\mathbf{E}} = 0$. The largest residual is used because the first one can vanish, for example in a pair plasma at rest. The second term is needed at large $\omega_{pe}h$, where the current and the plasma response nearly cancel. $J_{\text{th}}^2$ is the sum over species and cells of $[a_s\rho_s(|\mathbf{u}_s| + c_s)]^2$ with the sound speed $c_s$. It sets the roundoff where the currents of the species cancel, for example in a sound wave of a pair plasma.
+
+\subsection{Accepting the step}
+
+Before the step is accepted, the residual of the final $\bar{\mathbf{E}}$ is computed directly. The code warns if it exceeds $\epsilon$ and stops if it exceeds $100\epsilon$. Density, momentum and total energy are then updated in conservation form with fluxes shared between cells, and the pressure follows from the new internal energy. The new electric field is
+\begin{equation}
+\mathbf{E}^{n+1} = \frac1\theta\left[\bar{\mathbf{E}} + \mathbf{r} - (1-\theta)\mathbf{E}^n\right],
+\end{equation}
+where $\mathbf{r}$ is the final residual. This has the following consequences.
+\begin{itemize}
+  \item \emph{Charge.} The mass flux that moves the charge is also the one in Amp\`ere's law. The scheme keeps $\nabla\cdot\mathbf{E} - 4\pi\rho_c$ constant to roundoff for any solver tolerance, so the initial state must satisfy Gauss's law.
+  \item \emph{Energy.} Fluid plus field energy is conserved up to the solver tolerance. The options of Section~\ref{sec:fluid_upwind} break this.
+  \item \emph{Momentum.} The total momentum of fluids and fields is not conserved exactly.
+\end{itemize}
+
+\subsection{Dissipation, positivity and time step}
+
+The scheme above has no damping. With \texttt{useDissipation}, a sensor detects jumps in density and pressure and strong compression, and adds diffusion around these cells. The diffusion is exactly zero in smooth flow. The mass diffusivity is common to all species, so that a neutral density gradient carries no current, and the current of the diffusion enters Amp\`ere's law. If the new density of a cell is not positive, or its internal energy falls below $10^{-3}$ of the old value, the step is repeated up to three times with more diffusion around the cell. After that, or at once without \texttt{useDissipation}, internal energy is moved from the surrounding cells: cells near the shortfall exchange energy with their neighbors, and this region grows by one cell per iteration until no cell is below the limit. The code stops if 400 iterations, which reach about 10 cells, are not enough. A negative density cannot be repaired, and the code stops.
+
+The transport is explicit in the passes and limits the time step to
+\begin{equation}
+h\left[\sum_d\frac{|u_d|}{\Delta x_d} + c_s\Big(\sum_d\Delta x_d^{-2}\Big)^{1/2}\right] \le 1,
+\end{equation}
+with $\rho c_s^2 = \frac53p$, $3\max(p_\parallel,p_\perp)$ or $3\lambda_{\max}(\mathbf{P})$ for five, six or ten moments. The code takes the extreme values of the neighboring cells. It uses 80\% of this limit with an adaptive step. If there are particles, the limit applies one step later. Their positions have already moved for half of the next step, so that step stays, and the margin of 20\% covers the change of the limit in the meantime. The extreme values often double the actual number, so a fixed step may exceed the limit up to a factor of 3 as long as the passes converge. The code stops if the limit is exceeded and the last pass still changes the field equation by more than 1\%.
+
+The field equation does not show a divergence of the passes if the currents of the species cancel. So the number without the extreme values,
+\begin{equation}
+C = h\max_i\left(\sum_d\frac{|u_d|}{\Delta x_d} + \frac{c_s}{\min_d\Delta x_d}\right),
+\end{equation}
+has its own limit. A pass multiplies a wave by $M = -\frac{i}{2}C\sin k\Delta x$, and a step with $n$ passes multiplies it by $2\sum_{m=0}^{n+1}M^m - 1$. For $n = 2$ and 6 the modulus is at most 1 up to $C = 2$, and the code stops for $C > 2$. For other $n$ it stops for $C > 1$.
+
+Diffusion adds a real part to $M$. It is largest for a wave that alternates from cell to cell along one direction and is uniform along the others, and there the diffusivities $\kappa_d$ of all directions add up. The code therefore reduces them together at every node until
+\begin{equation}
+h\left(\sum_d\frac{\kappa_d}{\Delta x_d^2} + \max_d\frac{\kappa_d}{\Delta x_d^2}\right) \le \min(1, C^{-2}),
+\end{equation}
+with $C$ from the cells around the node. This keeps the modulus at most 1 for $n = 2$ and 6. The viscous force also contains the density of the node, and the cell divides it by its own. This density is the mean of the cells around the node, but at most $\min(1, C^{-2})/b$ times the smallest one, where $b$ is the left-hand side after the reduction. The limit then holds for any density contrast. The plasma frequency, the gyrofrequency and the speed of light do not limit the step.
+
+\subsection{Fluids together with particles}
+
+A species with \texttt{nMoment} $= 0$ keeps its particles, with the time levels $\mathbf{x}^{n+1/2}$ and $\mathbf{v}^n$ of Section~\ref{sec:full_pic}. One step is:
+\begin{enumerate}
+  \item Deposit the current $\hat{\mathbf{J}}$ and the mass matrix of the particles once.
+  \item Do the passes of the fluids. The matrix of the field solve is the sum of the mass matrix and the fluid response, and $\hat{\mathbf{J}}$ of the particles is part of the right-hand side.
+  \item Push the particles with the final $\bar{\mathbf{E}}$ and $\mathbf{B}^n$, then update $\mathbf{B}$.
+  \item Correct the particle positions. The charge density in Gauss's law is the one of the particles plus $\sum_s a_s\rho_s^{n+1}$ of the fluids.
+\end{enumerate}
+The particle steps are those of the full PIC method. The fluid neither changes its density nor receives work in the correction. Energy is conserved, because both materials gain exactly the work that the field loses.
+
+\subsection{Changing a species between particles and a fluid}
+
+A species can change at the start of a session, when $\mathbf{E}^n$ and $\mathbf{B}^n$ are known. Let $\rho_c^* = \nabla\cdot\mathbf{E}^n/4\pi$ minus the charge density of the species that are a fluid or keep their particles.
+\begin{itemize}
+  \item \emph{Particles to a fluid.} Move the particles back to $t^n$ by $-\frac h2\mathbf{v}^n$. Shift them with the correction of Gauss's law until their charge density is $\rho_c^*$. Then deposit density, momentum and momentum flux at the cell centers with linear weights, the same ones that define the charge density. The pressure is the momentum flux minus $\rho\mathbf{u}\mathbf{u}$. Five moments take a third of its trace, and six moments also its component along $\mathbf{B}$.
+  \item \emph{A fluid to particles.} Place the particles of a cell on a jittered grid, at the same positions for all species. Draw their velocities in pairs $\mathbf{u} \pm \mathbf{L}\boldsymbol\xi$ with $\mathbf{L}\mathbf{L}^T = \mathbf{P}/\rho$, after a linear transformation that gives the $\boldsymbol\xi$ of each cell a covariance of exactly one. This needs at least three pairs. Shift the particles with the correction of Gauss's law until they have the charge density of the fluid, and advance them by $\frac h2\mathbf{v}^n$.
+\end{itemize}
+Both directions conserve mass, momentum and energy of each species to roundoff, because the weights add up to one and the shifts do not change velocities. With an adaptive step, the next step $h$ can be too long for a new fluid. It is then reduced to $h'$, and all particles move by $\frac12(h'-h)\mathbf{v}^n$, because their positions must be ahead by half of the next step. The error of Gauss's law after the change is at roundoff except for a net charge of the whole domain, which no shift can remove. The new particles have no heat flux and no higher moments.
+
+\subsection{A PIC region inside the fluids}
+\label{sec:pic_region}
+
+With \texttt{\#PICREGION} all species are particles in the cells of a region and fluids in the other cells. The region is fixed unless \texttt{\#DYNAMICREGION} changes it (Section~\ref{sec:dynamic_region}). The particle scheme inside is the one of Section~\ref{sec:full_pic}. A particle belongs to the cell of its stored position $\mathbf{x}^{n+1/2}$. One step is:
+\begin{enumerate}
+  \item The particles of each PIC cell give their density, velocity and pressure to the fluid arrays. The fluid uses them only as neighbors in its stencils: these cells have no fluid current and no fluid response.
+  \item One set of passes solves the field equation with the particles and the fluid cells.
+  \item The original mover pushes the particles. A particle that ends in a fluid cell is removed. Its mass, momentum and energy go to the fluid cell at the last face of the region on its straight path.
+  \item The mass flux of a species on a node at the interface is its flux in Amp\`ere's law,
+\begin{equation}
+\label{eq:interface_flux}
+\mathbf{M}_g = \frac{1}{2^D}\sum_{\text{fluid cells}}\mathbf{M}_c + \frac1V\sum_p m_p W_{pg}\bar{\mathbf{v}}_p,
+\end{equation}
+  where $\bar{\mathbf{v}}_p$ is the velocity of the particle in the implicit current. The mass that enters through a face of area $A$ is $h A\,\mathbf{n}\cdot\langle\mathbf{M}_g\rangle$, averaged over the corners of the face, plus the mass of the particles that left through this face.
+  \item This mass enters as particles with the weight of the fluid cell divided by the number of particles per cell in \texttt{\#PARTICLES}. Their velocities follow $v_n f(\mathbf{v})$ for $v_n > 0$, where $f$ is the normal distribution with the density, velocity and pressure tensor of the fluid cell. The points are quasi-random. The weights of the particles in the PIC cell take the remainder, and later particles pay it back.
+  \item The fluid step is finished. Its momentum and energy fluxes between fluid cells and PIC cells are replaced by the momentum and energy of the particles that crossed.
+\end{enumerate}
+Mass, momentum exchange and energy are conserved to roundoff and the tolerance of the field solver. The fluid conserves its charge in every cell. The correction of Gauss's law shifts the particles only, and never out of the region. It uses the charge density $\rho_\theta\,\rho^{n+3/2} + (1-\rho_\theta)\,\rho^{n+1/2}$ of the particles, so the charge that crossed is also added to the old density.
+
+The four nodes next to the region have an additional diffusivity $0.15\,\Delta x\,|\bar u|$, where $\bar u$ is the mean flow around the node. Without it, a flow through the interface feeds a zigzag from cell to cell. For the mass, the thermal speed $\sqrt{p/\rho}$ is added to $|\bar u|$. The noise of the particles that cross slowly pushes the electrons away from the interface, and magnetized electrons cannot flow back across the field. If the fluid leaves the region faster than three thermal speeds, the entering mass is limited to three times the flux of $f$, and the weights take the rest.
+
+A particle that leaves the region does not come back after half a gyration. A new one enters instead. If a step takes many gyrations, this loss of memory feeds the electric field at the interface. For a plasma at rest and 4,000 steps, $\Omega_e h = 6$ is nearly stable and $\Omega_e h = 8$ is not, so $\Omega_e h$ should stay below 5.
+
+\subsection{A PIC region that changes during the run}
+\label{sec:dynamic_region}
+
+\texttt{\#DYNAMICREGION} lets the code choose the PIC cells. The step stays the one of Section~\ref{sec:pic_region}. Only at the start of a step, cells can change from fluid to particles and back. The plan, the tests and the simulations are in \texttt{docs/plans/2026-12-26-dynamic-pic-region.md}.
+
+\subsubsection{The choice of the cells}
+
+The region consists of blocks of \texttt{nCellBlock} cells in each direction. Every process keeps the list of all blocks. At the start and then after every \texttt{dnCheck} steps:
+\begin{enumerate}
+  \item Mark the blocks in which a trigger fires. With $\langle\cdot\rangle$ for the mean over the cells of a block, $e$ for the electrons, and $\mathbf{P}_e$ with the trace $3p_e$ for their pressure tensor, the triggers are
+\begin{gather}
+\frac{|\langle\nabla\times\mathbf{B}\rangle|}{4\pi|a_e|\langle\rho_e\rangle v_e} > \texttt{maxDrift},\\
+\frac{\|\langle\mathbf{P}_e\rangle - \langle p_e\rangle\mathbf{I}\|}{\sqrt3\,\langle p_e\rangle} > \texttt{maxAnisotropy},\qquad
+\frac{m_e v_e^2}{k_B} > \texttt{maxTe},
+\end{gather}
+  where $v_e^2 = \langle p_e\rangle/\langle\rho_e\rangle$ and $\|\cdot\|$ is the Frobenius norm. The moments come from the particles in the PIC cells, with the whole tensor also for fluids of five and six moments, and from the fluid in the others. A PIC cell with fewer than two particles has no pressure of its own. It takes the mean state of the cells around it, both here and in the stencils of the fluid next to the region. The curl of $\mathbf{B}$ at the cell centers comes from the mean differences between opposite faces, and has much less noise than the current of the particles.
+  \item Add \texttt{nBuffer} blocks on every side of the marked blocks, and the blocks that touch the shapes of \texttt{\#PICREGION}. These shapes can move with a constant velocity.
+  \item These blocks are PIC blocks from now on. Another PIC block becomes fluid if it has not been needed for \texttt{nHold} steps.
+\end{enumerate}
+The buffer has to be wider than the distance that electrons move between two checks. The code compares it with $\max_d\left[(|\langle u_{e,d}\rangle| + v_e)/\Delta x_d\right]$ cells times \texttt{dnCheck} times the present time step, over the directions $d$ with more than one cell and the blocks in which a trigger fired at the last check, and prints a warning.
+
+\subsubsection{What a change must conserve}
+
+At the start of a step, the fluids, $\mathbf{E}$ and the particle velocities are at $t^n$ and the particle positions at $t^{n+1/2}$. The fixed region has two properties that a change must keep:
+\begin{itemize}
+  \item[A.] The charge density of a fluid cell is $\nabla\cdot\mathbf{E}/4\pi$.
+  \item[B.] The charge of all particles in a connected part of the region is the sum of $\nabla\cdot\mathbf{E}/4\pi$ over its cells, times the cell volume. Cells that share only a corner are connected.
+\end{itemize}
+The correction of Gauss's law only moves particles inside the region, and the fluid conserves the error of its charge. Neither of them could repair a violation of A or B later.
+
+\subsubsection{The first PIC cells}
+
+The first choice uses the initial condition, before any particles exist. For this choice every cell is a fluid. The chosen cells then get the particles of the initial condition, exactly as in full PIC and in a fixed region, so the mean velocity of a cell has the usual noise. Particles from the next subsection do not have it. A run whose first PIC cells were filled in that way had 3.5 times weaker seeds of the instabilities that bend a current sheet, and in 3D the sheets bent too late.
+
+With several processes, the boxes move to their processes after the choice and before the particles are created. Otherwise a few processes would create the particles of all others.
+
+\subsubsection{Fluid to particles}
+
+A cell that enters the region later gets \texttt{\#PARTICLES} particles from its density, velocity and pressure tensor, in the same way as for the change of a whole species. Their mass, momentum and energy are exactly those of the fluid. Electrons and ions have the same positions, and these are taken as the positions at $t^{n+1/2}$. So no particle leaves its cell, and A and B hold without a correction. The density is late by half a step of the flow.
+
+\subsubsection{Particles to a fluid}
+
+\begin{enumerate}
+  \item Sum the mass, momentum and momentum flux of the particles over each leaving cell. Smooth these moments twice with the weights $\frac14,\frac12,\frac14$ in each direction, with exchanges between leaving cells only. This keeps their sums and reduces the noise that would otherwise become sound waves of the fluid.
+  \item \emph{Restore A.} Multiply the electron density of each leaving cell by $1 + f_c$, so that the charge of the cell is $\nabla\cdot\mathbf{E}/4\pi$. Velocity and temperature stay. The factor has the size of the particle noise. With 100 particles per cell, $|f_c|$ reached about 0.2 in the tests, and the noise of 100 random particles is 0.1.
+  \item \emph{Restore B.} The charge that each part of the remaining region lacks is the opposite of what the leaving cells gained. The weights of its electrons in the cells next to the leaving ones, also across a corner, get a common factor $1 + f_p$.
+  \item These two steps change the momentum and energy of the electrons by $\Delta\mathbf{K}$ and $\Delta W$. The electrons of the leaving cells give it back: with the total electron mass $M$ of these cells, their velocities change by $-\Delta\mathbf{K}/M$, and a common factor of their pressure tensors restores the energy.
+  \item Delete the particles. The fluid keeps the part of the moments that its model has: all of them for ten moments, $p$ and $\Delta$ for six, and $p$ for five.
+\end{enumerate}
+B holds for the parts of the old region. A part can split or merge with others in the same step, so the sums above run over the parts of the union of the old and the new region. The changes of the electron mass in steps 2 and 3 cancel in each of them. The mass of each species, the total momentum and the total energy are therefore conserved to roundoff.
+
+An initial plasma can have a small net charge, for example from densities with few digits in the input. A and B then have an error from the start. The change keeps this error and spreads it evenly over the cells of the part, instead of repairing it with electrons.
+
+The heat flux, beams and all other properties beyond the pressure tensor are lost in this direction. This is why the hold time and the buffer matter.
+
+\subsubsection{After a change}
+
+The code finds the new edge of the region and the nodes with the additional diffusivity. The mass that is owed to the particles at a face (step 5 of Section~\ref{sec:pic_region}) is set to zero where the face is no longer an edge, because the weights of the particles contain it already. The old charge density in the correction of Gauss's law is calculated again. With several processes, the load is balanced if the number of PIC cells on the busiest process, relative to the mean, is more than 20\% larger than after the last balance.
+
+\subsubsection{Choice of the parameters}
+
+In reconnection runs with $m_i/m_e = 25$ and 100 particles per cell, the triggers \texttt{maxDrift} $= 0.3$ and \texttt{maxTe} of 1.5 times the inflow value gave a mean reconnection rate that differs from full PIC by less than 1\%, with 25\% PIC cells. Limits twice as high, 0.6 and 2 times the inflow value, also met the criteria of 5\% for the rate and 0.05 for the share of the electrons in the heating, with 20\% to 22\% PIC cells. The drift trigger is needed: with the temperature alone, the reconnection started among fluids and the rate was 29\% too low. The script \texttt{replay\_pic\_region.py} in the folder \texttt{tools} shows the region for the plots of a finished run.
+
+\subsection{Comoving frame and upwind diffusion with fluids}
+\label{sec:fluid_upwind}
+
+The implicit PIC method heats particles that drift fast across $\mathbf{B}$. \texttt{\#COMOVING} together with \texttt{\#UPWINDB} controls this (Sections~\ref{sec:comoving}--\ref{sec:upwind_B}), and \texttt{\#UPWINDE} adds more diffusion. The fluids of this section do not have this heating, but the options must also work if only some species or cells have particles. The charge of a fluid moves only with its own current, and no correction repairs its Gauss's law. This excludes the original form of two of the options. The particles keep the scheme of full PIC: if all cells are PIC cells, the result with a lagged limiter and the scalar type of \texttt{\#UPWINDB} is that of full PIC.
+
+\subsubsection{Comoving frame}
+
+In the frame of $\mathbf{U}_0$, the current in Amp\`ere's law does not contain $\rho_c\mathbf{U}_0$, the current of the net charge. What follows depends on where the particles are.
+\begin{itemize}
+  \item \emph{Only fluids.} The current does not change. The option only smooths the velocity $\mathbf{U}_0$ that the upwind diffusion uses.
+  \item \emph{Particles and fluids in the same cells.} The noise of the particle density makes $\rho_c$, and the fluid must take part in it. The current of a fluid cell becomes $a_s(\mathbf{M}_{c,s} - \bar\rho_s\langle\mathbf{U}_0\rangle_c)$. Without the second term, the particles would leave out the current of their whole charge instead of the net charge. The fluid still moves with $\mathbf{M}_{c,s}$, and the correction of the particle positions restores Gauss's law, as in full PIC.
+  \item \emph{A PIC region.} The fluid cells use their whole current, and only the PIC cells leave out $\rho_c\mathbf{U}_0$. The charge that crosses the interface must be the one in Amp\`ere's law. So the mass flux of the lightest species in eq.~\eqref{eq:interface_flux} becomes
+\begin{equation}
+\mathbf{M}_{g,e} \leftarrow \mathbf{M}_{g,e} - \frac{1}{a_e}\sum_s\frac{a_s}{V}\sum_p m_p W_{pg}\bar{\mathbf{v}}'_p,
+\end{equation}
+  where $\bar{\mathbf{v}}'_p$ is $\bar{\mathbf{v}}_p$ for a particle with the velocity $\mathbf{U}_0$ in the field $-\mathbf{U}_0\times\mathbf{B}^n$. In a uniform flow $\bar{\mathbf{v}}'_p = \mathbf{U}_0$. The electrons follow the noise in the density of the ions with this term.
+\end{itemize}
+
+\subsubsection{Upwind diffusion of $\mathbf{E}$}
+
+The original term diffuses all components of $\mathbf{E}$ along all directions and changes $\nabla\cdot\mathbf{E}$. In a drifting fluid the longitudinal waves then grow by up to 4\% per step. Next to and in the fluid cells, FLEKS keeps only the part of the term without a divergence,
+\begin{equation}
+\Delta\mathcal{A}(\mathbf{E}) = \theta h\,\nabla\times(\kappa\,\nabla\times\mathbf{E}),
+\end{equation}
+with the curl from nodes to cells and its adjoint from cells to nodes. For a wave along an axis this equals the original diffusion of the transverse components. A component $n$ of the curl contains the two gradients $\partial_d E_c$ and $\partial_c E_d$, and its coefficient is their weighted mean:
+\begin{equation}
+\kappa_n = \frac{|\partial_d E_c|\,\kappa_{dc} + |\partial_c E_d|\,\kappa_{cd}}{|\partial_d E_c| + |\partial_c E_d|}, \qquad
+\kappa_{dc} = \tfrac12\left[1 - \phi(r_{dc})\right]|\langle U_{0,d}\rangle_c|\,\Delta x_d .
+\end{equation}
+So a flow along $d$ only diffuses what changes along $d$. The limiter uses $\mathbf{E}^n$. The operator is symmetric and cannot increase the field energy. The original term acts between two neighboring nodes if both touch only PIC cells.
+
+\subsubsection{Upwind diffusion of $\mathbf{B}$}
+
+Faraday's law is the same in both materials, so the scalar type needs no change. It acts on the new field. The curl type of full PIC calculates the diffusion from $\mathbf{B}^n$. A light wave with $ch \gg \Delta x$ changes its sign in every step for $\theta = 1/2$, so this diffusion adds to it. With fluids the curl type therefore also uses the field after Faraday's law.
+
+\subsubsection{Stability}
+
+Table~\ref{tab:fluid_upwind} shows the largest growth of Fourier modes in a uniform drift with random directions. It can be repeated with \texttt{docs/plans/check\_phase0.py options upwind\_b}. Both diffusions damp the waves in the frame of the grid, which gives a slow growth of waves that the drift carries. It is negligible if the flow is much slower than light.
+\begin{table}[h]
+\centering
+\begin{tabular}{llcc}
+Diffusion & Parameters & Original & With fluids \\ \hline
+$\mathbf{E}$ & $Uh/\Delta x = 0.3$, $\omega_{pe}h = 1$ to 100 & $4\times10^{-2}$ & $6\times10^{-6}$ \\
+$\mathbf{B}$, curl type & $U/c = 0.003$, $ch/\Delta x = 0.5$ to 10 & $3\times10^{-2}$ & $< 10^{-10}$ \\
+$\mathbf{B}$, curl type & $U/c = 0.03$, $ch/\Delta x = 0.5$ to 10 & $4\times10^{-1}$ & $2\times10^{-6}$ \\
+$\mathbf{B}$, curl type & $U/c = 0.1$, $ch/\Delta x = 0.5$ to 10 & $4\times10^{-1}$ & $8\times10^{-5}$
+\end{tabular}
+\caption{Largest growth per step of five-moment fluids with the original upwind diffusion and with the one for fluids, without a limiter.}
+\label{tab:fluid_upwind}
+\end{table}
+
+The total energy is not conserved with these options, as in full PIC. The diffusion removes field energy and does not heat the plasma.
 
 \section{Miscellaneous}
 \subsection{Calculate total pressure tensor from sub groups}

@@ -639,6 +639,62 @@ void Pic::read_param(const std::string& command, ReadParam& param) {
     hasDiscretization_ = true;
     param.read_var("theta", fsolver.theta);
     param.read_var("coefDiff", fsolver.coefDiff);
+  } else if (command == "#MOMENTFLUID") {
+    MomentFluidParam& mf = momentFluidParam;
+    param.read_var("useMomentFluid", mf.use);
+    if (mf.use) {
+      param.read_var("nPass", mf.nPass);
+      param.read_var("closureK0", mf.closureK0);
+      param.read_var("useDissipation", mf.useDissipation);
+      // The number of nMoment lines varies. Their names are checked, so that
+      // a mistyped line is not skipped silently.
+      int nMoment = 5;
+      mf.nMoment.clear();
+      while (param.read_optional("nMoment", nMoment))
+        mf.nMoment.push_back(nMoment);
+      if (mf.nMoment.empty() ||
+          !param.read_optional("limiterRate", mf.limiterRate))
+        Abort("Invalid #MOMENTFLUID: expected one or more lines named nMoment "
+              "followed by a line named limiterRate.");
+    }
+  } else if (command == "#SAVEDFLUID") {
+    int n = 0;
+    param.read_var("nSpecies", n);
+    savedMoment_.resize(n);
+    for (int& nMoment : savedMoment_)
+      param.read_var("nMoment", nMoment);
+    param.read_var("hasPicRegion", savedRegion_);
+    hasUsedFluid_ = true;
+  } else if (command == "#PICREGION") {
+    param.read_var("regionStr", momentFluidParam.picRegion);
+    if (momentFluidParam.picRegion != "none" &&
+        Regions({}, momentFluidParam.picRegion).empty())
+      Abort("Invalid #PICREGION: name at least one region with a + sign, or "
+            "\"none\" with #DYNAMICREGION.");
+  } else if (command == "#DYNAMICREGION") {
+    DynamicRegionParam& dr = momentFluidParam.dynamicRegion;
+    param.read_var("useDynamicRegion", dr.use);
+    if (dr.use) {
+      param.read_var("nCellBlock", dr.nCellBlock);
+      param.read_var("dnCheck", dr.dnCheck);
+      param.read_var("nBuffer", dr.nBuffer);
+      param.read_var("nHold", dr.nHold);
+      param.read_var("maxDrift", dr.maxDrift);
+      param.read_var("maxAnisotropy", dr.maxAnisotropy);
+      param.read_var("maxTe", dr.maxTe);
+      param.read_var("uxRegion", dr.velocity[ix_]);
+      param.read_var("uyRegion", dr.velocity[iy_]);
+      param.read_var("uzRegion", dr.velocity[iz_]);
+      if (dr.nCellBlock < 1 || dr.dnCheck < 1)
+        Abort("Invalid #DYNAMICREGION: nCellBlock and dnCheck must be at least "
+              "1.");
+      if (dr.nBuffer < 0 || dr.nHold < 0)
+        Abort(
+            "Invalid #DYNAMICREGION: nBuffer and nHold must not be negative.");
+      if (dr.maxDrift < 0.0 || dr.maxAnisotropy < 0.0 || dr.maxTe < 0.0)
+        Abort("Invalid #DYNAMICREGION: maxDrift, maxAnisotropy and maxTe must "
+              "not be negative.");
+    }
   } else if (command == "#COMOVING") {
     param.read_var("solveFieldInCoMov", solveFieldInCoMov);
     param.read_var("nSmoothBackGroundU", nSmoothBackGroundU);
@@ -1657,7 +1713,7 @@ void Pic::post_process_param() {
     if (hasEFieldSolver_)
       Abort("Invalid command: #EFIELDSOLVER is only valid for implicit full "
             "PIC (#FIELDSOLVER implicit).");
-  } else if (fsolver.coefDiff > 0.0 && tc &&
+  } else if (fsolver.coefDiff > 0.0 && !momentFluidParam.use && tc &&
              tc->get_dt_mode() == TimeCtr::AdaptiveDtMode::Physics &&
              tc->get_cfl() > 0.0) {
     Print() << "  Warning: physics adaptive dt assumes ratioDivC2C == 0; "
@@ -1696,6 +1752,9 @@ void Pic::post_process_param() {
       Abort("Invalid command: #FIELDSUBCYCLE is only valid for explicit full "
             "PIC or hybrid PIC.");
   }
+
+  // May change theta, which is printed below.
+  init_moment_fluid();
 
   // Convert input units to normalized code units and configure solver branches.
   if (fieldSolverMode == PicSolverMode::Explicit) {

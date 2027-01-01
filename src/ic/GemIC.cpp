@@ -84,6 +84,12 @@ void GemIC::read_param(ReadParam& param) {
       progress = true;
       continue;
     }
+    if (param.read_optional("uxFlow", uFlow_[ix_]) ||
+        param.read_optional("uyFlow", uFlow_[iy_]) ||
+        param.read_optional("uzFlow", uFlow_[iz_])) {
+      progress = true;
+      continue;
+    }
     std::string sVal;
     if (param.read_optional("useDoubleCurrentSheet", sVal)) {
       useDoubleCurrentSheet_ = (sVal == "T" || sVal == "true" || sVal == "1");
@@ -358,6 +364,23 @@ void GemIC::set_fields(PicICFields& fields) const {
           });
     }
 
+    // E = -u x B of the uniform flow
+    const amrex::Real u[3] = { uFlow_[ix_], uFlow_[iy_], uFlow_[iz_] };
+    // div(E) = 4 pi u.J needs a net charge, which the particles do not have.
+    if (u[2] != 0.0 || (useUniformPressure && u[0] != 0.0))
+      Abort("#GEMIC: the flow must be perpendicular to the current.");
+    if (u[0] != 0.0 || u[1] != 0.0 || u[2] != 0.0)
+      for (MFIter mfi(nodeE); mfi.isValid(); ++mfi) {
+        const Box box = mfi.fabbox() & nodeB[mfi].box();
+        const Array4<Real const>& b = nodeB[mfi].const_array();
+        const Array4<Real>& e = nodeE[mfi].array();
+        ParallelFor(box, [=] AMREX_GPU_DEVICE(int i, int j, int k) {
+          e(i, j, k, ix_) = u[2] * b(i, j, k, iy_) - u[1] * b(i, j, k, iz_);
+          e(i, j, k, iy_) = u[0] * b(i, j, k, iz_) - u[2] * b(i, j, k, ix_);
+          e(i, j, k, iz_) = u[1] * b(i, j, k, ix_) - u[0] * b(i, j, k, iy_);
+        });
+      }
+
     // Cell-centered B
     for (MFIter mfi(centerB); mfi.isValid(); ++mfi) {
       const Box& box = mfi.fabbox();
@@ -397,6 +420,9 @@ void GemIC::modify_particle_weight(ParticleICState& s) const {
 }
 
 void GemIC::modify_particle_velocity(ParticleICState& s) const {
+  s.uBulk += uFlow_[ix_];
+  s.vBulk += uFlow_[iy_];
+  s.wBulk += uFlow_[iz_];
   if (!geomInit_ || s.charge == 0.0)
     return;
   const amrex::Real bx0 = eval_Bx0(s.y);
