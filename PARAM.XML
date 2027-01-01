@@ -507,7 +507,6 @@ units (default 1.0 = reference charge density).
     <parameter name="heatFluxLimiter" type="real" default="0.0"/>
     <parameter name="peMin" type="real" default="0.0"/>
     <parameter name="ambipolarInStages" type="logical" default="T"/>
-    <parameter name="peVacDensityFrac" type="real" min="0.0" default="0.02"/>
   </if>
 
 #ELECTRONPRESSURE
@@ -580,8 +579,12 @@ peVacDensityFrac (optional, default 0.02; 0 disables) sets the deep-vacuum
 density threshold rhoVac = peVacDensityFrac * electronDensity0 below which
 the Hall drift in u_e tapers linearly to 0, compressive heating (div(u_e) below 0)
 and Ohmic heating scale as (n_e/rhoVac)\^2, excess Pe above Pe_poly(n_e) relaxes
-point-implicitly at rate (c_s0/dx)*(1-w\^2)\^2/w\^2, and trace vacuum cells
-are excluded from the global max_evolved_Te acoustic/Rusanov speed bound.
+point-implicitly at rate (c_s0/dx)*(1-w\^2)\^2/w\^2, empty exterior cells
+(n_e &lt;= 0) are insulated from heat conduction and reset to peMin after thermal
+operators, and trace vacuum cells are excluded from the global max_evolved_Te
+acoustic/Rusanov speed bound. This trailing line is read via read_optional and
+omitted from the strict positional schema above so decks specifying the 9 base
+parameters stay compatible with CheckParam.pl.
 </command>
 
 <command name="ELECTRONADVECTION" alias="ELECTRONADVECTION_FLEKS0,ELECTRONADVECTION_FLEKS1,ELECTRONADVECTION_FLEKS2" multiple="T">
