@@ -1980,6 +1980,39 @@ public:
     return seed;
   }
 
+  // Species-independent seed for paired position sampling (e.g., neutral
+  // fluid-to-PIC conversion) so ions and electrons share identical positions
+  // on both small legacy grids and large grids using SplitMix64 mixing.
+  long calc_position_random_seed(const int iLev, const amrex::IntVect ijk,
+                                 const amrex::IntVect nPPC) {
+    amrex::IntVect nCell = Geom(iLev).Domain().size();
+
+    constexpr int nRandom = 7;
+
+    int nxcg = nCell[ix_];
+    int nycg = nCell[iy_];
+    int nzcg = 1;
+    if (nDim > 2)
+      nzcg = nCell[iz_];
+
+    int iCycle = tc->get_cycle();
+
+    int i = ijk[0];
+    int j = ijk[1];
+    int k = nDim > 2 ? ijk[2] : 0;
+
+    const long nCellTotal = static_cast<long>(nxcg) * nycg * nzcg;
+    if (iCycle > 0 && nCellTotal >= (1L << 20)) {
+      return RandNumHD::mix_seed(/*speciesID=*/-3, iLev, iCycle, i, j, k,
+                                 static_cast<long>(product(nPPC)));
+    }
+
+    const long nCellOffset = nCellTotal * iCycle +
+                             static_cast<long>(nycg) * nzcg * i +
+                             static_cast<long>(nzcg) * j + k;
+    return static_cast<long>(nRandom) * product(nPPC) * nCellOffset;
+  }
+
   long set_random_seed(const int iLev, const amrex::IntVect ijk,
                        const amrex::IntVect nPPC) {
     long seed = calc_random_seed(iLev, ijk, nPPC);

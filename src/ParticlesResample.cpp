@@ -2147,6 +2147,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           useTargetPPC ? sc.dTppcArrs.data() : nullptr;
 
       if (onDeviceFast) {
+        const bool isPreSplitEnabled = !(isPPVconstant && !isFake2D);
         sc.cellFlag.resize(totalBins);
         int* const flagAll = sc.cellFlag.data();
         int* const addAll = sc.addCount.data();
@@ -2185,8 +2186,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
               return;
             }
             nRef = static_cast<Real>(target);
-            isPreSplitCell =
-                !(isPPVconstant && !isFake2D) && (target > nInitial);
+            isPreSplitCell = isPreSplitEnabled && (target > nInitial);
           } else {
             nRef = amrex::min(nRef, nominalTarget);
           }
@@ -2225,8 +2225,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
             const int target = tppcArrs[bi](ci, cj, 0);
 #endif
             nRef = static_cast<Real>(target);
-            isPreSplitCell =
-                !(isPPVconstant && !isFake2D) && (target > nInitial);
+            isPreSplitCell = isPreSplitEnabled && (target > nInitial);
           }
           const Real effMaxRatio =
               fleks_resample_detail::effective_limit_weight_ratio(
@@ -2258,6 +2257,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
         continue;
       }
 
+      const bool isPreSplitEnabled = !(isPPVconstant && !isFake2D);
       amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
         const int cnt = cntAll[gb];
         if (cnt <= 0) {
@@ -2291,7 +2291,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
             return;
           }
           nRef = static_cast<Real>(target);
-          isPreSplitCell = !(isPPVconstant && !isFake2D) && (target > nInitial);
+          isPreSplitCell = isPreSplitEnabled && (target > nInitial);
         } else if (!isNeutral) {
           nRef = amrex::min(nRef, nominalTarget);
         }

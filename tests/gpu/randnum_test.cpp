@@ -79,5 +79,32 @@ int main() {
   }
   std::printf("PASSED: %d L4 mixed seeds are unique, valid, and identical\n",
               nCycles);
+
+  // Also check species-independent position seed path (speciesID = -3).
+  for (int i = 0; i < nCycles; ++i) {
+    const long posSeed = RandNumHD::mix_seed(
+        /*speciesID=*/-3, /*iLev=*/4, testCycles[i], /*ci=*/100, /*cj=*/200,
+        /*ck=*/50, /*tag=*/313L * 313L * 313L);
+    if (posSeed <= 0 || posSeed >= kIM || posSeed == kMASK) {
+      std::printf("FAILED: out-of-range position seed %ld at cycle %d\n",
+                  posSeed, testCycles[i]);
+      return 1;
+    }
+    RandNum ref;
+    RandNumHD hd;
+    ref.set_seed(posSeed);
+    hd.set_seed(posSeed);
+    for (int k = 0; k < 1000; ++k) {
+      const double a = ref();
+      const double b = hd();
+      if (std::memcmp(&a, &b, sizeof(double)) != 0) {
+        std::printf("FAILED: position seed %ld draw %d: %.17g != %.17g\n",
+                    posSeed, k, a, b);
+        return 1;
+      }
+    }
+  }
+  std::printf("PASSED: %d L4 species-independent position seeds verified\n",
+              nCycles);
   return 0;
 }

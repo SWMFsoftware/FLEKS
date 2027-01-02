@@ -508,6 +508,10 @@ def _validate_plot_hybrid_presplit(plots_dir):
     for col in ("X", "Y", "RHOS0", "PPCS0"):
         if col not in fz:
             return False, f"z=0 missing required column {col}"
+    if not np.all(np.isfinite(fy["RHOS0"])):
+        return False, "y=0: non-finite values in RHOS0"
+    if not np.all(np.isfinite(fz["RHOS0"])) or not np.all(np.isfinite(fz["PPCS0"])):
+        return False, "z=0: non-finite values in RHOS0 or PPCS0"
 
     # 1. y=0 L1 coarse-face (z mod 0.50 = 0) vs midpoint (z mod 0.50 = 0.25)
     #    density contrast in x in [1.0, 2.0] (1-gyroperiod refocusing zone).
@@ -523,7 +527,7 @@ def _validate_plot_hybrid_presplit(plots_dir):
     face_mean = float(np.mean(ny_arr[my][m_face]))
     mid_mean = float(np.mean(ny_arr[my][m_mid]))
     face_diff = face_mean - mid_mean
-    if abs(face_diff) >= 0.45:
+    if not math.isfinite(face_diff) or abs(face_diff) >= 0.45:
         return False, (
             f"y=0 L1 coarse-face stripe artifact: face={face_mean:.3f}, "
             f"mid={mid_mean:.3f}, diff={face_diff:+.3f} (limit |diff| < 0.45)"
@@ -535,7 +539,7 @@ def _validate_plot_hybrid_presplit(plots_dir):
     if not np.any(mz):
         return False, "z=0: no points in L1 refocusing band [1.0, 2.0]"
     z0_mean = float(np.mean(nz_arr[mz]))
-    if not (3.70 <= z0_mean <= 4.30):
+    if not math.isfinite(z0_mean) or not (3.70 <= z0_mean <= 4.30):
         return False, (
             f"z=0 L1 equatorial density bias: mean={z0_mean:.3f} "
             f"(expected [3.70, 4.30])"
@@ -564,7 +568,7 @@ def _validate_plot_hybrid_presplit(plots_dir):
     if not np.any(m_col):
         return False, "z=0: no points at L0 collar x=3.5"
     collar_ppc = float(np.mean(fz["PPCS0"][m_col]))
-    if not (190.0 <= collar_ppc <= 240.0):
+    if not math.isfinite(collar_ppc) or not (190.0 <= collar_ppc <= 240.0):
         return False, (
             f"z=0 L0 collar PPC={collar_ppc:.1f} outside [190.0, 240.0] "
             f"(target 216; over-splitting if > 240)"
@@ -580,7 +584,12 @@ def _validate_plot_hybrid_presplit(plots_dir):
         return False, "No L0 particles in inner collar [3.0, 3.5)"
     inner_ppc = float(np.sum(mi)) / 16.0
     frac_half = float(np.mean(np.abs(q0[mi]) < 0.65 * q_target))
-    if not (190.0 <= inner_ppc <= 245.0) or frac_half >= 0.25:
+    if (
+        not math.isfinite(inner_ppc)
+        or not math.isfinite(frac_half)
+        or not (190.0 <= inner_ppc <= 245.0)
+        or frac_half >= 0.25
+    ):
         return False, (
             f"L0 inner collar [3.0, 3.5) over-splitting: ppc={inner_ppc:.1f} "
             f"(limit [190.0, 245.0]), frac_0.5x={frac_half:.3f} (limit < 0.25)"
