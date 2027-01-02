@@ -37,6 +37,10 @@ def _is_comoving_b0_implicit1(test_name):
     return bool(test_name and "comoving_b0_implicit1" in test_name)
 
 
+def _is_hybrid_presplit(test_name):
+    return bool(test_name and "hybrid_presplit" in test_name)
+
+
 def _load_frame(path):
     """Parse one PostIDL ASCII .out frame with upper-cased column keys."""
     with open(path, "r", encoding="latin-1") as f:
@@ -57,15 +61,8 @@ def _load_frame(path):
     return {names[i]: arr[:, i] for i in range(ncol)}
 
 
-def _read_l1_cell_counts(
-    run_dir,
-    species_idx,
-    x_range=(0.25, 1.0),
-    y_range=(-0.875, 0.875),
-    z_range=(-0.875, 0.875),
-    dx=0.125,
-):
-    """Bin Level_1 restart particle positions into true 3D cell counts."""
+def _read_level_particles(run_dir, species_idx, level=1, return_weights=False):
+    """Read 3D (x, y, z[, q]) restart particle data from *level*."""
     pdir = os.path.join(
         run_dir, "PC", "restartOUT", f"FLEKS1_particles{species_idx}"
     )
@@ -83,24 +80,27 @@ def _read_l1_cell_counts(
     # Header fields: is_checkpoint, nparticles, maxnextid, finest_level.
     finest_lev = int(lines[pos + 3])
     pos += 4
-    if finest_lev < 1 or ndim != 3:
-        return None, f"Expected 3D multi-level restart, got ndim={ndim}, finest_lev={finest_lev}"
+    if finest_lev < level or ndim != 3:
+        return None, (
+            f"Expected 3D restart with level >= {level}, "
+            f"got ndim={ndim}, finest_lev={finest_lev}"
+        )
     ngrids = [int(lines[pos + lev]) for lev in range(finest_lev + 1)]
     pos += finest_lev + 1
-    # Skip Level_0 grid metadata to reach Level_1 entries.
-    pos += ngrids[0]
+    for lev in range(level):
+        pos += ngrids[lev]
 
     int_bytes = (2 + nint) * 4
     nfloat = ndim + nreal
     chunks = {}
-    for g in range(ngrids[1]):
+    for g in range(ngrids[level]):
         which, count, offset = map(int, lines[pos + g].split())
         if count > 0:
             chunks.setdefault(which, []).append((count, offset))
 
-    xs, ys, zs = [], [], []
+    xs, ys, zs, qs = [], [], [], []
     for which, clist in chunks.items():
-        data_path = os.path.join(pdir, "Level_1", f"DATA_{which:05d}")
+        data_path = os.path.join(pdir, f"Level_{level}", f"DATA_{which:05d}")
         if not os.path.isfile(data_path):
             return None, f"Missing restart data file at {data_path}"
         with open(data_path, "rb") as f:
@@ -113,13 +113,42 @@ def _read_l1_cell_counts(
                 xs.append(arr[:, 0])
                 ys.append(arr[:, 1])
                 zs.append(arr[:, 2])
+                if return_weights:
+                    qs.append(arr[:, 6])
 
     if not xs:
-        return None, f"No Level_1 particles found for species {species_idx}"
+        return None, f"No Level_{level} particles found for species {species_idx}"
 
-    x = np.concatenate(xs)
-    y = np.concatenate(ys)
-    z = np.concatenate(zs)
+    if return_weights:
+        return (
+            np.concatenate(xs),
+            np.concatenate(ys),
+            np.concatenate(zs),
+            np.concatenate(qs),
+        ), None
+    return (np.concatenate(xs), np.concatenate(ys), np.concatenate(zs)), None
+
+
+def _face_pileup_frac(coord, spacing, tol_frac=0.01):
+    """Fraction of positions within *tol_frac* * *spacing* of k * *spacing*."""
+    dist = np.abs(coord / spacing - np.round(coord / spacing))
+    return float(np.mean(dist < tol_frac))
+
+
+def _read_l1_cell_counts(
+    run_dir,
+    species_idx,
+    x_range=(0.25, 1.0),
+    y_range=(-0.875, 0.875),
+    z_range=(-0.875, 0.875),
+    dx=0.125,
+    return_coords=False,
+):
+    """Bin Level_1 restart particle positions into true 3D cell counts."""
+    coords, err = _read_level_particles(run_dir, species_idx, level=1)
+    if err is not None:
+        return (None, None, err) if return_coords else (None, err)
+    x, y, z = coords
 
     x0, x1 = x_range
     y0, y1 = y_range
@@ -129,13 +158,17 @@ def _read_l1_cell_counts(
     nz = int(round((z1 - z0) / dx))
     mask = (x >= x0) & (x < x1) & (y >= y0) & (y < y1) & (z >= z0) & (z < z1)
     if not np.any(mask):
-        return None, f"No Level_1 particles in inflow box for species {species_idx}"
+        err = f"No Level_1 particles in inflow box for species {species_idx}"
+        return (None, None, err) if return_coords else (None, err)
 
-    ix = np.clip(np.floor((x[mask] - x0) / dx).astype(int), 0, nx - 1)
-    iy = np.clip(np.floor((y[mask] - y0) / dx).astype(int), 0, ny - 1)
-    iz = np.clip(np.floor((z[mask] - z0) / dx).astype(int), 0, nz - 1)
+    xm, ym, zm = x[mask], y[mask], z[mask]
+    ix = np.clip(np.floor((xm - x0) / dx).astype(int), 0, nx - 1)
+    iy = np.clip(np.floor((ym - y0) / dx).astype(int), 0, ny - 1)
+    iz = np.clip(np.floor((zm - z0) / dx).astype(int), 0, nz - 1)
     counts = np.zeros((nx, ny, nz), dtype=np.int64)
     np.add.at(counts, (ix, iy, iz), 1)
+    if return_coords:
+        return counts, (xm, ym, zm), None
     return counts, None
 
 
@@ -202,6 +235,11 @@ def validate_log(pic_diags=None, test_name=None):
         if WARNING_PREFIX in stdout_text:
             return False, f"Unexpected clearance warning in stdout: {WARNING_PREFIX}"
         return True, "Co-moving B0 log verified (bounded Etot/Ee, no clearance warning)"
+
+    if _is_hybrid_presplit(test_name):
+        if WARNING_PREFIX in stdout_text:
+            return False, f"Unexpected clearance warning in stdout: {WARNING_PREFIX}"
+        return True, "Hybrid pre-split log verified (bounded Etot, no clearance warning)"
 
     if WARNING_NEEDLE not in stdout_text:
         return False, f"Expected warning not found in stdout: {WARNING_NEEDLE}"
@@ -453,11 +491,124 @@ def _validate_plot_comoving_b0_implicit1(plots_dir):
     return True, "Implicit1 wake-interface verified (" + "; ".join(summaries) + ")"
 
 
+def _validate_plot_hybrid_presplit(plots_dir):
+    """Verify uniform pre-split density (no z-stripes, z=0 bias, or over-split)."""
+    y_files = sorted(glob.glob(os.path.join(plots_dir, "y=0*.out")))
+    z_files = sorted(glob.glob(os.path.join(plots_dir, "z=0*.out")))
+    if not y_files or not z_files:
+        return False, f"Missing y=0/z=0 .out files in {plots_dir}"
+    fy = _load_frame(y_files[-1])
+    fz = _load_frame(z_files[-1])
+    if fy is None or fz is None:
+        return False, "Failed to parse y=0 or z=0 hybrid_presplit plot frame"
+
+    for col in ("X", "Z", "RHOS0", "PPCS0"):
+        if col not in fy:
+            return False, f"y=0 missing required column {col}"
+    for col in ("X", "Y", "RHOS0", "PPCS0"):
+        if col not in fz:
+            return False, f"z=0 missing required column {col}"
+    if not np.all(np.isfinite(fy["RHOS0"])):
+        return False, "y=0: non-finite values in RHOS0"
+    if not np.all(np.isfinite(fz["RHOS0"])) or not np.all(np.isfinite(fz["PPCS0"])):
+        return False, "z=0: non-finite values in RHOS0 or PPCS0"
+
+    # 1. y=0 L1 coarse-face (z mod 0.50 = 0) vs midpoint (z mod 0.50 = 0.25)
+    #    density contrast in x in [1.0, 2.0] (1-gyroperiod refocusing zone).
+    xy, zy, ny_arr = fy["X"], fy["Z"], fy["RHOS0"]
+    my = (xy >= 1.0) & (xy <= 2.0) & (np.abs(zy) <= 0.75)
+    if not np.any(my):
+        return False, "y=0: no points in L1 refocusing band [1.0, 2.0]"
+    zmod = np.abs(zy[my] / 0.50 - np.round(zy[my] / 0.50))
+    m_face = zmod < 0.05
+    m_mid = np.abs(zmod - 0.5) < 0.05
+    if not np.any(m_face) or not np.any(m_mid):
+        return False, "y=0: missing coarse-face or midpoint points in L1 band"
+    face_mean = float(np.mean(ny_arr[my][m_face]))
+    mid_mean = float(np.mean(ny_arr[my][m_mid]))
+    face_diff = face_mean - mid_mean
+    if not math.isfinite(face_diff) or abs(face_diff) >= 0.45:
+        return False, (
+            f"y=0 L1 coarse-face stripe artifact: face={face_mean:.3f}, "
+            f"mid={mid_mean:.3f}, diff={face_diff:+.3f} (limit |diff| < 0.45)"
+        )
+
+    # 2. z=0 L1 equatorial face bias check in x in [1.0, 2.0].
+    xz, yz, nz_arr = fz["X"], fz["Y"], fz["RHOS0"]
+    mz = (xz >= 1.0) & (xz <= 2.0) & (np.abs(yz) <= 0.75)
+    if not np.any(mz):
+        return False, "z=0: no points in L1 refocusing band [1.0, 2.0]"
+    z0_mean = float(np.mean(nz_arr[mz]))
+    if not math.isfinite(z0_mean) or not (3.70 <= z0_mean <= 4.30):
+        return False, (
+            f"z=0 L1 equatorial density bias: mean={z0_mean:.3f} "
+            f"(expected [3.70, 4.30])"
+        )
+
+    # 3. L0 outer collar [3.5, 4.0) restart particle coarse-face pile-up check.
+    l0_data, err = _read_level_particles(
+        RUN_DIR, 0, level=0, return_weights=True
+    )
+    if err is not None:
+        return False, err
+    x0, y0, z0, q0 = l0_data
+    mc = (x0 >= 3.5) & (x0 < 4.0) & (np.abs(y0) < 1.0) & (np.abs(z0) < 1.0)
+    if not np.any(mc):
+        return False, "No L0 particles in outer collar [3.5, 4.0)"
+    fy_pile = _face_pileup_frac(y0[mc], 0.50, tol_frac=0.01)
+    fz_pile = _face_pileup_frac(z0[mc], 0.50, tol_frac=0.01)
+    if fy_pile >= 0.06 or fz_pile >= 0.06:
+        return False, (
+            f"L0 outer collar face pile-up: fy={fy_pile:.4f}, fz={fz_pile:.4f} "
+            f"(limit < 0.06, uniform ~0.02)"
+        )
+
+    # 4. Direct collar over-splitting checks (z=0 collar PPC and L0 inner collar).
+    m_col = (np.abs(xz - 3.5) < 1e-3) & (np.abs(yz) <= 0.75)
+    if not np.any(m_col):
+        return False, "z=0: no points at L0 collar x=3.5"
+    collar_ppc = float(np.mean(fz["PPCS0"][m_col]))
+    if not math.isfinite(collar_ppc) or not (190.0 <= collar_ppc <= 240.0):
+        return False, (
+            f"z=0 L0 collar PPC={collar_ppc:.1f} outside [190.0, 240.0] "
+            f"(target 216; over-splitting if > 240)"
+        )
+
+    m_up = x0 > 4.2
+    if not np.any(m_up):
+        return False, "No upstream L0 particles (x > 4.2) for q_target reference"
+    q_target = float(np.median(np.abs(q0[m_up]))) / 8.0
+
+    mi = (x0 >= 3.0) & (x0 < 3.5) & (np.abs(y0) < 1.0) & (np.abs(z0) < 1.0)
+    if not np.any(mi):
+        return False, "No L0 particles in inner collar [3.0, 3.5)"
+    inner_ppc = float(np.sum(mi)) / 16.0
+    frac_half = float(np.mean(np.abs(q0[mi]) < 0.65 * q_target))
+    if (
+        not math.isfinite(inner_ppc)
+        or not math.isfinite(frac_half)
+        or not (190.0 <= inner_ppc <= 245.0)
+        or frac_half >= 0.25
+    ):
+        return False, (
+            f"L0 inner collar [3.0, 3.5) over-splitting: ppc={inner_ppc:.1f} "
+            f"(limit [190.0, 245.0]), frac_0.5x={frac_half:.3f} (limit < 0.25)"
+        )
+
+    return True, (
+        f"Verified: y=0 face-mid={face_diff:+.3f}, z=0 mean={z0_mean:.3f}, "
+        f"L0 collar ppc={collar_ppc:.1f} pile-up=(y:{fy_pile:.4f},z:{fz_pile:.4f}), "
+        f"L0 inner [3.0,3.5) ppc={inner_ppc:.1f} frac_0.5x={frac_half:.3f}"
+    )
+
+
 def validate_plot(test_name=None):
     """Verify upstream L0 collar PPC, boundary density, and L0/L1 smoothness."""
     plots_dir = os.path.join(RUN_DIR, "PC", "plots")
     if _is_comoving_b0_implicit1(test_name):
         return _validate_plot_comoving_b0_implicit1(plots_dir)
+    if _is_hybrid_presplit(test_name):
+        return _validate_plot_hybrid_presplit(plots_dir)
 
     out_files = sorted(glob.glob(os.path.join(plots_dir, "z=0*.out")))
     if not out_files:
@@ -502,10 +653,10 @@ def validate_plot(test_name=None):
     logger.debug(
         "  Upstream collar mean PPC: ppcS0=%.1f, ppcS1=%.1f", mean_ppc0, mean_ppc1
     )
-    if mean_ppc0 < 45.0 or mean_ppc1 < 45.0:
+    if mean_ppc0 < 45.0 or mean_ppc1 < 45.0 or mean_ppc0 > 74.0 or mean_ppc1 > 74.0:
         return False, (
-            f"Upstream collar pre-split PPC collapsed: "
-            f"mean(ppcS0)={mean_ppc0:.1f}, mean(ppcS1)={mean_ppc1:.1f} (min 45)"
+            f"Upstream collar pre-split PPC out of range [45, 74]: "
+            f"mean(ppcS0)={mean_ppc0:.1f}, mean(ppcS1)={mean_ppc1:.1f}"
         )
 
     _, ne_c, ni_c = _per_x_means(x, ne, ni, collar)
@@ -553,12 +704,19 @@ def validate_plot(test_name=None):
         return False, "No points in L1 fine_inflow region [0.25, 1.0)"
     min_ppc0 = float(np.min(ppc0[fine_inflow]))
     min_ppc1 = float(np.min(ppc1[fine_inflow]))
+    mean_ne = float(np.mean(ne[fine_inflow]))
+    mean_ni = float(np.mean(ni[fine_inflow]))
     std_ne = float(np.std(ne[fine_inflow]))
     std_ni = float(np.std(ni[fine_inflow]))
     logger.debug(
-        "  L1 nodal fine_inflow [0.25, 1.0): min_ppc=(%.2f, %.2f), std(ne, ni)=(%.3f, %.3f)",
-        min_ppc0, min_ppc1, std_ne, std_ni,
+        "  L1 nodal fine_inflow [0.25, 1.0): mean=(%.3f, %.3f), min_ppc=(%.2f, %.2f), std(ne, ni)=(%.3f, %.3f)",
+        mean_ne, mean_ni, min_ppc0, min_ppc1, std_ne, std_ni,
     )
+    if not (0.88 <= mean_ne <= 1.12 and 0.88 <= mean_ni <= 1.12):
+        return False, (
+            f"L1 z=0 fine_inflow mean density bias: "
+            f"mean_ne={mean_ne:.3f}, mean_ni={mean_ni:.3f} (expected [0.88, 1.12])"
+        )
     if min_ppc0 < 2.0 or min_ppc1 < 2.0:
         return False, (
             f"L1 nodal fine_inflow PPC starvation: "
@@ -570,12 +728,23 @@ def validate_plot(test_name=None):
             f"std(ne)={std_ne:.3f}, std(ni)={std_ni:.3f} (limit 0.45)"
         )
 
-    # True 3D L1 cell-occupancy check binned directly from final restart files.
+    # True 3D L1 cell-occupancy & coarse-face pile-up check binned directly
+    # from final restart files.
     occ_msgs = []
     for sp in (0, 1):
-        counts, err = _read_l1_cell_counts(RUN_DIR, sp)
+        counts, coords, err = _read_l1_cell_counts(
+            RUN_DIR, sp, return_coords=True
+        )
         if err is not None:
             return False, err
+        _, py, pz = coords
+        fy_pile = _face_pileup_frac(py, 0.25, tol_frac=0.01)
+        fz_pile = _face_pileup_frac(pz, 0.25, tol_frac=0.01)
+        if fy_pile >= 0.06 or fz_pile >= 0.06:
+            return False, (
+                f"L1 coarse-face pile-up S{sp}: fy={fy_pile:.4f}, fz={fz_pile:.4f} "
+                f"(limit < 0.06, uniform ~0.02)"
+            )
         flat = counts.ravel()
         n_empty = int(np.sum(flat == 0))
         empty_frac = n_empty / float(flat.size)
@@ -583,12 +752,12 @@ def validate_plot(test_name=None):
         mean_occ = float(np.mean(flat))
         cv_occ = float(np.std(flat)) / mean_occ if mean_occ > 0.0 else float("inf")
         logger.debug(
-            "  L1 cell occupancy S%d (%d cells): min=%d, empty=%d (%.2f%%), mean=%.2f, cv=%.3f",
-            sp, flat.size, min_occ, n_empty, empty_frac * 100.0, mean_occ, cv_occ,
+            "  L1 cell occupancy S%d (%d cells): min=%d, empty=%d (%.2f%%), mean=%.2f, cv=%.3f, pile=(%.4f,%.4f)",
+            sp, flat.size, min_occ, n_empty, empty_frac * 100.0, mean_occ, cv_occ, fy_pile, fz_pile,
         )
-        if mean_occ < 6.0:
+        if mean_occ < 6.0 or mean_occ > 13.0:
             return False, (
-                f"L1 cell occupancy S{sp} mean={mean_occ:.2f} below 6.0"
+                f"L1 cell occupancy S{sp} mean={mean_occ:.2f} outside [6.0, 13.0]"
             )
         if min_occ < 2 or empty_frac > 0.02:
             return False, (

@@ -406,6 +406,7 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
     return;
 
   const int iLev = 0;
+  const int iCycle = tc ? tc->get_cycle() : 0;
   const bool useTargetPPC =
       isTargetPPCDefined && !isFake2D && !target_PPC(iLev).empty();
 
@@ -496,12 +497,22 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                 vFlux = std::max(0.0, uInNorm);
               }
 
-              const int cellNppc = cell_target_ppc(
-                  useTargetPPC, tppcArr,
-                  boundary_face_cell(iDim, domEdge, t1, c1, t2, c2), nppc);
+              const IntVect faceCell =
+                  boundary_face_cell(iDim, domEdge, t1, c1, t2, c2);
+              const int cellNppc =
+                  cell_target_ppc(useTargetPPC, tppcArr, faceCell, nppc);
               const Real expected = cellNppc * vFlux * dt / dxn;
               if (expected <= 0.0)
                 continue;
+
+              RandNum posRng, velRng;
+              const long tag = 0x1F00L + iDim * 2 + side;
+              posRng.set_seed(RandNumHD::mix_seed(
+                  /*speciesID=*/-3, iLev, iCycle, faceCell[ix_], faceCell[iy_],
+                  nDim > 2 ? faceCell[iz_] : 0, tag));
+              velRng.set_seed(RandNumHD::mix_seed(
+                  speciesID, iLev, iCycle, faceCell[ix_], faceCell[iy_],
+                  nDim > 2 ? faceCell[iz_] : 0, tag));
 
               const int64_t cellKey =
                   (static_cast<int64_t>(1) << 62) |
@@ -510,7 +521,7 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                   static_cast<int64_t>(nDim > 2 ? (c2 - domain.smallEnd(t2))
                                                 : 0);
               auto [itAcc, inserted] =
-                  injectFluxAcc.try_emplace(cellKey, randNum());
+                  injectFluxAcc.try_emplace(cellKey, posRng());
               Real& acc = itAcc->second;
               acc += expected;
               const int nInject = static_cast<int>(acc);
@@ -525,11 +536,11 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                 Real vel[3] = { 0.0, 0.0, 0.0 };
                 if (sigmaLocal > 0.0) {
                   const auto& smp = get_inflow_speed_sampler(vd);
-                  wIn = vtherm * smp.draw(randNum());
+                  wIn = vtherm * smp.draw(velRng());
                   vel[trans1] =
-                      uLocal[trans1] + sigmaLocal * inj_gaussian(randNum);
+                      uLocal[trans1] + sigmaLocal * inj_gaussian(velRng);
                   vel[trans2] =
-                      uLocal[trans2] + sigmaLocal * inj_gaussian(randNum);
+                      uLocal[trans2] + sigmaLocal * inj_gaussian(velRng);
                 } else {
                   wIn = std::max(0.0, uInNorm);
                   vel[trans1] = uLocal[trans1];
@@ -538,15 +549,15 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                 vel[iDim] = inward * wIn;
 
                 const Real pDist =
-                    (wIn > 0.0) ? std::min(1.0e-3 * dxn + wIn * dt * randNum(),
+                    (wIn > 0.0) ? std::min(1.0e-3 * dxn + wIn * dt * posRng(),
                                            0.999 * dxn)
                                 : 1.0e-3 * dxn;
 
                 RealVect pos;
                 pos[iDim] = xFace + inward * pDist;
-                pos[t1] = base1 + randNum() * cellSize[t1];
+                pos[t1] = base1 + posRng() * cellSize[t1];
                 if (nDim > 2)
-                  pos[t2] = base2 + randNum() * cellSize[t2];
+                  pos[t2] = base2 + posRng() * cellSize[t2];
 
                 auto pt = make_particle();
                 set_ids(pt);
@@ -684,8 +695,8 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                                    isWaveFace[2 * iDim + side];
           const int faceBit = 1 << (2 * iDim + side);
 
-          auto inject_one_particle = [&](const Real facePos[3],
-                                         Real particleQ) {
+          auto inject_one_particle = [&](const Real facePos[3], Real particleQ,
+                                         RandNum& posRng, RandNum& velRng) {
             Real uLocal[3] = { uIn[0], uIn[1], uIn[2] };
             if (hasWaveKick) {
               Real dvx = 0.0, dvy = 0.0, dvz = 0.0;
@@ -701,10 +712,9 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
             if (isHybrid) {
               if (sigma > 0.0) {
                 const Real vdLocal = (uLocal[iDim] * inward) / vtherm;
-                wIn =
-                    vtherm * get_inflow_speed_sampler(vdLocal).draw(randNum());
-                vel[trans1] = uLocal[trans1] + sigma * inj_gaussian(randNum);
-                vel[trans2] = uLocal[trans2] + sigma * inj_gaussian(randNum);
+                wIn = vtherm * get_inflow_speed_sampler(vdLocal).draw(velRng());
+                vel[trans1] = uLocal[trans1] + sigma * inj_gaussian(velRng);
+                vel[trans2] = uLocal[trans2] + sigma * inj_gaussian(velRng);
               } else {
                 wIn = std::max(0.0, wIn);
                 vel[trans1] = uLocal[trans1];
@@ -712,14 +722,14 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
               }
             } else {
               if (sigma > 0.0) {
-                const Real r1 = randNum();
-                const Real r2 = randNum();
+                const Real r1 = velRng();
+                const Real r2 = velRng();
                 const Real R1 =
                     std::sqrt(-2.0 * std::log(std::max(r1, 1e-300)));
                 const Real phi1 = 2.0 * injPI * r2;
 
-                const Real r3 = randNum();
-                const Real r4 = randNum();
+                const Real r3 = velRng();
+                const Real r4 = velRng();
                 const Real R2 =
                     std::sqrt(-2.0 * std::log(std::max(r3, 1e-300)));
                 const Real phi2 = 2.0 * injPI * r4;
@@ -741,10 +751,10 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
 
             // Fractional ingress advancement: particles crossed the face at
             // random times t' in [0, dt], so at dt they have penetrated
-            // distance wIn * dt * randNum(). Bound strictly inside the cell.
+            // distance wIn * dt * posRng(). Bound strictly inside the cell.
             const Real pDist =
                 (wIn > 0)
-                    ? std::min(1.0e-3 * dxn + wIn * dt * randNum(), 0.999 * dxn)
+                    ? std::min(1.0e-3 * dxn + wIn * dt * posRng(), 0.999 * dxn)
                     : 1.0e-3 * dxn;
 
             // Position: on the boundary face, nudged into the cell according to
@@ -808,13 +818,23 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
               for (int c1 = lo1; c1 <= hi1; ++c1) {
                 if (is_covered(c1, c2))
                   continue;
-                const int cellNppc = cell_target_ppc(
-                    true, tppcArr,
-                    boundary_face_cell(iDim, domEdge, t1, c1, t2, c2), nppc);
+                const IntVect faceCell =
+                    boundary_face_cell(iDim, domEdge, t1, c1, t2, c2);
+                const int cellNppc =
+                    cell_target_ppc(true, tppcArr, faceCell, nppc);
                 const Real expected = fluxRate * (static_cast<Real>(cellNppc) /
                                                   static_cast<Real>(nppc));
                 if (expected <= 0.0)
                   continue;
+
+                RandNum posRng, velRng;
+                const long tag = 0x2F00L + iDim * 2 + side;
+                posRng.set_seed(RandNumHD::mix_seed(
+                    /*speciesID=*/-3, lev, iCycle, faceCell[ix_], faceCell[iy_],
+                    nDim > 2 ? faceCell[iz_] : 0, tag));
+                velRng.set_seed(RandNumHD::mix_seed(
+                    speciesID, lev, iCycle, faceCell[ix_], faceCell[iy_],
+                    nDim > 2 ? faceCell[iz_] : 0, tag));
 
                 const int64_t cellKey =
                     (static_cast<int64_t>(1) << 61) |
@@ -824,7 +844,7 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                     static_cast<int64_t>(nDim > 2 ? (c2 - domain.smallEnd(t2))
                                                   : 0);
                 auto [itAcc, inserted] =
-                    injectFluxAcc.try_emplace(cellKey, randNum());
+                    injectFluxAcc.try_emplace(cellKey, posRng());
                 Real& acc = itAcc->second;
                 acc += expected;
                 const int nInject = static_cast<int>(acc);
@@ -841,11 +861,11 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                 for (int np = 0; np < nInject; ++np) {
                   Real facePos[3] = { 0.0, 0.0, 0.0 };
                   facePos[iDim] = xFace;
-                  facePos[t1] = cellBase1 + randNum() * cellSize[t1];
+                  facePos[t1] = cellBase1 + posRng() * cellSize[t1];
                   if (nDim > 2) {
-                    facePos[t2] = cellBase2 + randNum() * cellSize[t2];
+                    facePos[t2] = cellBase2 + posRng() * cellSize[t2];
                   }
-                  inject_one_particle(facePos, qCell);
+                  inject_one_particle(facePos, qCell, posRng, velRng);
                 }
               }
             }
@@ -881,6 +901,16 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
                   ? probLo[t2] + (lo2 - domain.smallEnd(t2)) * cellSize[t2]
                   : 0.0;
 
+          const IntVect tileLo = bx.smallEnd();
+          RandNum posRng, velRng;
+          const long tag = 0x3F00L + iDim * 2 + side;
+          posRng.set_seed(RandNumHD::mix_seed(
+              /*speciesID=*/-3, lev, iCycle, tileLo[ix_], tileLo[iy_],
+              nDim > 2 ? tileLo[iz_] : 0, tag));
+          velRng.set_seed(RandNumHD::mix_seed(speciesID, lev, iCycle,
+                                              tileLo[ix_], tileLo[iy_],
+                                              nDim > 2 ? tileLo[iz_] : 0, tag));
+
           for (int np = 0; np < nInject; ++np) {
             // Sample transverse face position first so spatially varying
             // #WAVEBC velocity kicks are evaluated at the particle's entry
@@ -889,9 +919,9 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
             facePos[iDim] = xFace;
             // Uniform over the cells of the tile face that are not covered.
             for (int iTry = 0; iTry < 1000; ++iTry) {
-              facePos[t1] = base1 + randNum() * span1;
+              facePos[t1] = base1 + posRng() * span1;
               if (nDim > 2) {
-                facePos[t2] = base2 + randNum() * span2;
+                facePos[t2] = base2 + posRng() * span2;
               }
               if (!hasCovered)
                 break;
@@ -907,7 +937,7 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_inflow_faces(Real dt) {
               if (!is_covered(c1, c2))
                 break;
             }
-            inject_one_particle(facePos, q);
+            inject_one_particle(facePos, q, posRng, velRng);
           }
         }
       }
@@ -937,6 +967,7 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
   const int nppc = product(nPartPerCell);
   const Real m = get_mass();
   const int iLev = 0;
+  const int iCycle = tc ? tc->get_cycle() : 0;
   const bool useTargetPPC =
       isTargetPPCDefined && !isFake2D && !target_PPC(iLev).empty();
   const auto& geom = Geom(iLev);
@@ -1045,12 +1076,21 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
             const Real vd = std::min(it->second + deadband, 0.0);
 
             // Expected macroparticles: n vtherm g(vd) dt dA / (n vol/cellNppc).
-            const int cellNppc = cell_target_ppc(
-                useTargetPPC, tppcArr,
-                boundary_face_cell(iDim, domEdge, t1, c1, t2, c2), nppc);
+            const IntVect faceCell =
+                boundary_face_cell(iDim, domEdge, t1, c1, t2, c2);
+            const int cellNppc =
+                cell_target_ppc(useTargetPPC, tppcArr, faceCell, nppc);
             const Real expected =
                 cellNppc * vtherm * inj_mean_inward_flux(vd) * dt / dxn;
-            const int nInject = static_cast<int>(expected + randNum());
+            RandNum posRng, velRng;
+            const long tag = 0x4F00L + iDim * 2 + side;
+            posRng.set_seed(RandNumHD::mix_seed(
+                /*speciesID=*/-3, iLev, iCycle, faceCell[ix_], faceCell[iy_],
+                nDim > 2 ? faceCell[iz_] : 0, tag));
+            velRng.set_seed(RandNumHD::mix_seed(
+                speciesID, iLev, iCycle, faceCell[ix_], faceCell[iy_],
+                nDim > 2 ? faceCell[iz_] : 0, tag));
+            const int nInject = static_cast<int>(expected + posRng());
             if (nInject <= 0)
               continue;
 
@@ -1064,21 +1104,21 @@ void Particles<NStructReal, NStructInt>::inject_flux_at_open_faces(
                     : 0.0;
 
             for (int ip = 0; ip < nInject; ++ip) {
-              const Real wIn = vtherm * smp.draw(randNum());
+              const Real wIn = vtherm * smp.draw(velRng());
               Real vel[3];
               vel[iDim] = inward * wIn;
-              const Real g1 = inj_gaussian(randNum);
-              const Real g2 = inj_gaussian(randNum);
+              const Real g1 = inj_gaussian(velRng);
+              const Real g2 = inj_gaussian(velRng);
               vel[trans1] = u[trans1] + sigma * g1;
               vel[trans2] = u[trans2] + sigma * g2;
 
               const Real pDist =
-                  std::min(1.0e-3 * dxn + wIn * dt * randNum(), 0.999 * dxn);
+                  std::min(1.0e-3 * dxn + wIn * dt * posRng(), 0.999 * dxn);
               RealVect pos;
               pos[iDim] = xFace + inward * pDist;
-              pos[t1] = base1 + randNum() * cellSize[t1];
+              pos[t1] = base1 + posRng() * cellSize[t1];
               if (nDim > 2)
-                pos[t2] = base2 + randNum() * cellSize[t2];
+                pos[t2] = base2 + posRng() * cellSize[t2];
 
               auto pt = make_particle();
               set_ids(pt);

@@ -216,11 +216,11 @@ void Particles<NStructReal, NStructInt>::sample_fluid_cells(
         continue;
 
       // The positions do not depend on the species, so that a neutral plasma
-      // stays neutral. The division removes the factor speciesID + 3 of
-      // calc_random_seed() exactly.
+      // stays neutral on both legacy and large mixed-seed grids.
       RandNum rngPos, rngVel;
+      const long posSeed = calc_position_random_seed(iLev, ijk, nPartPerCell);
       const long seed = calc_random_seed(iLev, ijk, nPartPerCell);
-      rngPos.set_seed(seed / (speciesID + 3) + 1);
+      rngPos.set_seed(posSeed + 1);
       rngVel.set_seed(seed + 1 + 104729L * (speciesID + 1));
 
       const Real rho = state(ijk, 0);

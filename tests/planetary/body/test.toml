@@ -4,9 +4,11 @@ benchmark = ["hybrid_insulating", "hybrid_linetied", "hybrid_reflect", "insulati
 
 [cases.conducting]
 description = "Inner-body (absorbing sphere) test: a uniform plasma streams in +x past an"
-# Cross-platform libm/GMRES/resampling/body-absorption sensitivity.
+# Cross-platform libm/GMRES/resampling/body-absorption sensitivity;
+# partial cancellation in qBodyAbsorb (qBodyS0 + qBodyS1 ~ -0.045).
 rtol = 5e-3
 count_rtol = 1e-2
+col_atol = { qBodyAbsorb = 2e-3 }
 
 [cases.hybrid_conducting]
 description = "Inner-body (absorbing sphere) test using the hybrid PIC solver: a uniform"

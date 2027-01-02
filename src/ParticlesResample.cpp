@@ -47,36 +47,82 @@ bool validate_merged_weights(const AoSType& particles, const Vector<int>& idx_I,
 // inside anonymous namespaces or static functions.
 namespace fleks_resample_detail {
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void shift_presplit_symmetric(
-    Real& pos1, Real& pos2, Real lo, Real hi, Real frac) noexcept {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void shift_presplit_uniform(
+    Real& pos1, Real& pos2, Real lo, Real hi, int nSub,
+    bool useUniformWrap) noexcept {
   const Real span = hi - lo;
   if (span <= Real(0.0))
     return;
   const Real c = amrex::max(lo, amrex::min(hi, pos1));
-  const Real halfSep =
-      amrex::min(Real(0.5) * frac * span, amrex::min(c - lo, hi - c));
-  pos1 = c - halfSep;
-  pos2 = c + halfSep;
+  const int bins = (nSub > 1) ? nSub : 1;
+  if (!useUniformWrap) {
+    // Along the dominant flow axis, use a small CoM-preserving symmetric shift
+    // so splitting near the upstream collar edge never creates a half-cell
+    // steady-state flux deficit.
+    const Real halfSep = amrex::min(Real(0.05) * span / static_cast<Real>(bins),
+                                    amrex::min(c - lo, hi - c));
+    pos1 = c - halfSep;
+    pos2 = c + halfSep;
+    return;
+  }
+  const Real subSpan = span / static_cast<Real>(bins);
+  const Real step = Real(0.5) * subSpan;
+  int subIdx = 0;
+  if (bins > 1) {
+    subIdx = static_cast<int>((c - lo) / subSpan);
+    if (subIdx < 0)
+      subIdx = 0;
+    if (subIdx >= bins)
+      subIdx = bins - 1;
+  }
+  const Real subMid = lo + (static_cast<Real>(subIdx) + Real(0.5)) * subSpan;
+  const Real shifted = (c < subMid) ? (c + step) : (c - step);
+  pos1 = c;
+  pos2 = amrex::max(lo, amrex::min(hi, shifted));
 }
 
-AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void presplit_split_axis_and_frac(
-    Real absWeight, Real targetWeight, int nActiveDim, int iCycle, int ip,
-    int& ax, Real& frac) noexcept {
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE void presplit_split_axis_and_bins(
+    Real absWeight, Real targetWeight, Real up, Real vp, Real wp,
+    int nActiveDim, int iCycle, int ip, int& ax, int& nSub,
+    bool& useUniformWrap) noexcept {
   const int dim = (nActiveDim > 1) ? nActiveDim : 1;
+  const Real velAbs[3] = { amrex::Math::abs(up), amrex::Math::abs(vp),
+                           amrex::Math::abs(wp) };
+  int axFlow = 0;
+  for (int d = 1; d < dim; ++d) {
+    if (velAbs[d] > velAbs[axFlow])
+      axFlow = d;
+  }
   const Real ratio =
       (targetWeight > Real(0.0)) ? (absWeight / targetWeight) : Real(1.0);
   const int rlog =
       (ratio > Real(1.0)) ? static_cast<int>(llround(log2(ratio))) : 0;
-  if (rlog >= 1) {
+  if (dim == 1) {
+    ax = 0;
+    useUniformWrap = false;
+    const int shift = (rlog >= 1) ? ((rlog - 1 < 10) ? (rlog - 1) : 10) : 0;
+    nSub = static_cast<int>(1ULL << shift);
+  } else if (rlog >= 1) {
     const int k = rlog - 1;
-    ax = k % dim;
+    const int slot = k % dim;
+    ax = (axFlow + slot) % dim;
+    useUniformWrap = (slot != 0);
     const int pass = k / dim;
     const int shift = (pass < 10) ? pass : 10;
-    frac = Real(0.5) / static_cast<Real>(1ULL << shift);
+    nSub = static_cast<int>(1ULL << shift);
   } else {
-    ax = (iCycle + ip) % dim;
-    frac = Real(0.5);
+    ax = (axFlow + 1 + ((iCycle + ip) % (dim - 1))) % dim;
+    nSub = 1;
+    useUniformWrap = true;
   }
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE Real effective_limit_weight_ratio(
+    Real maxRatio, bool isPreSplitCell, bool isNeutral) noexcept {
+  constexpr Real kPreSplitMaxWeightRatio = Real(1.95);
+  return (isPreSplitCell && !isNeutral)
+             ? amrex::min(maxRatio, kPreSplitMaxWeightRatio)
+             : maxRatio;
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE int find_resample_box(
@@ -169,11 +215,13 @@ AMREX_GPU_DEVICE AMREX_FORCE_INLINE void split_one_particle_device(
     pnew.pos(2) = zp1;
 #endif
     int ax = 0;
-    Real frac = Real(0.5);
-    presplit_split_axis_and_frac(amrex::Math::abs(qp1), refWeight, nActiveDim,
-                                 iCycle, ip, ax, frac);
-    shift_presplit_symmetric(p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax],
-                             frac);
+    int nSub = 1;
+    bool useUniformWrap = true;
+    presplit_split_axis_and_bins(amrex::Math::abs(qp1), refWeight, up1, vp1,
+                                 wp1, nActiveDim, iCycle, ip, ax, nSub,
+                                 useUniformWrap);
+    shift_presplit_uniform(p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax],
+                           nSub, useUniformWrap);
   } else {
     const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
     const Real coef = (u2 < Real(1e-13)) ? Real(0.0) : (dl / sqrt(u2));
@@ -793,7 +841,9 @@ void apply_binary_split_level_gpu(
             refWeight = totalMass / nRef;
             dl = Real(0.1) * cellDx / maxNPPC;
           }
-          maxWeight = refWeight * maxRatio;
+          maxWeight =
+              refWeight * effective_limit_weight_ratio(maxRatio, isPreSplitCell,
+                                                       /*isNeutral=*/false);
         } else {
           int nGoal = nInitial;
           if (useTppcFab) {
@@ -908,9 +958,13 @@ void apply_binary_split_level_gpu(
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE long calc_random_seed_dev(
-    int speciesID, int iCycle, int nxcg, int nycg, int nzcg, int ci, int cj,
-    int ck, long prodNPPC) noexcept {
-  const long nCellOffset = static_cast<long>(nxcg) * nycg * nzcg * iCycle +
+    int speciesID, int iLev, int iCycle, int nxcg, int nycg, int nzcg, int ci,
+    int cj, int ck, long prodNPPC) noexcept {
+  const long nCellTotal = static_cast<long>(nxcg) * nycg * nzcg;
+  if (iCycle > 0 && nCellTotal >= (1L << 20)) {
+    return RandNumHD::mix_seed(speciesID, iLev, iCycle, ci, cj, ck, prodNPPC);
+  }
+  const long nCellOffset = nCellTotal * iCycle +
                            static_cast<long>(nycg) * nzcg * ci +
                            static_cast<long>(nzcg) * cj + ck;
   return static_cast<long>(speciesID + 3) * 7L * prodNPPC * nCellOffset;
@@ -1017,8 +1071,8 @@ template <bool FastMerge, class ParticleType, class TileType>
 void apply_merge_level_gpu(
     ResampleLevelBatch<ParticleType, TileType>& batch,
     const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& invDx, int iup, int ivp,
-    int iwp, int iqp, int speciesID, int iCycle, int nxcg, int nycg, int nzcg,
-    long prod777, int nPartCombine, int nPartNew, int nMergeTry,
+    int iwp, int iqp, int speciesID, int iLev, int iCycle, int nxcg, int nycg,
+    int nzcg, long prod777, int nPartCombine, int nPartNew, int nMergeTry,
     Real mergeThresholdDistance, Real velBinBufferSize, Real mergeRatioMax,
     Real mergePartRatioMax, bool mergeLight, int totalSel, int maxSelCnt,
     int maxNCell) {
@@ -1244,8 +1298,8 @@ void apply_merge_level_gpu(
       gpu_block_sync();
     }
 
-    const long seed = calc_random_seed_dev(speciesID, iCycle, nxcg, nycg, nzcg,
-                                           ci, cj, ck, prod777);
+    const long seed = calc_random_seed_dev(speciesID, iLev, iCycle, nxcg, nycg,
+                                           nzcg, ci, cj, ck, prod777);
     if (tid == 0) {
       const Real thVel = sqrt(sRed[0] * invCnt);
       const Real velNorm =
@@ -1883,7 +1937,9 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
         dl = 0.1 * cellDx / maxNPPC;
       }
 
-      const Real maxWeight = avg * maxRatio;
+      const Real maxWeight =
+          avg * fleks_resample_detail::effective_limit_weight_ratio(
+                    maxRatio, isPreSplitCell, isNeutral);
 
       // Sort the particles first to make sure the results
       // are the same for different number of processors
@@ -1923,13 +1979,16 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
         if (isPreSplitCell && !isNeutral) {
           for (Long k = prevNew; k < newparticles.size(); ++k) {
             int ax = 0;
-            Real frac = Real(0.5);
-            fleks_resample_detail::presplit_split_axis_and_frac(
+            int nSub = 1;
+            bool useUniformWrap = true;
+            fleks_resample_detail::presplit_split_axis_and_bins(
                 Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), avg,
-                nActiveDim, iCycle, static_cast<int>(k - prevNew), ax, frac);
-            fleks_resample_detail::shift_presplit_symmetric(
+                newparticles[k].rdata(iup_), newparticles[k].rdata(ivp_),
+                newparticles[k].rdata(iwp_), nActiveDim, iCycle,
+                static_cast<int>(k - prevNew), ax, nSub, useUniformWrap);
+            fleks_resample_detail::shift_presplit_uniform(
                 splitParents[k - prevNew]->pos(ax), newparticles[k].pos(ax),
-                cellMin[ax], cellMax[ax], frac);
+                cellMin[ax], cellMax[ax], nSub, useUniformWrap);
           }
         }
       } else {
@@ -1967,11 +2026,14 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
               if (nDim > 2)
                 pnew.pos(iz_) = zp1;
               int ax = 0;
-              Real frac = Real(0.5);
-              fleks_resample_detail::presplit_split_axis_and_frac(
-                  std::abs(qp1), avg, nActiveDim, iCycle, ip, ax, frac);
-              fleks_resample_detail::shift_presplit_symmetric(
-                  p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax], frac);
+              int nSub = 1;
+              bool useUniformWrap = true;
+              fleks_resample_detail::presplit_split_axis_and_bins(
+                  std::abs(qp1), avg, up1, vp1, wp1, nActiveDim, iCycle, ip, ax,
+                  nSub, useUniformWrap);
+              fleks_resample_detail::shift_presplit_uniform(
+                  p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax], nSub,
+                  useUniformWrap);
             } else {
               const Real u2 = up1 * up1 + vp1 * vp1 + wp1 * wp1;
               Real coef = (u2 < 1e-13) ? 0.0 : dl / sqrt(u2);
@@ -2085,6 +2147,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           useTargetPPC ? sc.dTppcArrs.data() : nullptr;
 
       if (onDeviceFast) {
+        const bool isPreSplitEnabled = !(isPPVconstant && !isFake2D);
         sc.cellFlag.resize(totalBins);
         int* const flagAll = sc.cellFlag.data();
         int* const addAll = sc.addCount.data();
@@ -2103,6 +2166,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
             return;
           }
           Real nRef = static_cast<Real>(cnt);
+          bool isPreSplitCell = false;
           if (useTargetPPC) {
             const int bi = fleks_resample_detail::find_resample_box(
                 boxMetaPtr, nBoxes, gb, true);
@@ -2122,10 +2186,14 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
               return;
             }
             nRef = static_cast<Real>(target);
+            isPreSplitCell = isPreSplitEnabled && (target > nInitial);
           } else {
             nRef = amrex::min(nRef, nominalTarget);
           }
-          const bool sel = (maxQ >= (totalMass / nRef) * maxRatio);
+          const Real effMaxRatio =
+              fleks_resample_detail::effective_limit_weight_ratio(
+                  maxRatio, isPreSplitCell, /*isNeutral=*/false);
+          const bool sel = (maxQ >= (totalMass / nRef) * effMaxRatio);
           selCntAll[gb] = sel ? cnt : 0;
           flagAll[gb] = 0;
         });
@@ -2146,17 +2214,23 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           if (cnt <= 0)
             return;
           Real nRef = amrex::min(static_cast<Real>(cnt), nominalTarget);
+          bool isPreSplitCell = false;
           if (useTargetPPC) {
             const int ci = meta.lo.x + (lb % meta.len.x);
             const int cj = meta.lo.y + ((lb / meta.len.x) % meta.len.y);
 #if (AMREX_SPACEDIM > 2)
             const int ck = meta.lo.z + (lb / (meta.len.x * meta.len.y));
-            nRef = static_cast<Real>(tppcArrs[bi](ci, cj, ck));
+            const int target = tppcArrs[bi](ci, cj, ck);
 #else
-            nRef = static_cast<Real>(tppcArrs[bi](ci, cj, 0));
+            const int target = tppcArrs[bi](ci, cj, 0);
 #endif
+            nRef = static_cast<Real>(target);
+            isPreSplitCell = isPreSplitEnabled && (target > nInitial);
           }
-          const Real maxWeight = (massAll[gb] / nRef) * maxRatio;
+          const Real effMaxRatio =
+              fleks_resample_detail::effective_limit_weight_ratio(
+                  maxRatio, isPreSplitCell, /*isNeutral=*/false);
+          const Real maxWeight = (massAll[gb] / nRef) * effMaxRatio;
           const ParticleType* const pData =
               reinterpret_cast<const ParticleType*>(partPtrs[bi]);
           if (amrex::Math::abs(pData[gip - meta.partOff].rdata(iqp)) >=
@@ -2183,6 +2257,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
         continue;
       }
 
+      const bool isPreSplitEnabled = !(isPPVconstant && !isFake2D);
       amrex::ParallelFor(totalBins, [=] AMREX_GPU_DEVICE(int gb) noexcept {
         const int cnt = cntAll[gb];
         if (cnt <= 0) {
@@ -2197,6 +2272,7 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
           return;
         }
         Real nRef = static_cast<Real>(cnt);
+        bool isPreSplitCell = false;
         if (useTargetPPC) {
           const int bi = fleks_resample_detail::find_resample_box(
               boxMetaPtr, nBoxes, gb, true);
@@ -2215,11 +2291,16 @@ void Particles<NStructReal, NStructInt>::limit_weight(Real maxRatio,
             return;
           }
           nRef = static_cast<Real>(target);
+          isPreSplitCell = isPreSplitEnabled && (target > nInitial);
         } else if (!isNeutral) {
           nRef = amrex::min(nRef, nominalTarget);
         }
+        const Real effMaxRatio =
+            fleks_resample_detail::effective_limit_weight_ratio(
+                maxRatio, isPreSplitCell, isNeutral);
         selCntAll[gb] =
-            (maxQ * nRef * Real(1.0 + 1e-9) >= totalMass * maxRatio) ? cnt : 0;
+            (maxQ * nRef * Real(1.0 + 1e-9) >= totalMass * effMaxRatio) ? cnt
+                                                                        : 0;
       });
 
       if (!fleks_resample_detail::finalize_resample_level_gpu(batch))
@@ -2626,13 +2707,16 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
         if (isPreSplitCell && !isNeutral) {
           for (Long k = prevNew; k < newparticles.size(); ++k) {
             int ax = 0;
-            Real frac = Real(0.5);
-            fleks_resample_detail::presplit_split_axis_and_frac(
+            int nSub = 1;
+            bool useUniformWrap = true;
+            fleks_resample_detail::presplit_split_axis_and_bins(
                 Real(2.0) * std::abs(newparticles[k].rdata(iqp_)), targetWeight,
-                nActiveDim, iCycle, static_cast<int>(k - prevNew), ax, frac);
-            fleks_resample_detail::shift_presplit_symmetric(
+                newparticles[k].rdata(iup_), newparticles[k].rdata(ivp_),
+                newparticles[k].rdata(iwp_), nActiveDim, iCycle,
+                static_cast<int>(k - prevNew), ax, nSub, useUniformWrap);
+            fleks_resample_detail::shift_presplit_uniform(
                 splitParents[k - prevNew]->pos(ax), newparticles[k].pos(ax),
-                cellMin[ax], cellMax[ax], frac);
+                cellMin[ax], cellMax[ax], nSub, useUniformWrap);
           }
         }
       } else {
@@ -2656,11 +2740,14 @@ void Particles<NStructReal, NStructInt>::split(Real limit,
             if (nDim > 2)
               pnew.pos(iz_) = zp1;
             int ax = 0;
-            Real frac = Real(0.5);
-            fleks_resample_detail::presplit_split_axis_and_frac(
-                std::abs(qp1), targetWeight, nActiveDim, iCycle, ip, ax, frac);
-            fleks_resample_detail::shift_presplit_symmetric(
-                p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax], frac);
+            int nSub = 1;
+            bool useUniformWrap = true;
+            fleks_resample_detail::presplit_split_axis_and_bins(
+                std::abs(qp1), targetWeight, up1, vp1, wp1, nActiveDim, iCycle,
+                ip, ax, nSub, useUniformWrap);
+            fleks_resample_detail::shift_presplit_uniform(
+                p.pos(ax), pnew.pos(ax), cellMin[ax], cellMax[ax], nSub,
+                useUniformWrap);
             pnew.rdata(iup_) = up1;
             pnew.rdata(ivp_) = vp1;
             pnew.rdata(iwp_) = wp1;
@@ -3603,14 +3690,14 @@ void Particles<NStructReal, NStructInt>::merge(Real limit, bool useTargetPPC) {
         const long prod777 = static_cast<long>(product(IntVect(777)));
         if (isFastMerge) {
           fleks_resample_detail::apply_merge_level_gpu<true>(
-              batch, invDx, iup_, ivp_, iwp_, iqp_, speciesID, iCycle, nxcg,
-              nycg, nzcg, prod777, nPartCombine, nPartNew, nMergeTry,
+              batch, invDx, iup_, ivp_, iwp_, iqp_, speciesID, iLev, iCycle,
+              nxcg, nycg, nzcg, prod777, nPartCombine, nPartNew, nMergeTry,
               mergeThresholdDistance, velBinBufferSize, mergeRatioMax,
               mergePartRatioMax, mergeLight, totalSel, maxSelCnt, maxNCell);
         } else {
           fleks_resample_detail::apply_merge_level_gpu<false>(
-              batch, invDx, iup_, ivp_, iwp_, iqp_, speciesID, iCycle, nxcg,
-              nycg, nzcg, prod777, nPartCombine, nPartNew, nMergeTry,
+              batch, invDx, iup_, ivp_, iwp_, iqp_, speciesID, iLev, iCycle,
+              nxcg, nycg, nzcg, prod777, nPartCombine, nPartNew, nMergeTry,
               mergeThresholdDistance, velBinBufferSize, mergeRatioMax,
               mergePartRatioMax, mergeLight, totalSel, maxSelCnt, maxNCell);
         }

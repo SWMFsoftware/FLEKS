@@ -1,0 +1,194 @@
+#DESCRIPTION
+3D 2-level Hybrid AMR Mars Parker-spiral pre-splitting regression test.
+
+Uniform solar wind (n = 4 cm^-3, ux = -400 km/s, |B| = 3 nT Parker spiral)
+enters at +x and crosses a stationary L0/L1 refinement collar with
+#PRESPLITTING T and deliberately high maxWeightRatio = 9.0. Guards against:
+1. Face-collapsing daughter placement producing horizontal z-stripes in y=0
+   and an equatorial density excess in z=0.
+2. Collar continuity ramp / rlog=0 over-splitting inflating L1 PPC above 27.
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-2.0                    xMin
+ 6.0                    xMax
+-2.0                    yMin
+ 2.0                    yMax
+-2.0                    zMin
+ 2.0                    zMax
+
+#NCELL
+16                      nCellX   dx = 0.50 R_M
+8                       nCellY   dy = 0.50 R_M
+8                       nCellZ   dz = 0.50 R_M
+
+#MAXBLOCKSIZE
+8                       maxBlockSizeX
+8                       maxBlockSizeY
+8                       maxBlockSizeZ
+
+#PERIODICITY
+F                       isPeriodicX
+T                       isPeriodicY
+T                       isPeriodicZ
+
+#NORMALIZATION
+3396000.0               lNormSI   [m]   1 Mars radius (R_M)
+3000000.0               uNormSI   [m/s] 3000 km/s
+
+#PLASMA
+1                       nSpecies
+1.0                     mass        Species 0: H+
+1.0                     charge
+
+#UNIFORMSTATE
+4.0                     rho [/cc]
+-400.0                  ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+500000.0                T [K]
+-1.6339e-9              bx [T]      Parker spiral IMF (|B| = 3 nT, theta = 57 deg)
+2.5160e-9               by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+1.00640e-3              ez [V/m]    motional E = -u x B
+
+#INFLOW
+4.0                     rho [/cc]
+-400.0                  ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+500000.0                T [K]
+
+#PARTICLEBOXBOUNDARY
+open                    particleBoxBoundaryLo
+inflow                  particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+
+#FIELDBOXBOUNDARY
+outflow                 fieldBoxBoundaryLo
+fixed                   fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo
+periodic                fieldBoxBoundaryHi
+
+#FIELDSOLVER
+hybrid
+
+#HALLTERM
+T                       useHallTerm
+
+#MINIMUMDENSITY
+35.4                    rhoMinOhm [code units: 2.0 amu/cc]
+
+#FIELDSUBCYCLE
+12                      nSubcycle
+T                       isAutoSubcycle
+64                      nSubcycleMax
+
+#FIELDINTEGRATOR
+rk4                     fieldIntegrator
+
+#RESISTIVITY
+0.0                     etaResistivity
+
+#HYBRIDUPWIND
+T                       useHybridUpwind
+mc                      upwindLimiter
+0.0                     upwindCoefWhistler
+-1.0                    upwindFixedSpeed
+0.1                     upwindSensorFloor
+
+#DIVB
+F                       useHyperbolicCleaning
+T                       alwaysComputeDivB
+
+#ELECTRONTEMPERATURE
+17.2347                 electronTemperature [eV; 200000 K]
+1.6667                  electronGamma
+4.0                     electronDensity0 [1/cc]
+
+#SMOOTHMOMENTS
+T                       doSmoothMoments
+1                       nSmoothMoments
+0.5                     coefSmoothMoments
+
+#SMOOTHJ
+T                       doSmoothJ
+1                       nSmoothJ
+0.5                     coefSmoothJ
+
+#TIMESTEPPING
+T                       useFixedDt
+0.05                    dtSI [s]
+
+#PARTICLES
+3                       npcelx
+3                       npcely
+3                       npcelz
+
+#PRESPLITTING
+T                       doPreSplitting
+
+#RESAMPLING
+T                       doReSampling
+0.8                     reSamplingLowLimit
+1.8                     reSamplingHighLimit
+9.0                     maxWeightRatio
+
+#CONSTANTPPV
+F                       isPPVconstant
+
+#MONITOR
+100                     dnReport
+T                       doCompact
+
+#SAVELOG
+10                      dnSavePic
+10                      dnSavePT
+
+#SAVERESTART
+T                       DoSaveRestart
+500                     DnSaveRestart
+-1.0                    DtSaveRestart
+
+#SAVEPLOT
+2                       nPlot
+y=0 var ascii planet    plotString
+-1                      dnSavePlot
+25.0                    dtSavePlot
+-1                      dxSavePlot
+{fluid} ppcS0           varName
+z=0 var ascii planet    plotString
+-1                      dnSavePlot
+25.0                    dtSavePlot
+-1                      dxSavePlot
+{fluid} ppcS0           varName
+
+#REGION
+inner_box               nameRegion
+box                     shape
+-1.0                    xMin
+ 3.0                    xMax
+-1.0                    yMin
+ 1.0                    yMax
+-1.0                    zMin
+ 1.0                    zMax
+
+#REFINEREGION
+0                       refineLev
++inner_box              StringRegion
+
+#GRIDEFFICIENCY
+1.0                     gridEfficiency
+
+#STOP
+-1                      MaxIter
+25.0                    TimeMax
