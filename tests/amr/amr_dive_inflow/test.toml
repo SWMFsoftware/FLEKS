@@ -34,3 +34,8 @@ col_atol = { Ee = 1e-4, qBodyAbsorb = 1.5e-1 }
 
 [cases.full]
 description = "Non-periodic semi-implicit PIC AMR inflow + div(E) boundary regression test."
+
+[cases.hybrid_presplit]
+description = "3D 2-level Hybrid AMR Mars Parker-spiral pre-splitting stripe, z=0 bias, and collar over-split regression test."
+rtol = 1e-2
+count_rtol = 1e-2

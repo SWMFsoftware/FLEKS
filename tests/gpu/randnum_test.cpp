@@ -39,5 +39,45 @@ int main() {
     }
   }
   std::printf("PASSED: %ld draws are bitwise identical\n", nDraw);
+
+  // Check RandNumHD::mix_seed avoids 1024-cycle power-of-two wraparound on
+  // Mars-scale L4 grids and always produces positive non-MASK 31-bit seeds.
+  constexpr long kIM = 2147483647L;
+  constexpr long kMASK = 123459876L;
+  const int testCycles[] = { 0, 512, 1024, 1536, 2048, 4096 };
+  const int nCycles = sizeof(testCycles) / sizeof(testCycles[0]);
+  long mixed[nCycles];
+  for (int i = 0; i < nCycles; ++i) {
+    mixed[i] = RandNumHD::mix_seed(/*speciesID=*/1, /*iLev=*/4, testCycles[i],
+                                   /*ci=*/100, /*cj=*/200, /*ck=*/50,
+                                   /*tag=*/313L * 313L * 313L);
+    if (mixed[i] <= 0 || mixed[i] >= kIM || mixed[i] == kMASK) {
+      std::printf("FAILED: out-of-range mixed seed %ld at cycle %d\n", mixed[i],
+                  testCycles[i]);
+      return 1;
+    }
+    for (int j = 0; j < i; ++j) {
+      if (mixed[i] == mixed[j]) {
+        std::printf("FAILED: seed collision between cycles %d and %d: %ld\n",
+                    testCycles[j], testCycles[i], mixed[i]);
+        return 1;
+      }
+    }
+    RandNum ref;
+    RandNumHD hd;
+    ref.set_seed(mixed[i]);
+    hd.set_seed(mixed[i]);
+    for (int k = 0; k < 1000; ++k) {
+      const double a = ref();
+      const double b = hd();
+      if (std::memcmp(&a, &b, sizeof(double)) != 0) {
+        std::printf("FAILED: mixed seed %ld draw %d: %.17g != %.17g\n",
+                    mixed[i], k, a, b);
+        return 1;
+      }
+    }
+  }
+  std::printf("PASSED: %d L4 mixed seeds are unique, valid, and identical\n",
+              nCycles);
   return 0;
 }

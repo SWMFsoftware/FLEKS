@@ -68,6 +68,17 @@ and `#COMOVING` are active together:
     (`min(ne) < 0.1 /cc`), bounded nightside `L0/L1` seam `|B1|` and `|divBc|`,
     and clean dayside body-adjacent `|Ex|` on both `z=0` and `y=0`.
 
+- **`PARAM.in.hybrid_presplit` (`amr_dive_inflow.hybrid_presplit`)**:
+  - 3D 2-level hybrid AMR Mars Parker-spiral test (`L0`: `16 x 8 x 8` on
+    `x in [-2, 6], y, z in [-2, 2]`, `dx_0 = 0.50 R_M`; `L1`:
+    `[-1, 3] x [-1, 1]^2`, `dx_1 = 0.25 R_M`, `27` PPC, `#PRESPLITTING T`,
+    `maxWeightRatio = 9.0`, `TimeMax = 25.0 s`).
+  - Validates absence of `y=0` L1 coarse-face stripes (`|face - mid| < 0.45`),
+    `z=0` equatorial density bias (`mean in [3.70, 4.30]`), L0 outer-collar
+    face pile-up (`< 0.06`), and collar over-splitting (`z=0` collar PPC in
+    `[190, 240]`, L0 inner collar `[3.0, 3.5)` `ppc in [190, 245]` and
+    `frac_0.5x < 0.25`).
+
 ## Running
 
 ```bash

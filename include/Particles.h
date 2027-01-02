@@ -20,6 +20,7 @@
 #include "GridUtility.h"
 #include "ParticlePusher.h"
 #include "RandNum.h"
+#include "RandNumHD.h"
 #include "SourceInterface.h"
 #include "TimeCtr.h"
 
@@ -1965,7 +1966,13 @@ public:
     int j = ijk[1];
     int k = nDim > 2 ? ijk[2] : 0;
 
-    const long nCellOffset = static_cast<long>(nxcg) * nycg * nzcg * iCycle +
+    const long nCellTotal = static_cast<long>(nxcg) * nycg * nzcg;
+    if (iCycle > 0 && nCellTotal >= (1L << 20)) {
+      return RandNumHD::mix_seed(speciesID, iLev, iCycle, i, j, k,
+                                 static_cast<long>(product(nPPC)));
+    }
+
+    const long nCellOffset = nCellTotal * iCycle +
                              static_cast<long>(nycg) * nzcg * i +
                              static_cast<long>(nzcg) * j + k;
     const long seed = static_cast<long>(speciesID + 3) * nRandom *
